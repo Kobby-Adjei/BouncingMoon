@@ -55,7 +55,7 @@ TYPES_MAX = 6
 TYPE_RE = re.compile(r"^gpu_1x_(a10|a6000|a100|h100)(_[a-z0-9_]{1,30})?$")
 ALIVE = ("booting", "active", "unhealthy")
 START_MARK = "[bm] running"
-LOG_MAX = 4 * 2**20                   # log text a machine may send for one run
+LOG_MAX = 4 * 2**20                   # log text waiting for the hub to read it, per run (past it: its end and its METRIC lines)
 
 
 class LambdaError(Exception):
@@ -210,13 +210,13 @@ class Handoff(hfjobs.Handoff):
     def open(self, bundle: Optional[str] = None, keep: Optional[str] = None) -> str:
         tok = super().open(bundle, keep)
         with self.lock:
-            self.runs[tok].update({"log": [], "log_bytes": 0, "seen": None})
+            self.runs[tok].update({"log": [], "log_bytes": 0, "log_base": 0, "seen": None})
         return tok
 
     def reopen(self, digest: str, bundle: Optional[str], keep: Optional[str] = None, seen: Optional[float] = None) -> str:
         key = super().reopen(digest, bundle, keep)
         with self.lock:
-            self.runs[key].update({"log": [], "log_bytes": 0, "seen": seen})
+            self.runs[key].update({"log": [], "log_bytes": 0, "log_base": 0, "seen": seen})
         return key
 
     def packed(self, tok: str, bundle: str) -> None:
@@ -225,20 +225,32 @@ class Handoff(hfjobs.Handoff):
                 self.runs[self._key(tok)]["bundle"] = bundle
 
     def add_log(self, tok: str, text: str) -> bool:
+        """A part of the machine's log, kept until the hub reads it (log_since). A backlog past LOG_MAX (nobody read it
+        for a long while) keeps its end and every METRIC line of the part cut, so no number is lost on the way in."""
         with self.lock:
             h = self.runs.get(self._key(tok))
             if not h:
                 return False
             h["seen"] = h["seen"] or time.time()
-            if h["log_bytes"] < LOG_MAX:
-                h["log"].append(text[: LOG_MAX - h["log_bytes"]])
-                h["log_bytes"] += len(text)
+            h["log"].append(text)
+            h["log_bytes"] += len(text)
+            if h["log_bytes"] > LOG_MAX:
+                from .experiments import cut_log
+                kept = cut_log("".join(h["log"]), LOG_MAX)
+                h["log_base"] += len(h["log"]) - 1       # one part now stands for them all
+                h["log"], h["log_bytes"] = [kept], len(kept)
             return True
 
     def log_since(self, tok: str, i: int) -> tuple:
+        """The parts from the i-th on, and where the next read starts. What's read is let go: one reader follows a run."""
         with self.lock:
             h = self.runs.get(self._key(tok))
-            return (h["log"][i:], len(h["log"])) if h else ([], i)
+            if not h:
+                return [], i
+            start = max(0, i - h["log_base"])
+            got, end = h["log"][start:], h["log_base"] + len(h["log"])
+            h["log_base"], h["log"], h["log_bytes"] = end, [], 0
+            return got, end
 
 
 HANDOFF = Handoff()
