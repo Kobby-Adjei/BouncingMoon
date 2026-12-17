@@ -244,7 +244,7 @@ def mount(app, handoff: Handoff = HANDOFF) -> None:
 
     @app.post("/cloud/lambda/log")
     async def log(request: Request):
-        tok = request.headers.get("x-bm-run", "")
+        tok = hfjobs.run_token(request)
         if not handoff.get(tok):
             raise HTTPException(404, "No such run.")
         body = await request.body()

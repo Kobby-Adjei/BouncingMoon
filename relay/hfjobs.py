@@ -17,6 +17,7 @@ its own `api` (FakeJobs in the tests) so nothing here needs the network to be ch
 """
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -159,26 +160,64 @@ def check(token: str) -> None:
 
 
 # ---------------------------------------------------------------- the hand-off: a run's files out to the Job, and back
+def token_hash(tok: str) -> str:
+    return hashlib.sha256(tok.encode()).hexdigest()
+
+
 class Handoff:
-    """One run's bundle and what its Job sent back, under a random address that works only while the run does."""
+    """One run's bundle and what its Job sent back, under a random address that works only while the run does. After a
+    hub restart the run is found again by its token's hash (the token itself is kept only by the Job): see reopen."""
     def __init__(self):
         self.runs: dict = {}
         self.lock = threading.Lock()
 
-    def open(self, bundle: str) -> str:
+    def open(self, bundle: str, keep: Optional[str] = None) -> str:
+        """keep: a file the Job's answer is also written to, so a new hub process still has it (see reopen)."""
         tok = secrets.token_urlsafe(32)
         with self.lock:
-            self.runs[tok] = {"bundle": bundle, "out": None, "exit": None, "sent": threading.Event(), "taking": False}
+            self.runs[tok] = {"bundle": bundle, "out": None, "exit": None, "sent": threading.Event(), "taking": False,
+                              "keep": keep}
         return tok
+
+    def reopen(self, digest: str, bundle: Optional[str], keep: Optional[str] = None) -> str:
+        """A run the old hub process opened: its Job's token works again, and an answer that reached the old process
+        is read back from `keep`. Returns the key it is held under here."""
+        key = "#" + digest
+        h = {"bundle": bundle, "out": None, "exit": None, "sent": threading.Event(), "taking": False, "keep": keep}
+        if keep and os.path.exists(keep):
+            try:
+                with open(keep, "rb") as f:
+                    head, _, body = f.read().partition(b"\n")
+                h["exit"] = int(head) if head.strip().lstrip(b"-").isdigit() else None
+                h["out"] = body
+                h["sent"].set()
+            except OSError:
+                pass
+        with self.lock:
+            self.runs[key] = h
+        return key
+
+    @staticmethod
+    def kept(h: dict) -> None:
+        """The answer, to disk before the run hears it arrived: written whole, then put in place."""
+        if not h.get("keep"):
+            return
+        tmp = h["keep"] + ".part"
+        with open(tmp, "wb") as f:
+            f.write(("" if h["exit"] is None else str(h["exit"])).encode() + b"\n" + (h["out"] or b""))
+        os.replace(tmp, h["keep"])
+
+    def _key(self, tok: str) -> str:
+        return tok if tok in self.runs or tok.startswith("#") else "#" + token_hash(tok)
 
     def get(self, tok: str) -> Optional[dict]:
         with self.lock:
-            return self.runs.get(tok)
+            return self.runs.get(self._key(tok))
 
     def take(self, tok: str) -> Optional[dict]:
         """The one answer a run gets: the first upload holds it while it streams, a second is refused."""
         with self.lock:
-            h = self.runs.get(tok)
+            h = self.runs.get(self._key(tok))
             if not h or h["taking"] or h["sent"].is_set():
                 return None
             h["taking"] = True
@@ -186,7 +225,7 @@ class Handoff:
 
     def close(self, tok: str) -> None:
         with self.lock:
-            self.runs.pop(tok, None)
+            self.runs.pop(self._key(tok), None)
 
 
 HANDOFF = Handoff()
@@ -194,16 +233,24 @@ HANDOFF = Handoff()
 # what the Job runs: fetch the bundle, install, run the code under its limit, send out/ back. Standard library only, so
 # it works in any Python image. BM_WORK is /work in a Job (a test points it at a temporary folder).
 BOOT = r'''
-import io, os, subprocess, sys, tarfile, time, urllib.request
+import io, os, subprocess, sys, tarfile, time, urllib.error, urllib.request
 hub, run, work = os.environ["BM_HUB"], os.environ["BM_RUN"], os.environ.get("BM_WORK", "/work")
 os.makedirs(os.path.join(work, "out"), exist_ok=True)
 ask = lambda path, **kw: urllib.request.Request(f"{hub}/cloud/hf/{path}", headers={"X-BM-Run": run, **kw.pop("headers", {})}, **kw)
-with urllib.request.urlopen(ask("bundle"), timeout=900) as r, open(os.path.join(work, ".bundle.tar"), "wb") as f:
-    while True:
-        b = r.read(1 << 20)
-        if not b:
-            break
-        f.write(b)
+for i in range(12):                     # the hub may be restarting (a deploy): it comes back within minutes
+    try:
+        with urllib.request.urlopen(ask("bundle"), timeout=900) as r, open(os.path.join(work, ".bundle.tar"), "wb") as f:
+            while True:
+                b = r.read(1 << 20)
+                if not b:
+                    break
+                f.write(b)
+        break
+    except Exception as e:
+        if i == 11:
+            raise
+        print(f"[bm] couldn't fetch the run's files yet ({type(e).__name__})", file=sys.stderr, flush=True)
+        time.sleep(min(30, 5 * (i + 1)))
 with tarfile.open(os.path.join(work, ".bundle.tar")) as t:
     try:
         t.extractall(work, filter="data")
@@ -232,13 +279,18 @@ with tarfile.open(fileobj=buf, mode="w:gz") as t:
         if os.path.isfile(p) and os.path.getsize(p) <= 20 * 2**20:
             t.add(p, arcname=n)
 req = ask("out", data=buf.getvalue(), method="POST", headers={"X-BM-Exit": str(code), "Content-Type": "application/gzip"})
-for i in range(4):
+for i in range(14):                      # through a hub restart too: about seven minutes in all
     try:
         urllib.request.urlopen(req, timeout=300).read()
         break
+    except urllib.error.HTTPError as e:
+        if e.code == 409:                    # it arrived already (the answer to an earlier try was lost)
+            break
+        print(f"[bm] couldn't send the out/ files yet ({e.code})", file=sys.stderr, flush=True)
+        time.sleep(min(30, 5 * (i + 1)))
     except Exception as e:
         print(f"[bm] couldn't send the out/ files yet ({type(e).__name__})", file=sys.stderr, flush=True)
-        time.sleep(5 * (i + 1))
+        time.sleep(min(30, 5 * (i + 1)))
 else:
     print("[bm] the out/ files never reached the hub", file=sys.stderr, flush=True)
     sys.exit(code or 1)
@@ -272,17 +324,37 @@ class HFBox:
     """One Hugging Face Job for one approved run, in the shape sandbox.ModalBox has: files go into a folder here, the
     code runs as a Job, out/ comes back. `api`: Jobs (a test passes its own); `hub_url`: where the Job reaches the hub."""
     def __init__(self, token: str, flavor: str = CPU_DEFAULT, gpu: bool = False, packages: tuple = (), seconds: int = 600,
-                 hub_url: Optional[str] = None, api=None, handoff: Handoff = HANDOFF):
+                 hub_url: Optional[str] = None, api=None, handoff: Handoff = HANDOFF, workdir: Optional[str] = None):
         from .sandbox import PACKAGES, SandboxError
         if not hub_url:
             raise SandboxError("This hub has no public https address (RELAY_PUBLIC_URL), so Hugging Face can't fetch the run's files.")
         self.token, self.flavor, self.gpu, self.seconds = token, flavor, gpu, seconds
         self.packages = tuple(p for p in PACKAGES + tuple(packages) if not (gpu and p.lower() == "torch"))   # the GPU image has torch
         self.hub_url, self.api, self.handoff = hub_url.rstrip("/"), api or Jobs(token), handoff
-        self.dir = tempfile.mkdtemp(prefix="relay-hf-")
+        if workdir:                                 # the hub's volume: a new hub process can still hand the Job its files
+            os.makedirs(workdir, exist_ok=True)
+        self.dir = tempfile.mkdtemp(prefix="relay-hf-", dir=workdir)
         os.makedirs(os.path.join(self.dir, "out"), exist_ok=True)
         self.tok: Optional[str] = None
         self.ns = self.job = None
+        self.on_start = None                        # called with the Job's record once it exists: a restart reaches it again
+
+    @classmethod
+    def attach(cls, token: str, rec: dict, seconds: int, api=None, handoff: Handoff = HANDOFF) -> "HFBox":
+        """The Job of a run the old hub process started, from its record (on_start's): its token works here again, and
+        its bundle is still on the volume if the Job hasn't fetched it yet. Raises when the record is incomplete or
+        Hugging Face doesn't know the Job."""
+        if not (rec.get("job") and rec.get("ns") and rec.get("handoff")):
+            raise HFError("No Job recorded.")
+        box = cls.__new__(cls)
+        box.token, box.seconds, box.gpu = token, seconds, False
+        box.api, box.handoff = api or Jobs(token), handoff
+        box.ns, box.job, box.on_start = rec["ns"], rec["job"], None
+        box.dir = rec.get("dir") or ""
+        box.api.stage(box.ns, box.job)              # it exists, and the token still reaches it
+        bundle = rec.get("bundle") if rec.get("bundle") and os.path.exists(rec["bundle"]) else None
+        box.tok = handoff.reopen(rec["handoff"], bundle, keep=(box.dir + ".out") if box.dir else None)
+        return box
 
     def tool(self, name: str, text: str) -> None:
         with open(os.path.join(self.dir, name), "w") as f:
@@ -318,7 +390,8 @@ class HFBox:
     def run(self, code: str, seconds: int, stop=None, out=None) -> dict:
         from .vault import scrub
         try:
-            self.tok = self.handoff.open(self._bundle(code))
+            bundle = self._bundle(code)
+            self.tok = self.handoff.open(bundle, keep=self.dir + ".out")
             self.ns = self.api.whoami()
             self.job = self.api.create(self.ns, {
                 "dockerImage": GPU_IMAGE if self.gpu else IMAGE, "flavor": self.flavor,
@@ -329,7 +402,27 @@ class HFBox:
                 "timeoutSeconds": int(seconds) + SETUP_SECONDS})
         except Exception as e:
             return {"stdout": "", "stderr": f"Hugging Face couldn't start the Job: {scrub(str(e), self.token)[:300]}", "exit_code": -1}
+        if self.on_start:
+            try:
+                self.on_start({"job": self.job, "ns": self.ns, "handoff": token_hash(self.tok), "bundle": bundle, "dir": self.dir})
+            except Exception as e:                  # a Job no record names: a restart couldn't reach it, so it never runs
+                try:
+                    self.api.cancel(self.ns, self.job)
+                except Exception:
+                    pass
+                return {"stdout": "", "stderr": f"The hub couldn't record the Job, so it was cancelled: {scrub(str(e), self.token)[:200]}",
+                        "exit_code": -1}
+        return self._follow(seconds, seconds + SETUP_SECONDS + 600, stop, out, 0)
+
+    def follow(self, left: int, stop=None, out=None, sent: int = 0) -> dict:
+        """A Job picked up after a hub restart: its log from where the run's log stopped (`sent` bytes of its output
+        already there), then its out/ files, as run would have."""
+        return self._follow(self.seconds, left + SETUP_SECONDS + 600, stop, out, sent)
+
+    def _follow(self, seconds: int, within: float, stop, out, skip: int) -> dict:
+        from .vault import scrub
         lines, seen, stopped, started = [], [0], False, [False]
+        gone = [skip]                               # bytes of the code's output already in the run's log
         reading = threading.Event()
         def read_logs():                            # the log, live; a dropped stream is read again, past what came before
             while not reading.is_set():
@@ -340,11 +433,18 @@ class HFBox:
                         if n <= seen[0]:
                             continue
                         seen[0] = n
-                        if not started[0]:          # setup (fetching, installing): only its own [bm] lines are shown
-                            if text.strip() == START_MARK:
-                                started[0] = True
-                            elif text.startswith("[bm]"):
-                                (out or (lambda _t: None))(text + "\n")
+                        if not started[0] and text.strip() == START_MARK:
+                            started[0] = True
+                            continue
+                        if not started[0] and not text.startswith("[bm]"):
+                            continue                # setup (fetching, installing): only its own [bm] lines are shown
+                        size = len((text + "\n").encode("utf-8"))
+                        if gone[0] >= size:         # in the log already, before the hub restarted
+                            gone[0] -= size
+                            continue
+                        gone[0] = 0
+                        if not started[0]:
+                            (out or (lambda _t: None))(text + "\n")
                             continue
                         lines.append(text)
                         if out:
@@ -356,7 +456,7 @@ class HFBox:
         t = threading.Thread(target=read_logs, daemon=True, name="relay-hf-logs")
         t.start()
         stage, msg = "SCHEDULING", None
-        deadline, lost = time.time() + seconds + SETUP_SECONDS + 600, False    # past its own timeout and then some
+        deadline, lost = time.time() + within, False    # past its own timeout and then some
         try:
             while True:
                 if stop and stop():
@@ -413,11 +513,19 @@ class HFBox:
                 pass
         if self.tok:
             self.handoff.close(self.tok)
-        shutil.rmtree(self.dir, ignore_errors=True)
-        try:
-            os.remove(self.dir + ".tar")
-        except OSError:
-            pass
+        if self.dir:
+            shutil.rmtree(self.dir, ignore_errors=True)
+            for end in (".tar", ".out", ".out.part"):
+                try:
+                    os.remove(self.dir + end)
+                except OSError:
+                    pass
+
+
+def run_token(request: Request) -> str:
+    """The run's token from its header. A key a reopened run is held under (#...) is the hub's own, never a token."""
+    tok = request.headers.get("x-bm-run", "")
+    return "" if not tok or tok.startswith("#") else tok
 
 
 def mount(app, handoff: Handoff = HANDOFF, prefix: str = "/cloud/hf") -> None:
@@ -426,7 +534,7 @@ def mount(app, handoff: Handoff = HANDOFF, prefix: str = "/cloud/hf") -> None:
     machine uses the same two under /cloud/lambda (lambdacloud.py); its bundle may not be packed yet (409: ask again)."""
     @app.get(f"{prefix}/bundle")
     def bundle(request: Request):
-        h = handoff.get(request.headers.get("x-bm-run", ""))
+        h = handoff.get(run_token(request))
         if not h:
             raise HTTPException(404, "No such run.")
         h["seen"] = h.get("seen") or time.time()     # the machine reached the hub: it booted
@@ -438,12 +546,15 @@ def mount(app, handoff: Handoff = HANDOFF, prefix: str = "/cloud/hf") -> None:
 
     @app.post(f"{prefix}/out")
     async def sent(request: Request):
-        tok = request.headers.get("x-bm-run", "")
-        if not handoff.get(tok):
+        tok = run_token(request)
+        known = handoff.get(tok)
+        if not known:
             raise HTTPException(404, "No such run.")
         h = handoff.take(tok)
-        if not h:
-            raise HTTPException(409, "Already sent.")
+        if not h:                                     # 409: it has it, so stop; 503: one is arriving now, so ask again
+            if known["sent"].is_set():
+                raise HTTPException(409, "Already sent.")
+            raise HTTPException(503, "Another upload of it is arriving: try again in a moment.")
         body, n = bytearray(), 0
         try:
             async for chunk in request.stream():
@@ -459,5 +570,10 @@ def mount(app, handoff: Handoff = HANDOFF, prefix: str = "/cloud/hf") -> None:
         except ValueError:
             code = None
         h["out"], h["exit"] = bytes(body), code
+        try:
+            handoff.kept(h)
+        except OSError:
+            h["taking"], h["out"], h["exit"] = False, None, None
+            raise HTTPException(503, "The hub couldn't keep it: try again in a moment.") from None
         h["sent"].set()
         return {"ok": True}

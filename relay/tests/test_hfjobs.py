@@ -135,7 +135,7 @@ def test_an_approved_run_is_a_job_its_log_and_files_come_back(hf):
     code = ("import os\nopen('out/result.txt', 'w').write('hello from the job')\n"
             "print(open('data/hello.txt').read() if os.path.exists('data/hello.txt') else 'no data')\n" + metric_code([0.2], [0.1]))
     e = run(c, kobby, labx, code)
-    assert e["status"] == "done", e
+    assert e["status"] == "done", (e["error"], e["log"])
     job = FakeJobs.made[-1]["body"]
     assert job["flavor"] == "cpu-upgrade" and job["dockerImage"] == hfjobs.IMAGE
     assert "BM_RUN" in job["secrets"] and "BM_RUN" not in job["environment"]          # the run's address is a secret
@@ -157,7 +157,7 @@ def test_a_gpu_run_gets_the_gpu_machine_and_image(hf):
     job = FakeJobs.made[-1]["body"]
     assert job["flavor"] == "a10g-small" and job["dockerImage"] == hfjobs.GPU_IMAGE
     assert "torch" not in job["environment"]["BM_PACKAGES"].split("\n")                        # the image has it
-    assert e["status"] == "done", e
+    assert e["status"] == "done", (e["error"], e["log"])
 
 
 def test_a_failing_run_and_a_stopped_one(hf):
@@ -232,3 +232,113 @@ def test_a_run_approved_to_stay_sealed_never_becomes_a_job(hf):
     c.post(f"/experiments/{x['id']}/approve", headers=H(kobby), json={})
     e = until(lambda: (lambda e: e if e["status"] not in ("approved", "running") else None)(c.get(f"/experiments/{x['id']}", headers=H(kobby)).json()), 20)
     assert e["status"] == "done" and not FakeJobs.made and "Cloud machine:" in e["log"]
+
+
+def test_a_job_running_when_the_hub_restarts_is_reached_again_and_its_files_come_back(hf, monkeypatch):
+    """The old hub process started the Job and recorded it, then went away (a deploy): its memory, the run's hand-off
+    with it, is gone. At startup the new one reaches the Job again: the Job fetches its files and sends out/ back."""
+    c, app, kobby, labx = hf
+    pick_hf(c, kobby, labx)
+    cloud = app.state.cloud
+    hub = app.state.experiments.hub
+    real_hook = hub.on_cloud_run
+    hub.on_cloud_run = lambda eid: None                          # the old process: set up by hand below
+    code = "import time\nprint('one', flush=True)\ntime.sleep(1)\nprint('two', flush=True)\nopen('out/r.txt', 'w').write('kept')\n"
+    x = c.post("/experiments", headers=H(kobby), json={"thread": labx["thread"], "title": "Across a deploy", "minutes": 2,
+                                                       "code": code}).json()
+    assert c.post(f"/experiments/{x['id']}/approve", headers=H(kobby), json={}).status_code == 200
+    box = hfjobs.HFBox("hf_good_token_123", hub_url=cloud.hf_hub_url, workdir=cloud.hf_dir())
+    recs = []
+    box.on_start = recs.append
+    real_follow = box._follow
+    box._follow = lambda *a, **kw: {"exit_code": None}          # the old process dies as soon as the Job exists
+    box.run(code, 120)
+    box._follow = real_follow
+    rec = recs[0]
+    assert rec["dir"].startswith(cloud.hf_dir()) and os.path.exists(rec["bundle"])     # on the volume, not /tmp
+    spec = {"provider": "hf", "flavor": "cpu-upgrade", "cpus": 8, "memory_gb": 32, "gpu": None, **rec}
+    with app.state.store.tx() as cx:
+        cx.execute("UPDATE experiments SET status='running', runner='cloud', started=?, spec=? WHERE id=?",
+                   (time.time(), json.dumps(spec), x["id"]))
+    hfjobs.HANDOFF.runs.clear()                                  # the old process's memory
+    stale = os.path.join(cloud.hf_dir(), "relay-hf-left-behind")
+    os.makedirs(stale)
+    hub.on_cloud_run = real_hook
+    cloud.restarted()
+    assert not os.path.exists(stale) and os.path.exists(rec["dir"])     # only the files a Job may still fetch are kept
+    e = until(lambda: (lambda e: e if e["status"] not in ("approved", "running") else None)(
+        c.get(f"/experiments/{x['id']}", headers=H(kobby)).json()), 60)
+    assert e["status"] == "done", (e["error"], e["log"])
+    assert "reached the Job again" in e["log"] and e["log"].count("one\n") == 1 and "two" in e["log"]
+    assert len(e["outputs"]) == 1
+    assert not os.path.exists(rec["dir"]) and not hfjobs.HANDOFF.runs
+
+
+def test_following_a_job_again_skips_what_the_log_already_has():
+    class Api:
+        def logs(self, ns, job):
+            yield from ["[bm] installed 0 packages in 0s", "[bm] running", "a", "b", "c"]
+
+        def stage(self, ns, job):
+            return "COMPLETED", None
+    h = hfjobs.Handoff()
+    rec = {"job": "1", "ns": "me", "handoff": hfjobs.token_hash("tok")}
+    box = hfjobs.HFBox.attach("hf_x", rec, seconds=60, api=Api(), handoff=h)
+    h.get("tok")["exit"] = 0
+    h.get("tok")["sent"].set()
+    got = []
+    r = box.follow(60, out=got.append, sent=len("[bm] installed 0 packages in 0s\n") + len("a\n"))
+    assert got == ["b\n", "c\n"] and r["exit_code"] == 0
+
+
+def test_an_answer_the_old_process_took_is_still_there_after_a_restart(tmp_path):
+    h = hfjobs.Handoff()
+    keep = str(tmp_path / "run.out")
+    tok = h.open("/nonexistent", keep=keep)
+    got = h.take(tok)
+    got["out"], got["exit"] = b"tarball", 0
+    hfjobs.Handoff.kept(got)
+    h2 = hfjobs.Handoff()                                        # the new process: nothing in memory
+    key = h2.reopen(hfjobs.token_hash(tok), None, keep=keep)
+    again = h2.get(key)
+    assert again["sent"].is_set() and again["exit"] == 0 and again["out"] == b"tarball"
+
+
+def test_the_door_answers_an_upload_in_progress_and_never_takes_a_held_key(hf):
+    c, app, kobby, labx = hf
+    tok = hfjobs.HANDOFF.open("/nonexistent")
+    try:
+        hfjobs.HANDOFF.take(tok)                                 # one upload is arriving now
+        busy = c.post("/cloud/hf/out", content=b"x", headers={"X-BM-Exit": "0", "X-BM-Run": tok})
+        assert busy.status_code == 503                           # ask again: not "already sent", which would end the Job's tries
+        key = hfjobs.HANDOFF.reopen(hfjobs.token_hash("secret"), "/nonexistent")
+        for path in ("/cloud/hf/bundle", "/cloud/lambda/log"):
+            r = (c.get if path.endswith("bundle") else c.post)(path, headers={"X-BM-Run": key})
+            assert r.status_code == 404, path                    # the hash in a run's record isn't a way in
+        assert c.post("/cloud/hf/out", content=b"x", headers={"X-BM-Run": key}).status_code == 404
+    finally:
+        hfjobs.HANDOFF.close(tok)
+        hfjobs.HANDOFF.runs.clear()
+
+
+def test_a_job_the_hub_cannot_record_is_cancelled(tmp_path):
+    made = []
+
+    class Api:
+        def whoami(self):
+            return "me"
+
+        def create(self, ns, body):
+            made.append({"canceled": False})
+            return "0"
+
+        def cancel(self, ns, job):
+            made[int(job)]["canceled"] = True
+    box = hfjobs.HFBox("hf_x", hub_url="https://hub.test", api=Api(), handoff=hfjobs.Handoff(), workdir=str(tmp_path))
+
+    def broken(rec):
+        raise OSError("disk full")
+    box.on_start = broken
+    r = box.run("print(1)", 60)
+    assert r["exit_code"] == -1 and "couldn't record the Job" in r["stderr"] and made[0]["canceled"]
+    box.close()
