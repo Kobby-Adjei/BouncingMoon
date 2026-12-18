@@ -5688,20 +5688,22 @@ function liveLines(box) {
   const pick = ui.pick, x = pick && pick.needs[0], c0 = x && x.at ? NB.cells.find((k) => k.id === x.at) : null;
   const rows = [], goal = goalSay(x);
   const w = NB.where && NB.where.say ? NB.where : null;
+  const words = !x ? null : x.k === "approve" && c0 ? `Waiting for ${x.main ? "your" : "an"} OK on “${short(c0.title, 60)}”` : x.k === "stuck" && c0 ? plainRefs(stuckSay(c0)) : short(plainRefs(x.why), 160);
+  // no update from the lead: the line says what you're deciding ("… asks you to choose: A or b."), not only "waiting on you"
   if (goal || w) rows.push({ key: "goal", cls: "s-goal", face: w ? w.by : null,
-    text: w ? w.say : goal.say,
+    text: w ? w.say : x && (x.shown || []).length ? words : goal.say,
     lines: w ? briefLines(w.say) : null, at: w ? w.said_at : null });
   if (x) {
-    const words = x.k === "approve" && c0 ? `Waiting for ${x.main ? "your" : "an"} OK on “${short(c0.title, 60)}”` : x.k === "stuck" && c0 ? plainRefs(stuckSay(c0)) : short(plainRefs(x.why), 120);
     rows.push({ key: "need", cls: "s-need", target: `${x.k}:${x.at || ""}:${(x.ids || []).join(",")}`, face: c0 && c0.by !== ME.handle ? c0.by : null, ring: "need", text: words, at: null, go: x.at ? () => jump(x.at) : null,
-      main: x.main, more: [...x.more, ...x.faces.map((g) => ({ face: g.handle, label: `Give to ${nm(g.handle)}`, run: g.run }))], also: pick.needs.length > 1, approve: ["model", "proposal"].includes(x.k) });
+      main: x.main, shown: x.shown || [], more: [...x.more, ...x.faces.map((g) => ({ face: g.handle, label: `Give to ${nm(g.handle)}`, run: g.run }))], also: pick.needs.length > 1, approve: ["model", "proposal"].includes(x.k) });
   }
   for (const a of liveAgents(x && x.at)) {
     const cid = a.c.id;
     rows.push({ key: a.c.by, cls: "s-" + a.state, face: a.c.by, ring: a.state === "work" ? "busy" : a.state === "stuck" ? "stuck" : "need", text: a.text, at: a.at,
       go: () => jump(cid), retry: a.state === "stuck" ? liveRetry(a.c) : null, cid });
   }
-  const sig = JSON.stringify([ui.open.has("live-agents"), ui.open.has("live-brief"), NB.where ? NB.where.said_at : null, ...rows.map((r) => [r.key, r.target || null, r.main ? r.main.k : null, r.text, r.at == null ? null : ago(r.at), r.ring, r.main ? r.main.label : null, (r.more || []).length, r.also || 0, !!r.retry, r.cid || null])]);
+  const sig = JSON.stringify([ui.open.has("live-agents"), ui.open.has("live-brief"), NB.where ? NB.where.said_at : null, ...rows.map((r) => [r.key, r.target || null, r.main ? r.main.k : null, r.text, r.at == null ? null : ago(r.at), r.ring, r.main ? r.main.label : null, (r.shown || []).map((a) => a.label + "|" + a.k), (r.more || []).length, r.also || 0, !!r.retry, r.cid || null])]);
+  box.dataset.need = x ? holdKey(x) : "";          // which Needs-you row this line repeats: hidden only while that row is in sight
   if (box.dataset.sig === sig) return;
   box.dataset.sig = sig;
   const had = box.contains(document.activeElement) && document.activeElement.dataset.k;
@@ -5725,6 +5727,7 @@ function liveLines(box) {
       r.at != null ? h("span", { class: "lvage" }, r.face ? avatar(r.face, "lvav") : null, ` ${ago(r.at)}`) : null),
     r.need && r.need.main ? h("button", { class: "btn small primary", type: "button", "data-dock-need": "", "data-k": "live-" + r.need.main.k, title: r.need.text, "aria-label": `${r.need.main.label}: ${r.need.text}`,
       onclick: r.need.main.run }, r.need.approve ? [IC.check(), r.need.main.label] : r.need.main.label) : null,
+    ...(r.need && r.need.main ? r.need.shown : []).map((a) => h("button", { class: "btn small", type: "button", "data-dock-need": "", "data-k": "live-" + a.k, title: r.need.text, onclick: a.run }, a.label)),   // a choice: every option in view
     r.need && r.need.more && r.need.more.length ? h("button", { class: "x nmore", type: "button", "data-dock-need": "", "data-k": "live-more", "aria-haspopup": "menu", "aria-expanded": "false", title: "More", "aria-label": `More for: ${short(r.need.text, 60)}`,
       onclick: (e) => menu(e.currentTarget, r.need.more.map((a) => ({ label: a.label, face: a.face, run: a.run }))) }, IC.more()) : null,
     r.need && r.need.also ? h("button", { class: "link lvalso", type: "button", "data-dock-need": "", "data-k": "live-needs",
@@ -5757,7 +5760,7 @@ function liveLines(box) {
 function needInSight() {
   const box = askNode && askNode.querySelector(".asklive");
   if (!box) return;
-  const row = document.querySelector("#c-next .nrow"), r = row && row.getBoundingClientRect(), top = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--top")) || 0;
+  const row = box.dataset.need ? [...document.querySelectorAll("#c-next .nrow")].find((n) => n.dataset.hold === box.dataset.need) : null, r = row && row.getBoundingClientRect(), top = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--top")) || 0;
   const seen = !!r && r.height > 0 && r.top >= top && r.bottom <= askNode.getBoundingClientRect().top;
   let changed = false;
   for (const el of box.querySelectorAll('.lv[data-line="need"], [data-dock-need]')) {
