@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+from contextlib import contextmanager
 import hmac
 import html
 import json
@@ -321,6 +322,7 @@ class Files:
                  now: Callable[[], float] = time.time, log=print, idle_seconds: float = 300,
                  blobs: Optional[blobstore.BlobStore] = None):
         self.store, self.threads = store, threads
+        self.coming, self._coming_mu = 0, threading.Lock()      # upload bytes promised, not yet on disk
         # where the bytes live (this disk, or R2 when it's set up): every read, write and delete of them goes through it
         self.blobs = blobs or blobstore.BlobStore.from_env(store, room=lambda n, keep=None: room(store.dir, n, keep),
                                                            spool_keep=SPOOL_FREE, log=log)
@@ -688,7 +690,30 @@ class Files:
     def has_room(self, nbytes: int) -> bool:
         """Whether new files of `nbytes` fit without leaving the disk under KEEP_FREE free: the database lives on the
         same disk, and a full one stops everything. With R2 the bytes only pass through here, so down to SPOOL_FREE."""
-        return room(self.store.dir, nbytes, SPOOL_FREE if self.blobs.bucket else None)
+        return room(self.store.dir, nbytes + self.coming, SPOOL_FREE if self.blobs.bucket else None)
+
+    @contextmanager
+    def arriving(self, nbytes: int):
+        """Bytes an upload says it will send, held against the room until they've been written (see has_room), so
+        uploads at the same time can't each pass the check and fill the disk together. `.got(n)` as they land."""
+        with self._coming_mu:
+            if not room(self.store.dir, nbytes + self.coming, SPOOL_FREE if self.blobs.bucket else None):
+                raise FileError("The hub is nearly full. Ask its owner to make room, then try again.")
+            self.coming += nbytes
+        left = [nbytes]
+
+        class _Got:
+            def got(_, n: int) -> None:
+                take = min(n, left[0])
+                if take:
+                    with self._coming_mu:
+                        self.coming -= take
+                    left[0] -= take
+        try:
+            yield _Got()
+        finally:
+            with self._coming_mu:
+                self.coming -= left[0]
 
     def room_for(self, nbytes: int) -> None:
         if not self.has_room(nbytes):

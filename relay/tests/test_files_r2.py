@@ -530,3 +530,53 @@ def test_a_refused_key_on_upload_says_so(tmp_path, monkeypatch):
     r = c.post("/artifacts", headers=H(claude), params={"name": "a"}, content=b"x")
     assert r.status_code == 503 and r.json()["detail"] == B.REFUSED
     assert health(c, owner)["files"]["title"] == "R2 is set but refuses the key"
+
+
+def test_a_kept_copy_changed_on_disk_is_dropped_and_fetched_again(tmp_path, monkeypatch):
+    fake = FakeR2()
+    r2_env(monkeypatch, fake)
+    c, app, owner, claude = make_hub(tmp_path)
+    data = os.urandom(4000)
+    aid = upload(c, claude, data)
+    copy = os.path.join(app.state.files.blobs.cache, aid)
+    assert os.path.exists(copy)
+    with open(copy, "r+b") as f:                                                   # same size, other bytes
+        f.write(b"\x00" * 16)
+    r = c.get(f"/artifacts/{aid}", headers=H(claude))
+    assert r.status_code == 200 and r.content == data
+
+
+def test_uploads_at_once_count_together_against_the_room(tmp_path, monkeypatch):
+    c, app, owner, claude = make_hub(tmp_path)
+    files = app.state.files
+    free, total = M.disk(app.state.store.dir)
+    spare = free - M.KEEP_FREE * total                                             # what new files may still use
+    with files.arriving(int(spare * 0.6)) as a:                                    # one upload has said its size
+        assert files.coming == int(spare * 0.6)
+        with pytest.raises(M.FileError, match="nearly full"):
+            with files.arriving(int(spare * 0.6)):                                 # a second can't fit beside it
+                pass
+        a.got(1000)
+        assert files.coming == int(spare * 0.6) - 1000
+    assert files.coming == 0                                                       # given back when it ends
+
+
+def test_a_cut_off_answer_from_r2_reads_as_r2_down(tmp_path, monkeypatch):
+    import http.client
+    fake = FakeR2()
+    r2_env(monkeypatch, fake)
+    c, app, owner, claude = make_hub(tmp_path)
+    aid = upload(c, claude, os.urandom(3000))
+    forget_copies(app)
+    real = fake._handle
+
+    def cut(req):
+        r = real(req)
+        if req.get_method() == "GET":
+            r.read = lambda n=-1: (_ for _ in ()).throw(http.client.IncompleteRead(b"", 10))
+        return r
+    monkeypatch.setattr(fake, "_handle", cut)
+    with pytest.raises(M.StoreDown):
+        app.state.files.blob(aid)
+    st = app.state.files.blobs.check()                                             # the start-up check too
+    assert st["state"] == "down" and not [k for k in fake.objects if k.startswith("_hub_check/")]

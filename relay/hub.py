@@ -2224,8 +2224,11 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             expected = 0
         if expected > max_upload:
             raise HTTPException(413, "upload too large")
-        if not files.has_room(expected):           # with R2, room only to pass through this disk
-            raise HTTPException(507, "the hub is nearly full")
+        try:                                        # with R2, room only to pass through this disk; uploads at once count together
+            promise = files.arriving(expected)
+            held = promise.__enter__()
+        except files_mod.FileError:
+            raise HTTPException(507, "the hub is nearly full") from None
         h = hashlib.sha256()
         size = 0
         fd, tmp = tempfile.mkstemp(dir=store.tmp)
@@ -2235,10 +2238,11 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                     size += len(chunk)
                     if size > max_upload:
                         raise HTTPException(413, "upload too large")
-                    if size > expected and size % (64 * 2**20) < len(chunk) and not files.has_room(0):
-                        raise HTTPException(507, "the hub is nearly full")
+                    if size > expected and size % (64 * 2**20) < len(chunk) and not files.has_room(64 * 2**20):
+                        raise HTTPException(507, "the hub is nearly full")      # past what it said: room for the next part
                     h.update(chunk)
                     f.write(chunk)
+                    held.got(len(chunk))
             aid = h.hexdigest()
             from starlette.concurrency import run_in_threadpool
             await run_in_threadpool(files.keep_file, aid, tmp, aid)   # here or in R2; the same bytes stored once
@@ -2250,6 +2254,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             if os.path.exists(tmp):
                 os.remove(tmp)
             raise
+        finally:
+            promise.__exit__(None, None, None)         # what it promised and didn't send is given back
         with store.tx() as c:
             if parent and not (c.execute("SELECT 1 FROM artifacts WHERE id=?", (parent,)).fetchone()
                                and artifact_seen(c, me, parent)):     # one they can't see reads as unknown

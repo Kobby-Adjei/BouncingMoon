@@ -20,6 +20,7 @@ bucket says it has it at its full size: a big file goes in parts that stay invis
 from __future__ import annotations
 
 import hashlib
+import http.client
 import os
 import re
 import secrets
@@ -82,6 +83,14 @@ def _rm(path: str) -> bool:
         return True
     except OSError:
         return False
+
+
+def _sha256_of(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
 
 
 class BlobStore:
@@ -301,9 +310,15 @@ class BlobStore:
         return copy
 
     def cached(self, aid: str) -> Optional[str]:
-        """The copy here of bytes R2 keeps, when there is one (marked as just used, so it isn't trimmed now)."""
+        """The copy here of bytes R2 keeps, when there is one and it still hashes to what R2 keeps (marked as just used,
+        so it isn't trimmed now). A copy that changed on disk is dropped, so the next read fetches it again."""
         copy = os.path.join(self.cache, aid)
+        r = self._where(aid)
         try:
+            if r is not None and (os.path.getsize(copy) != r["size"] or _sha256_of(copy) != r["sha256"]):
+                self.log(f"[relay] R2 cache copy of {aid[:16]} changed on disk; dropped")
+                _rm(copy)
+                return None
             os.utime(copy)
             return copy
         except OSError:
@@ -320,7 +335,7 @@ class BlobStore:
             while True:
                 try:
                     b = r.read(CHUNK)
-                except OSError as e:
+                except (OSError, http.client.HTTPException) as e:      # IncompleteRead too: a cut-off answer
                     self.failed(S3Error(0, type(e).__name__))
                     raise StoreDown(DOWN) from None
                 if not b:
@@ -416,21 +431,28 @@ class BlobStore:
             return self.state
         key = CHECK_PREFIX + secrets.token_hex(8)
         data = b"BouncingMoon checks that it can keep files here. " + secrets.token_hex(8).encode()
+        put = False
         try:
             self.bucket.put(key, data)
+            put = True
             got = self.bucket.get(key)
             with got:
                 back = got.read()
-            self.bucket.delete(key)
             if back != data:
                 raise S3Error(0, "Garbled", "The storage sent back different bytes")
         except S3Error as e:
             self.failed(e)
             self.log(f"[relay] R2 check failed: {e.status or 'no answer'} {e.code}".rstrip())
             return self.state
-        except OSError as e:
+        except (OSError, http.client.HTTPException) as e:
             self.failed(S3Error(0, type(e).__name__))
             return self.state
+        finally:
+            if put:                                       # the check's object never stays behind
+                try:
+                    self.bucket.delete(key)
+                except Exception:
+                    pass
         self.state = {**self.state, "state": "working", "at": self.now(), "code": None, "status": None}
         return self.state
 
