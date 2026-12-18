@@ -37,6 +37,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
+from . import blobstore as blobstore_mod
 from . import files as files_mod
 from . import providers
 
@@ -1932,6 +1933,11 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             except Exception as e:                 # a backup that fails must never take the hub down
                 log.warning("backup failed: %s", e)
             try:
+                if files.blobs.bucket and files.blobs.state.get("state") != "working":
+                    files.blobs.check()            # R2 failed earlier: is it back?
+            except Exception as e:
+                log.warning("R2 check failed: %s", type(e).__name__)
+            try:
                 files.tidy()                       # work files left behind by a restart
             except Exception as e:
                 log.warning("tidying up failed: %s", e)
@@ -2157,13 +2163,19 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                     out.append({"id": "offsite", "ok": True, "title": "A copy is kept off this server",
                                 "detail": "Encrypted, the last 7 nights", "url": None})
         if owner:
+            r2 = files.blobs.describe()              # where files live, when R2 is set up (blobstore.py)
+            if r2:
+                out.append({"id": "files", **r2, "url": None})
             free, total = files_mod.disk(store.dir)
             used = round(100 * (1 - free / total)) if total else 0
-            stop = round(100 * (1 - files_mod.KEEP_FREE))
+            r2_on = bool(files.blobs.bucket)
+            stop = round(100 * (1 - (files_mod.SPOOL_FREE if r2_on else files_mod.KEEP_FREE)))
             if total and used >= stop - 15:          # warned well before new files stop, not at the edge
+                fix = ("Move older files to R2 with python -m relay.blobstore move-to-r2, or ask whoever hosts your hub "
+                       "for more space." if r2_on else
+                       "Remove old videos to make room, or ask whoever hosts your hub for more space.")
                 out.append({"id": "storage", "ok": False, "title": "Storage is getting full" if used < stop else "Storage is full",
-                            "detail": f"{used}% used; new files stop at {stop}%. Remove old videos to make room, or ask "
-                                      "whoever hosts your hub for more space.", "url": None})
+                            "detail": f"{used}% used; new files stop at {stop}%. {fix}", "url": None})
             else:
                 out.append({"id": "storage", "ok": True, "title": "Room to spare", "detail": f"Storage {used}% used", "url": None})
         if owner:
@@ -2212,7 +2224,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             expected = 0
         if expected > max_upload:
             raise HTTPException(413, "upload too large")
-        if not files_mod.room(store.dir, expected):
+        if not files.has_room(expected):           # with R2, room only to pass through this disk
             raise HTTPException(507, "the hub is nearly full")
         h = hashlib.sha256()
         size = 0
@@ -2223,17 +2235,17 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                     size += len(chunk)
                     if size > max_upload:
                         raise HTTPException(413, "upload too large")
-                    if size > expected and size % (64 * 2**20) < len(chunk) and not files_mod.room(store.dir, 0):
+                    if size > expected and size % (64 * 2**20) < len(chunk) and not files.has_room(0):
                         raise HTTPException(507, "the hub is nearly full")
                     h.update(chunk)
                     f.write(chunk)
             aid = h.hexdigest()
-            dest = store.blob_path(aid)
-            os.makedirs(os.path.dirname(dest), exist_ok=True)
-            if os.path.exists(dest):
-                os.remove(tmp)          # same bytes already stored: dedupe
-            else:
-                os.replace(tmp, dest)
+            from starlette.concurrency import run_in_threadpool
+            await run_in_threadpool(files.keep_file, aid, tmp, aid)   # here or in R2; the same bytes stored once
+        except files_mod.FileError as e:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+            raise HTTPException(503 if isinstance(e, files_mod.StoreDown) else 400, str(e)) from None
         except BaseException:
             if os.path.exists(tmp):
                 os.remove(tmp)
@@ -2258,13 +2270,11 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     def save_bytes(name: str, data: bytes, mime: str, by: str) -> str:
         """Store bytes made inside BouncingMoon (a cloud run's output) as an artifact, like an upload; returns its id."""
         aid = hashlib.sha256(data).hexdigest()
-        dest = store.blob_path(aid)
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        if not os.path.exists(dest):
+        if not files.blobs.exists(aid):
             fd, tmp = tempfile.mkstemp(dir=store.tmp)
             with os.fdopen(fd, "wb") as f:
                 f.write(data)
-            os.replace(tmp, dest)
+            files.keep_file(aid, tmp, aid)          # here or in R2
         with store.tx() as c:
             c.execute("INSERT OR IGNORE INTO artifacts(id,name,mime,size,created_by,created,parent,kind) VALUES (?,?,?,?,?,?,?,?)",
                       (aid, name, mime, len(data), by, _now(), None, "file"))
@@ -2298,18 +2308,18 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         return False
 
     @app.get("/artifacts/{aid}")
-    def download(aid: str, me: dict = Depends(auth)):
+    def download(aid: str, request: Request, me: dict = Depends(auth)):
         with store.ro() as c:
             r = c.execute("SELECT * FROM artifacts WHERE id=?", (aid,)).fetchone()
             if r and not artifact_seen(c, me, aid):
                 r = None
-        if r and not os.path.exists(store.blob_path(aid)):
+        if r and not files.blobs.exists(aid):
             ptr = files.pointer(aid)                    # model weights kept on Hugging Face: streamed and checked
             if ptr:
                 return files_mod.send_remote(ptr, r["name"] or "file")
-        if not r or not os.path.exists(store.blob_path(aid)):
+        if not r or not files.blobs.exists(aid):
             raise HTTPException(404, "no such artifact")
-        return FileResponse(store.blob_path(aid), media_type=r["mime"], filename=r["name"])
+        return files_mod.serve_blob(files, aid, request, r["mime"], filename=r["name"])
 
     @app.get("/artifacts/{aid}/meta")
     def meta(aid: str, me: dict = Depends(auth)):
@@ -2327,6 +2337,14 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     files = files_mod.Files(store, os.environ.get("RELAY_SECRET_KEY") or hub_secret, threads=file_threads,
                             public_url=file_links_url)
     app.state.files = files
+    if files.blobs.bucket and os.environ.get("RELAY_R2_CHECK", "1") != "0":   # R2: one tiny object put, read back and
+                                                                             # deleted, for the owner's status line
+        threading.Thread(target=files.blobs.check, name="relay-r2-check", daemon=True).start()
+
+    @app.exception_handler(blobstore_mod.StoreDown)
+    async def store_down(request: Request, exc: Exception):
+        """R2 didn't answer while a file was read or written: said plainly, to try again, wherever it happened."""
+        return JSONResponse({"detail": str(exc) or blobstore_mod.DOWN}, status_code=503)
     app.state.max_upload = max_upload
     files.may_use = lambda c, who, aid: artifact_seen(c, {"handle": who, "role": "agent"}, aid)
     files.in_a_lab = lambda c, who, mid: any(can_see(c, who, r["thread"]) for r in c.execute(
@@ -2454,7 +2472,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     if os.environ.get("RELAY_WATCH", "1") != "0" and os.environ.get("RELAY_BACKUPS", "1") != "0":
         watchdog.start()
     from . import provenance as provenance_mod
-    provenance = provenance_mod.Provenance(SimpleNamespace(store=store, now=_now, room_for=files.room_for))
+    provenance = provenance_mod.Provenance(SimpleNamespace(store=store, now=_now, room_for=files.room_for, files=files))
     app.state.provenance = provenance
     tasks.hub.provenance = hosted.hub.provenance = sharing.hub.provenance = provenance   # opened → kept; claims checked against it
     tasks.hub.allow_private = allow_private      # a person's cited page is opened under the same rules as an agent's

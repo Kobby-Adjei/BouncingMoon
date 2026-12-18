@@ -13,7 +13,7 @@ from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 
 from . import notebook, receipt, remote
-from .files import FileError
+from .files import FileError, StoreDown
 from .labs import LabError, is_blind, step_of
 
 README = """BouncingMoon notebook export
@@ -109,7 +109,11 @@ def write_files(zipfile, files, handle, entries):
         if row["status"] not in ("ready", "failed") and row["kind"] in (None, "image"):
             item["export_error"] = "File is still being processed."
             continue
-        path = files.blob(row["artifact"])
+        try:
+            path = files.blob(row["artifact"])           # a file kept in R2: a checked copy here
+        except StoreDown as e:
+            item["export_error"] = str(e)
+            continue
         ptr = None if path else files.pointer(row["artifact"])
         if ptr:                                 # model weights kept on Hugging Face: where to get the exact bytes, not a copy
             item["kept_at"] = {"url": remote.url_of(ptr), "sha256": ptr["sha256"], "size": ptr["size"]}
