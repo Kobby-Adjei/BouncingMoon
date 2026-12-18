@@ -389,3 +389,21 @@ def test_an_overnight_run_never_stops_for_a_question(board):
         k = app.state.tasks.give(cx, "kobby", lid, "claude", "And the 2024 one.")["task"]["id"]
     app.state.tasks.start("claude", k)
     assert app.state.talk.ask("claude", k, "Which venue?", blocking=True, runs=True)["blocking"]   # by day it waits as asked
+
+
+def test_a_task_sent_back_keeps_its_first_answer_and_the_new_one_follows_the_note(hub):
+    # live: a person asked "but why only a little?" on a finished task; the agent's answer replaced the result above the
+    # note, so nothing followed the question and the first answer was gone
+    app, c, t, lab = hub
+    n = give(c, t, lab)
+    mcp(c, t["codex"], "start_task", {"task": n})
+    mcp(c, t["codex"], "finish_task", {"task": n, "result": "Lining up helps a little."})
+    assert reply(c, t, n, "but why only a little?").json()["did"] == "sent_back"
+    x = cell(c, t, lab, n)
+    assert [(y["kind"], y["text"]) for y in x["thread"]] == [("result", "Lining up helps a little."), ("note", "but why only a little?")]
+    text, _ = mcp(c, t["codex"], "start_task", {"task": n})
+    assert "Your earlier answer: Lining up helps a little." in text and "but why only a little?" in text
+    mcp(c, t["codex"], "finish_task", {"task": n, "result": "Because reordering only swaps whole channels."})
+    x = cell(c, t, lab, n)
+    assert x["result"] == "Because reordering only swaps whole channels." and x["finished"] >= x["thread"][-1]["at"]
+    assert [y["kind"] for y in x["thread"]] == ["result", "note"]

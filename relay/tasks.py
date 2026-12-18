@@ -1055,6 +1055,9 @@ class Tasks:
         if gone:
             raise TaskError(f"Task {n} works on {gone}, which was withdrawn: it takes no new work. Propose the idea again to work on it.")
         note = " ".join(note.split())
+        if r["status"] == "done" and (r["result"] or "").strip():    # what it answered stays on the cell, in time order: its
+            c.execute("INSERT INTO task_notes(task,lab,by,kind,text,at) VALUES (?,?,?,?,?,?)",   # next answer follows your note
+                      (n, r["lab"], r["owner"], "result", r["result"], r["finished"] or self.hub.now()))
         self.taint(c, n, me)
         said = (f"{me} asked it to try again" if retry else f"{me} sent it back")
         from .loop import hold_for                     # one rule for what waits for the head (loop.py), as when it was given:
