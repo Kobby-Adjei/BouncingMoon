@@ -1089,7 +1089,7 @@ function signOut(message, was = KEY) {
     const at = [...app.querySelectorAll(".nb section.cell[data-cell]")].find((el) => el.getBoundingClientRect().bottom > 80);
     try { localStorage.setItem("bm_resume", JSON.stringify({ lab: LAB, cell: at ? at.dataset.cell : null })); } catch {}
   }
-  KEY = null; ME = null; NB = null;
+  KEY = null; ME = null; NB = null; VOTES.clear();
   const saved = store.get(); if (!saved || !was || saved === was) { store.clear(); store.markOut(); }
   forgetKept(); stopLive(); clearInterval(timer); timer = null; clearInterval(needsTimer); needsTimer = null; clearTimeout(ui.needsLater); ui.needsLater = null; closeSheets();
   try { for (const k of Object.keys(localStorage)) if (k.startsWith("bm_ask_")) localStorage.removeItem(k); } catch {}
@@ -6984,7 +6984,11 @@ async function voteLoad(id) {
     if (v.skip.length) q.set("skip", v.skip.join(","));
     if (v.more) q.set("more", "true");
     if (v.results) q.set("results", "true");
-    v.st = await api("GET", `/votes/${enc(id)}?${q}`); v.err = null; v.say = null;
+    const was = v.st && v.st.next && v.st.next.ticket, who = ME && ME.handle;
+    const st = await api("GET", `/votes/${enc(id)}?${q}`);
+    if (!ME || ME.handle !== who) return;          // signed out (or someone else signed in) while it came: not theirs
+    v.st = st; v.err = null; v.say = null;
+    if (v.reveal && (!st.next || st.next.ticket !== was)) v.reveal = null;      // the names belong to the pair that was shown
   } catch (e) { v.err = e.message || "Couldn't open this vote."; }
   finally { v.loading = false; votePaint(id); }
 }
@@ -7013,7 +7017,7 @@ async function voteCast(id, pick) {
   v.busy = true; votePaint(id);
   try {
     const r = await api("POST", `/votes/${enc(id)}/ballot`, { ticket: t.ticket, pick });
-    v.reveal = { ...r, ticket: t.ticket }; v.st.mine = r.mine; v.st.tally = r.tally;
+    v.reveal = { ...r, ticket: t.ticket }; v.st.mine = r.mine; v.st.tally = r.tally; v.more = false;     // the extra round has begun
   } catch (e) { v.say = e.message || "That vote wasn't sent. Try again."; if (e.status === 409) { v.reveal = null; voteLoad(id); } }     // said in the cell, under the pair
   finally { v.busy = false; votePaint(id); }
 }

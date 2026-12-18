@@ -58,6 +58,7 @@ PICKS = ("a", "b", "tie", "neither")
 MODES = ("members", "link", "closed")
 RESAMPLES = 200
 VOTER = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+LINK_VOTERS = 12                # new browser ids one address may bring to one vote in a day (a shared office or class fits)
 TICKET = re.compile(r"^[A-Za-z0-9_-]{20,40}$")
 
 # for agents: one line in the show tool's description (read on every call)
@@ -72,35 +73,83 @@ class VoteError(Exception):
 
 
 # ------------------------------------------------------------------ the ranking (pure: tested on known cases)
-def strengths(names: list, games: list, prior: float = 1.0, iters: int = 2000, tol: float = 1e-10) -> dict:
-    """Bradley-Terry by minorization-maximization (Hunter 2004). games: (i, j, s) with s the score of i against j (1, 0.5
-    for a tie, 0). prior: each name also plays that many games against a fixed opponent of strength 1, half won, so a
-    name that never won still has a finite strength. -> name -> strength, geometric mean 1."""
+def _sig(x: float) -> float:
+    return 1.0 / (1.0 + math.exp(-x)) if x >= 0 else math.exp(x) / (1.0 + math.exp(x))
+
+
+def _solve(a: list, b: list) -> list:
+    """a x = b by Gaussian elimination with partial pivoting (a is small: one row per name)."""
+    n = len(b)
+    m = [row[:] + [b[k]] for k, row in enumerate(a)]
+    for c in range(n):
+        r = max(range(c, n), key=lambda k: abs(m[k][c]))
+        m[c], m[r] = m[r], m[c]
+        for k in range(c + 1, n):
+            f = m[k][c] / m[c][c]
+            if f:
+                for x in range(c, n + 1):
+                    m[k][x] -= f * m[c][x]
+    out = [0.0] * n
+    for c in range(n - 1, -1, -1):
+        out[c] = (m[c][n] - sum(m[c][x] * out[x] for x in range(c + 1, n))) / m[c][c]
+    return out
+
+
+def strengths(names: list, games: list, prior: float = 1.0, iters: int = 100, tol: float = 1e-10, start=None) -> dict:
+    """Bradley-Terry by maximum likelihood, Newton's method on log strengths (each step halved until the fit improves,
+    so it always climbs; it converges in a few dozen steps even when one name won everything). games: (i, j, s) with s
+    the score of i against j (1, 0.5 for a tie, 0). prior: each name also plays that many games against a fixed opponent
+    of strength 1, half won, so a name that never won still has a finite strength. -> name -> strength, geometric mean 1."""
     n = len(names)
     if not n:
         return {}
-    w = [prior / 2.0] * n
-    vs: list = [dict() for _ in range(n)]
+    won = [[0.0] * n for _ in range(n)]
+    met = [[0.0] * n for _ in range(n)]
     for i, j, sc in games:
-        w[i] += sc
-        w[j] += 1.0 - sc
-        vs[i][j] = vs[i].get(j, 0.0) + 1.0
-        vs[j][i] = vs[j].get(i, 0.0) + 1.0
-    p = [1.0] * n
+        won[i][j] += sc
+        won[j][i] += 1.0 - sc
+        met[i][j] += 1.0
+        met[j][i] += 1.0
+    ridge = 0.0 if prior else 1e-9                     # without a prior only differences are fixed: hold the mean still
+
+    def fit(t):
+        ll = sum(won[i][j] * math.log(max(1e-300, _sig(t[i] - t[j]))) for i in range(n) for j in range(n) if won[i][j])
+        return ll + sum(prior * 0.5 * (math.log(_sig(x)) + math.log(_sig(-x))) for x in t) - ridge * sum(x * x for x in t) / 2
+
+    t = [math.log(start[nm]) for nm in names] if start else [0.0] * n
+    best = fit(t)
     for _ in range(iters):
-        q = []
+        g = [prior * (0.5 - _sig(t[i])) - ridge * t[i] for i in range(n)]
+        hm = [[0.0] * n for _ in range(n)]              # minus the Hessian: positive definite with the prior or the ridge
         for i in range(n):
-            d = (prior / (p[i] + 1.0) if prior else 0.0) + sum(m / (p[i] + p[j]) for j, m in vs[i].items())
-            q.append(max(1e-9, w[i] / d) if d > 0 else p[i])
-        if not prior:                                   # nothing anchors it: hold the scale still
-            g = math.exp(sum(math.log(x) for x in q) / n)
-            q = [x / g for x in q]
-        moved = max(abs(math.log(a) - math.log(b)) for a, b in zip(p, q))
-        p = q
-        if moved < tol:
+            hm[i][i] = prior * _sig(t[i]) * (1.0 - _sig(t[i])) + ridge
+            for j in range(n):
+                if met[i][j]:
+                    s = _sig(t[i] - t[j])
+                    g[i] += won[i][j] - met[i][j] * s
+                    w = met[i][j] * s * (1.0 - s)
+                    hm[i][i] += w
+                    hm[i][j] -= w
+        if max(abs(x) for x in g) < tol:
             break
-    g = math.exp(sum(math.log(x) for x in p) / n)
-    return {names[i]: p[i] / g for i in range(n)}
+        try:
+            d = _solve(hm, g)
+        except ZeroDivisionError:
+            break
+        step = 1.0
+        while step > 1e-6:
+            nt = [a + step * b for a, b in zip(t, d)]
+            f = fit(nt)
+            if f >= best:
+                t, best = nt, f
+                break
+            step /= 2
+        else:
+            break
+        if max(abs(x) for x in d) * step < tol:
+            break
+    mean = sum(t) / n
+    return {names[i]: math.exp(t[i] - mean) for i in range(n)}
 
 
 def elo(strength: float) -> float:
@@ -122,7 +171,7 @@ def ranking(names: list, games: list, resamples: int = RESAMPLES, seed: int = 0,
         rng = random.Random(seed)
         for _ in range(resamples):
             sample = [games[rng.randrange(len(games))] for _ in games]
-            for nm, st in strengths(names, sample, prior, iters=400, tol=1e-7).items():
+            for nm, st in strengths(names, sample, prior, start=base).items():
                 spread[nm].append(elo(st))
     played: dict = {nm: 0 for nm in names}
     for i, j, _ in games:
@@ -307,6 +356,9 @@ class Votes:
         items = json.loads(v["items"])
         try:
             with self.hub.store.tx() as c:
+                mode = c.execute("SELECT mode FROM votes WHERE id=?", (v["id"],)).fetchone()["mode"]     # as it is now, not as read
+                if mode == "closed" or (voter.startswith("link:") and mode != "link"):
+                    raise VoteError("This vote isn't taking votes now." if mode == "closed" else "This vote isn't taking votes from this link.", 403)
                 t = c.execute("SELECT * FROM vote_tickets WHERE id=? AND vote=? AND voter=?", (ticket, v["id"], voter)).fetchone()
                 if not t:
                     raise VoteError("That pair isn't yours to vote on.", 404)
@@ -379,18 +431,18 @@ class Votes:
             raise VoteError("No such vote.", 404)
         return v
 
-    def limit(self, ip: str, kind: str, n: int, window: float = 600.0) -> None:
+    def limit(self, ip: str, kind: str, n: int, window: float = 600.0, say: str = "") -> None:
         now = time.monotonic()
         with self._lock:
             k = (ip, kind)
             recent = [t for t in self._calls.get(k, []) if now - t < window]
             if len(recent) >= n:
-                raise VoteError("Too many votes from here at once. Wait a few minutes, then go on.", 429)
+                raise VoteError(say or "Too many votes from here at once. Wait a few minutes, then go on.", 429)
             self._calls[k] = recent + [now]
             if len(self._calls) > 20_000:                  # forget addresses gone quiet
-                self._calls = {x: ts for x, ts in self._calls.items() if ts and now - ts[-1] < window}
+                self._calls = {x: ts for x, ts in self._calls.items() if ts and now - ts[-1] < 86400.0}
 
-    def link_state(self, token: str, voter: str, skip=None, more: bool = False) -> dict:
+    def link_state(self, token: str, voter: str, skip=None, more: bool = False, ip: str = "?") -> dict:
         v = self.by_token(token)
         out = {"question": v["question"], "open": v["mode"] == "link", "pages": len(json.loads(v["items"]))}
         if v["mode"] != "link":
@@ -398,6 +450,11 @@ class Votes:
             return out
         if not VOTER.match(voter or ""):
             raise VoteError("No voter id.")
+        with self.hub.store.ro() as c:
+            seen = c.execute("SELECT 1 FROM vote_tickets WHERE vote=? AND voter=? LIMIT 1", (v["id"], "link:" + voter)).fetchone()
+        if not seen:                                   # a fresh browser id: a few per address a day, so one machine isn't a crowd
+            self.limit(f"{ip}|{v['id']}", "voter", LINK_VOTERS, 86400.0,
+                       "Enough people have voted from this address today. Thank you.")
         out["mine"], out["next"] = self._next(v, "link:" + voter, skip, more)
         return out
 
@@ -493,13 +550,13 @@ def mount(app, hub, votes: Votes) -> None:
         return Response(link_page(v["question"]), media_type="text/html; charset=utf-8", headers=LINK_HEADERS)
 
     def ip(request: Request) -> str:
-        return request.client.host if request.client else "?"
+        return hub.client_ip(request) or "?"          # the address the proxy saw, not what the caller wrote
 
     @app.get("/v/{token}/state", include_in_schema=False)
     def link_state(token: str, request: Request, voter: str = "", skip: Optional[str] = None, more: bool = False):
         try:
             votes.limit(ip(request), "state", 600)
-            return votes.link_state(token, voter, skips(skip), more)
+            return votes.link_state(token, voter, skips(skip), more, ip(request))
         except VoteError as e:
             fail(e)
 

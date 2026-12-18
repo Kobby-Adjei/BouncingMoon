@@ -243,5 +243,47 @@ def test_a_link_voter_is_held_to_a_rate(hub):
     votes.limit("5.6.7.8", "ballot", 3)                      # another address is its own
 
 
+def test_the_range_holds_the_rating_when_the_votes_all_agree():
+    # every resample of 100 identical votes is the same set: its range is the rating itself, fitted the same way
+    rows = V.ranking(["A", "B"], [(0, 1, 1.0)] * 100, seed=3)
+    for x in rows:
+        assert x["lo"] <= x["rating"] <= x["hi"] and math.isclose(x["lo"], x["rating"], abs_tol=0.2), rows
+
+
+def test_a_link_voter_is_counted_by_the_address_the_proxy_saw(hub):
+    app, c, t, lab = hub
+    n, b, _ = a_vote(app, c, t, lab, checks=False)
+    vid = b["vote"]
+    token = c.get(f"/votes/{vid}", headers=H(t["kobby"])).json()["link"].split("/")[-1]
+    c.put(f"/votes/{vid}/mode", headers=H(t["kobby"]), json={"mode": "link"})
+    # one machine writing a new first X-Forwarded-For entry and a new browser id each time: the proxy's own entry (the
+    # last) is the same, so it is one address, and only a few new voters a day come from it
+    ok = 0
+    for k in range(V.LINK_VOTERS + 5):
+        r = c.get(f"/v/{token}/state?voter={'x' * 20}{k:04d}", headers={"X-Forwarded-For": f"10.0.{k}.1, 203.0.113.9"})
+        ok += r.status_code == 200
+        if r.status_code != 200:
+            assert r.status_code == 429 and "from this address today" in r.json()["detail"]
+    assert ok == V.LINK_VOTERS
+    # a voter already seen goes on, and another address is its own
+    assert c.get(f"/v/{token}/state?voter={'x' * 20}0000", headers={"X-Forwarded-For": "203.0.113.9"}).status_code == 200
+    assert c.get(f"/v/{token}/state?voter={'y' * 22}", headers={"X-Forwarded-For": "203.0.113.10"}).status_code == 200
+
+
+def test_a_vote_closed_while_a_pick_is_on_its_way_takes_no_pick(hub):
+    app, c, t, lab = hub
+    n, b, _ = a_vote(app, c, t, lab, checks=False)
+    vid, votes = b["vote"], app.state.votes
+    st = c.get(f"/votes/{vid}", headers=H(t["kobby"])).json()
+    with app.state.store.ro() as db:
+        stale = db.execute("SELECT * FROM votes WHERE id=?", (vid,)).fetchone()        # read while it was open
+    c.put(f"/votes/{vid}/mode", headers=H(t["kobby"]), json={"mode": "closed"})
+    with pytest.raises(V.VoteError) as e:
+        votes._ballot(stale, "kobby", st["next"]["ticket"], "a")
+    assert e.value.status == 403
+    with app.state.store.ro() as db:
+        assert db.execute("SELECT COUNT(*) FROM vote_ballots WHERE vote=?", (vid,)).fetchone()[0] == 0
+
+
 def test_the_shared_page_leaves_a_vote_out(hub):
     assert "vote" in S.INTERACTIVE and S.public([{"type": "vote"}, {"type": "callout"}]) == [{"type": "callout"}]
