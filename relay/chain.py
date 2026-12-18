@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS questions(
   created REAL NOT NULL, updated REAL NOT NULL, done REAL, lesson TEXT);
 CREATE INDEX IF NOT EXISTS questions_by_lab ON questions(lab, state);
 CREATE INDEX IF NOT EXISTS questions_by_task ON questions(task);
+CREATE INDEX IF NOT EXISTS questions_by_state ON questions(state);
 CREATE TABLE IF NOT EXISTS chain_limits(
   lab TEXT PRIMARY KEY, budget REAL NOT NULL, hours REAL NOT NULL, every INTEGER NOT NULL,
   started REAL, spent0 REAL NOT NULL DEFAULT 0, seen_at REAL NOT NULL DEFAULT 0, paused INTEGER NOT NULL DEFAULT 0)
@@ -63,6 +64,8 @@ STATE_WORDS = {"queued": "Queued", "working": "Working on it", "running": "Runni
                "failed": "Didn't work", "asks": "Waits on you", "stuck": "Waits on you", "parked": "Not yet", "dropped": "Dropped",
                "open": "Open"}
 RIVALS = ("skeptic", "fact-checker")
+LIMITS = {"budget": "Keep going with another as much money", "time": "Keep going for another as long",
+          "checkin": "Look over the results and keep going"}     # what a person's Go can't step past
 
 RULE = ("Close every question with `lesson`: what it teaches, in one plain sentence anyone can follow (\"Deep layers need "
         "more examples to compare fairly, because they fire less often.\"). Answer fast: start with the cheapest probe that "
@@ -126,6 +129,23 @@ class Chain:
         self.hub = hub
         with hub.store.tx() as c:
             ensure(c)
+        if self._follow not in hub.store.before_commit:
+            hub.store.before_commit.append(self._follow)
+
+    def _follow(self, c) -> None:
+        """In every write, just before it commits: a question whose task changed by any path (taken back, its agent
+        removed, reassigned, stuck, back to work) follows it now, and on autopilot the next question goes. Only labs
+        with such a question are touched; a failed pick never rolls the write back."""
+        labs = [r[0] for r in c.execute(
+            "SELECT DISTINCT q.lab FROM questions q JOIN lab_tasks t ON t.id=q.task WHERE q.state IN ('working','stuck') AND ("
+            "(q.state='working' AND t.status NOT IN ('waiting','working')) OR (q.state='stuck' AND t.status!='stuck'))")]
+        for lab_id in labs:
+            self.sync(c, lab_id)
+            try:
+                self.pick(c, lab_id)
+            except Exception:
+                import logging
+                logging.getLogger("relay.chain").exception("the next question in %s didn't start", lab_id)
 
     # ------------------------------------------------------------ reading
     def lab_of(self, c, lab_id: str):
@@ -442,6 +462,9 @@ class Chain:
                 raise ChainError("Everything is stopped in this notebook. Resume it first.")
             if q["state"] not in ("queued", "asks", "parked"):
                 return {"said": f"Question {q['label']} isn't waiting any more."}
+            why = self.blocked(c, lab, dict(self.limits(c, lab["id"])))
+            if why and why["kind"] in LIMITS:         # past a limit only the bar's one tap goes on: never a question's Go
+                raise ChainError(f"{why['said']} {LIMITS[why['kind']]} first, then this question can start.")
             c.execute("UPDATE questions SET approved=1, updated=? WHERE id=?", (self.hub.now(), qid))
             x = self.pick(c, lab["id"], by=me, qid=qid)
             self.hub.labs.event(c, lab, "task", f"{me} said go to question {q['label']}.", by=me)
@@ -502,14 +525,6 @@ class Chain:
 
     # ------------------------------------------------------------ the screen
     def view(self, me: str, lab_ref) -> dict:
-        with self.hub.store.ro() as c:
-            lab_id = self.hub.labs.find(c, me, lab_ref)["id"]
-            stale = c.execute("SELECT 1 FROM questions q JOIN lab_tasks t ON t.id=q.task WHERE q.lab=? AND ("
-                              "(q.state='working' AND t.status NOT IN ('waiting','working')) OR (q.state='stuck' AND t.status!='stuck'))",
-                              (lab_id,)).fetchone()
-        if stale:                                     # a task changed by a path that didn't tell the chain: catch up first
-            with self.hub.store.tx() as c:
-                self.sync(c, lab_id)
         with self.hub.store.ro() as c:
             lab = self.hub.labs.find(c, me, lab_ref)
             hidden = set() if lab["head"] == me else self.hub.labs.blind_hidden(c, self.hub.labs.out(c, lab, me), me)["tasks"]

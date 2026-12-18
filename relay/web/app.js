@@ -1679,6 +1679,14 @@ function lessonsSheet() {
     ? h("ol", { class: "chlessons", "data-k": "lessons" }, ...qs.map((q) => h("li", null, h("span", { class: "qn", text: q.label }), h("span", { text: q.lesson }))))
     : h("p", { class: "dim", text: "No lessons yet. Each question an agent closes adds one." })] });
 }
+// past a reached limit, the one tap that goes on: the bar's, and the same words in place of a question's Go
+const limitHit = (x) => !!(x.blocked && ["budget", "time", "checkin"].includes(x.blocked.kind));
+function limitTap(x, k, small) {
+  const b = x.blocked, l = x.limits;
+  return h("button", { class: "btn primary" + (small ? " small" : ""), type: "button", "data-k": k,
+    onclick: chainPress(() => api("POST", `/labs/${enc(LAB)}/chain/keep-going`, { limit: b.kind })) },
+    b.kind === "budget" ? `Another ${cash(l.budget)}, keep going` : b.kind === "time" ? `Another ${hoursWord(l.hours)}, keep going` : "Keep going");
+}
 function chainLeash(x) {
   const l = x.limits, b = x.blocked, head = isHead() && isPerson(), live = x.live || [];
   const stop = b && ["budget", "time", "checkin"].includes(b.kind);
@@ -1686,13 +1694,11 @@ function chainLeash(x) {
     : b && b.kind === "autopilot" ? ["grey", "Autopilot off"] : b && b.kind === "night" ? ["grey", "Tonight's run decides"]
     : live.length ? ["amber", "Running on its own"] : ["grey", x.next ? "Ready for the next question" : "Nothing queued"];
   const left = Math.max(0, l.every - l.results);
-  const one = stop && head ? h("button", { class: "btn primary", type: "button", "data-k": "chain-keep",
-    onclick: chainPress(() => api("POST", `/labs/${enc(LAB)}/chain/keep-going`, { limit: b.kind })) },
-    b.kind === "budget" ? `Another ${cash(l.budget)}, keep going` : b.kind === "time" ? `Another ${hoursWord(l.hours)}, keep going` : "Keep going") : null;
+  const one = stop && head ? limitTap(x, "chain-keep") : null;
   return h("div", { class: "chleash", "data-k": "chain-limits", role: "group", "aria-label": "The chain's limits" },
     h("span", { class: "chst" }, chainDot(tone === "amber" ? "working" : tone === "blue" ? "asks" : "queued"), h("b", { text: word })),
     b && b.kind !== "autopilot" ? h("span", { class: "chsaid", text: b.said }) : null,
-    chainMeter(`${money(l.spent || 0)} of ${cash(l.budget)}`, l.spent / l.budget),
+    chainMeter(`${money(l.spent || 0)} of ${cash(l.budget)} spent since it started on its own`, l.spent / l.budget),
     chainMeter(`${minsWord(l.minutes || 0)} of ${hoursWord(l.hours)}`, l.minutes / (l.hours * 60)),
     chainMeter(`Checks in with you every ${l.every} results` + (stop && b.kind === "checkin" ? "" : ` · next after ${left} more`), l.results / l.every),
     h("span", { class: "grow" }), one,
@@ -1722,11 +1728,14 @@ function chainRow(q, kids, x) {
         q.lesson ? h("div", { class: "qlesson" }, h("span", { class: "qlk", text: "What this teaches: " }), q.lesson) : null,
         meta.length || q.runs.length ? h("div", { class: "qm" }, meta.join(" · "), ...chainRuns(q)) : null,
         q.state === "asks" || q.state === "parked" ? h("div", { class: "qask" + (q.state === "asks" ? "" : " parked") },
-          h("span", { text: q.state === "asks" ? `Needs ${q.needs || "more than a quick run"}.` : "You said not yet." }), head ? h("span", { class: "row" },
+          h("span", { text: q.state === "asks" ? `Needs ${q.needs || "more than a quick run"}.` : "You said not yet." }), head && limitHit(x) ? h("span", { class: "row" },
+            h("span", { class: "chsaid", text: x.blocked.said }), limitTap(x, `q-keep-${id}`, true)) : head ? h("span", { class: "row" },
             h("button", { class: "btn small primary", type: "button", "data-k": `q-yes-${id}`, onclick: chainPress(() => api("POST", `/questions/${id}/go`)) }, q.state === "asks" ? "Yes, run it" : "Run it after all"),
             q.state === "asks" ? h("button", { class: "btn small", type: "button", "data-k": `q-no-${id}`, onclick: chainPress(() => api("POST", `/questions/${id}/not-yet`)) }, "Not yet") : null) : null) : null,
-        q.state === "queued" && next && head && x.blocked && ["autopilot", "paused", "budget", "time", "checkin"].includes(x.blocked.kind) || q.state === "queued" && next && head && !x.blocked && !(x.live || []).length
-          ? h("div", { class: "qgo" }, h("button", { class: "btn small primary", type: "button", "data-k": `q-go-${id}`, onclick: chainPress(() => api("POST", `/questions/${id}/go`)) }, "Go")) : null),
+        q.state === "queued" && next && head && limitHit(x)
+          ? h("div", { class: "qgo" }, h("span", { class: "chsaid", text: x.blocked.said + " " }), limitTap(x, `q-keep-${id}`, true))
+          : q.state === "queued" && next && head && (x.blocked && ["autopilot", "paused"].includes(x.blocked.kind) || !x.blocked && !(x.live || []).length)
+            ? h("div", { class: "qgo" }, h("button", { class: "btn small primary", type: "button", "data-k": `q-go-${id}`, onclick: chainPress(() => api("POST", `/questions/${id}/go`)) }, "Go")) : null),
       h("span", { class: "state" }, chainDot(q.state), q.word)),
     kids.length ? h("p", { class: "raises", text: `This raised ${kids.length === 1 ? "1 question" : `${kids.length} questions`}` }) : null,
     kids.length ? h("div", { class: "kids" }, ...kids) : null);

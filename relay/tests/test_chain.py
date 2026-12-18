@@ -243,3 +243,44 @@ def test_runs_on_a_question_are_exploring_and_count_toward_nothing(hub):
     cell = next(x for x in nb["cells"] if x["kind"] == "run" and x["run"] == run)
     assert cell["explore"] is True and not cell.get("idea")
     assert w["task"] in chain(c, head, lab)["explore_tasks"]
+
+
+def test_a_persons_go_never_steps_past_a_reached_limit(hub):
+    c, app, head, toks = hub
+    lab = new_lab(c, head)
+    c.put(f"/labs/{lab['id']}/chain", headers=H(head), json={"every": 1})
+    n = give(c, head, lab)
+    call(c, toks["cc"], "finish_task", {"task": n, "result": "Partly.", "lesson": "x", "raises": RAISES})
+    v = chain(c, head, lab)
+    assert v["blocked"]["kind"] == "checkin"                       # the root's answer is 1 result
+    for label in ("2", "4"):                                       # Go, and Yes on a costly one: both refused, the one tap named
+        r = c.post(f"/questions/{q(v, label)['id']}/go", headers=H(head))
+        assert r.status_code == 400 and "Look over the results and keep going first" in r.json()["detail"], r.text
+    assert not [x for x in chain(c, head, lab)["questions"] if x["state"] == "working"]
+    c.post(f"/labs/{lab['id']}/chain/keep-going", headers=H(head), json={"limit": "checkin"})
+    assert c.post(f"/questions/{q(v, '2')['id']}/go", headers=H(head)).json()["question"] == "2"
+
+
+def test_an_agent_removed_mid_question_requeues_it_and_autopilot_goes_on_without_anyone_looking(hub):
+    c, app, head, toks = hub
+    lab = new_lab(c, head)
+    c.put(f"/labs/{lab['id']}", headers=H(head), json={"autopilot": True})
+    n = give(c, head, lab)
+    call(c, toks["cc"], "finish_task", {"task": n, "result": "Partly.", "lesson": "x", "raises": RAISES[:1]})
+    with app.state.store.ro() as db:
+        t2 = db.execute("SELECT task FROM questions WHERE lab=? AND label='2'", (lab["id"],)).fetchone()["task"]
+    call(c, toks["cc"], "finish_task", {"task": t2, "result": "Worse.", "dead_end": True, "lesson": "y"})
+    def st(label):
+        with app.state.store.ro() as db:
+            return dict(db.execute("SELECT q.state, t.owner, t.id FROM questions q LEFT JOIN lab_tasks t ON t.id=q.task "
+                                   "WHERE q.lab=? AND q.label=?", (lab["id"], label)).fetchone())
+    why = st("2a")
+    assert why["state"] == "working" and why["owner"] == "cx"
+    assert c.delete(f"/labs/{lab['id']}/members/cx", headers=H(head)).status_code == 200
+    again = st("2a")                                                # read straight from the record: nobody opened the chain
+    assert again["state"] == "working" and again["owner"] == "cc" and again["id"] != why["id"]
+    # stuck on the person: the question says so at once; back to work: it follows
+    r = call(c, toks["cc"], "finish_task", {"task": again["id"], "result": "Need the bigger dataset.", "stuck": True,
+                                            "ask": "Fetch the 2,000-sentence set?", "options": ["Yes", "No"]})
+    assert not r.get("isError"), text(r)
+    assert st("2a")["state"] == "stuck"
