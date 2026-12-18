@@ -4497,6 +4497,16 @@ function answeredBefore(cells, by, text, not) {
   }
   return best;
 }
+// a button that would start a run that no longer waits for an OK (it ran, failed, was declined or replaced): what
+// happened to it, said in place of the button doing nothing
+function runGone(o, cells) {
+  if (!o.action || o.action.kind !== "approve_run") return null;
+  const r = (cells || NB.cells).find((k) => k.kind === "experiment" && k.id === o.action.ref);
+  if (!r || r.status === "proposed") return null;
+  return r.status === "declined" ? "That run was declined" : ["stopped", "superseded"].includes(r.status) && !r.started ? "That run was replaced or stopped before it ran"
+    : r.status === "stopped" ? "That run was stopped" : r.status === "failed" ? "That run already ran, and failed"
+    : r.status === "done" ? "That run already ran" : "That run already started";
+}
 function asksFor(cells, me) {
   const out = [];
   for (const c of cells) {
@@ -4506,7 +4516,8 @@ function asksFor(cells, me) {
       const sh = (c.shows || []).find((s) => s.ask === q.id && s.open), b = sh && sh.blocks.find((k) => k.type === "choices");
       out.push({ cell: c.id, task: c.task, by: c.by, ask: q.id, text: b ? b.prompt : q.text, at: q.at, proposal: q.proposal || null, blocking: !!q.blocking,
         again: q.proposal ? null : answeredBefore(cells, c.by, b ? b.prompt : q.text, q.id),
-        options: b ? b.options.map((o, i) => ({ label: o.label, show: sh.id, i, primary: !!o.primary })) : (q.options || []).map((o, i) => ({ label: o, i })) });
+        options: b ? b.options.map((o, i) => runGone(o, cells) ? null : { label: o.label, show: sh.id, i, primary: !!o.primary }).filter(Boolean)     // a start button whose run no longer waits: left out
+          : (q.options || []).map((o, i) => ({ label: o, i })) });
     }
   }
   return out.sort((a, b) => b.at - a.at);
@@ -6801,6 +6812,7 @@ function showChoices(c, x, b) {
   const chose = x.chosen != null ? b.options[x.chosen] : null;
   const runOf = (ref) => NB.cells.find((k) => k.kind === "experiment" && k.id === ref);
   const note = (o) => { if (!o.action) return null;
+    if (runGone(o)) return runGone(o);
     if (o.action.kind === "approve_run") { const r = runOf(o.action.ref); return r ? `${SHOW_ACTION.approve_run} “${short(r.title, 60)}”: up to ${r.minutes} min${r.models && r.models.length ? `, calls ${listWords(r.models)} up to $${Number(r.model_cap != null ? r.model_cap : 2).toFixed(2)}` : ""}` : SHOW_ACTION.approve_run; }
     return SHOW_ACTION[o.action.kind]; };
   const press_ = (o, i) => press(async () => {
@@ -6815,7 +6827,7 @@ function showChoices(c, x, b) {
   return h("div", { class: "sb sb-choices" + (x.open ? " open" : "") }, h("p", { class: "sb-title", text: b.prompt }),
     h("div", { class: "sb-opts" }, ...b.options.map((o, i) => h("div", { class: "sb-opt" },
       h("button", { class: "btn small" + (o.primary || (!b.options.some((k) => k.primary) && i === 0 && o.action) ? " primary" : "") + (chose === o ? " chosen" : ""), type: "button", "data-k": `choose-${x.id}-${i}`,
-        disabled: !can, "aria-pressed": chose === o ? "true" : null, onclick: can ? press_(o, i) : null }, o.label),
+        disabled: !can || !!runGone(o), "aria-pressed": chose === o ? "true" : null, onclick: can && !runGone(o) ? press_(o, i) : null }, o.label),
       note(o) ? h("span", { class: "dim sb-act", text: note(o) }) : null))),
     chose ? h("p", { class: "dim", text: `${nmYou(x.chosen_by)} chose “${chose.label}”.` })
       : !x.open ? h("p", { class: "dim", text: "Answered in words, or the task moved on." })

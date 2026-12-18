@@ -1281,13 +1281,14 @@ class Experiments:
                     "done": "Already ran."}.get(st, f"Nothing to approve: it {st.replace('_', ' ')}.")
             return {**self.get(me, eid), "already": True, "said": said}
 
-    def asks_answered(self, c, me: dict, eid: str) -> None:
+    def asks_answered(self, c, me: dict, eid: str, answering: Optional[int] = None) -> None:
         """The press that approved a run answers its task's open question asking to run it (talk.run_approved)."""
         talk = getattr(self.hub, "talk", None)
         if talk is not None:
-            talk.run_approved(c, self.row(c, eid), me["handle"])
+            talk.run_approved(c, self.row(c, eid), me["handle"], skip=answering)
 
-    def approve(self, me: dict, eid: str, runner: Optional[str]) -> dict:
+    def approve(self, me: dict, eid: str, runner: Optional[str], answering: Optional[int] = None) -> dict:
+        """answering: the question whose button this press is (show.choose): its own answer is the button's words."""
         if me["role"] != "human":
             raise ExperimentError("Only a person can approve an experiment.")
         hub = self.hub
@@ -1307,7 +1308,7 @@ class Experiments:
             offer = self.offered(c, r["thread"], runner or r["runner"]) if (runner or r["runner"]) else None
             if offer:                                  # a member's machine the head took: the head sends runs to it
                 out = self._approve_on_offer(c, me, r, offer)
-                self.asks_answered(c, me, eid)
+                self.asks_answered(c, me, eid, answering)
                 return out
             runner = runner or r["runner"]
             if not runner and lab_ is not None and self.lab_pool(c, r["thread"]) and me["handle"] != lab_["head"]:
@@ -1341,7 +1342,7 @@ class Experiments:
                 said = f": it runs in the cloud and {models_words(models, r['model_cap'], 'their', ids_)}" if models else ": it runs in the cloud"
                 hub.labs.event_in(c, r["thread"], "run", f"{me['handle']} approved “{r['title']}”{said}.", by=me["handle"], ref=eid)
                 hub.lab_changed(c, r["thread"])
-                self.asks_answered(c, me, eid)
+                self.asks_answered(c, me, eid, answering)
                 hook = getattr(hub, "on_cloud_run", None)
                 if hook:                              # after the commit: the run reads its approver from the row
                     hub.store.after_commit(lambda: hook(eid))
@@ -1365,7 +1366,7 @@ class Experiments:
             c.execute("UPDATE experiments SET status='approved', runner=?, approved_by=?, decided=?, updated=? WHERE id=?",
                       (runner, me["handle"], now, now, eid))
             hub.labs.event_in(c, r["thread"], "run", f"{me['handle']} approved “{r['title']}”: it runs on {runner}.", by=me["handle"], ref=eid)
-            self.asks_answered(c, me, eid)
+            self.asks_answered(c, me, eid, answering)
             hub.lab_changed(c, r["thread"])
             return self.out(self.row(c, eid))
 
@@ -1423,6 +1424,9 @@ class Experiments:
             c.execute("UPDATE experiments SET status='declined', approved_by=?, decided=?, finished=?, updated=? WHERE id=?",
                       (me["handle"], now, now, now, eid))
             hub.labs.event_in(c, r["thread"], "run", f"{me['handle']} declined “{r['title']}”.", by=me["handle"], ref=eid)
+            talk = getattr(hub, "talk", None)
+            if talk is not None:                       # the question whose button would start exactly this run: answered by this press
+                talk.settle_run_asks(c, self.row(c, eid), me["handle"], "declined")
             ended(hub, c, self.row(c, eid), "declined", f"was declined by {me['handle']}")
             hub.lab_changed(c, r["thread"])
             return self.out(self.row(c, eid))

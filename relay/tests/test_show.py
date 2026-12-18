@@ -321,3 +321,68 @@ def test_the_tool_tells_agents_how_to_show_pictures(hub):
     assert "picture" in show["inputSchema"]["properties"]["blocks"]["items"]["properties"]["type"]["enum"]
     text, _ = mcp(c, t["codex"], "lab", {"lab": lab["id"]})
     assert "a run's picture (picture), a grid of numbers (heatmap) or points on a plane (scatter)" in text
+
+
+
+def test_a_start_button_is_answered_by_a_press_on_exactly_its_run(hub):
+    """The lab's hanging buttons: an agent asks "Start it on the T4?" with a button that starts run A, and the person
+    starts A from its own cell, or declines it there. That press answers the question, and its agent goes on. Only a
+    press on that run does: approving another run leaves it, and a run that ended some other way leaves it too (the
+    person still answers it), but its button can't start anything, and it doesn't hold the agent from asking again."""
+    app, c, t, lab = hub
+    from relay import sandbox
+    app.state.cloud.Box = sandbox.LocalBox
+    c.post("/cloud/key", headers=H(t["kobby"]), json={"token_id": "ak-1", "token_secret": "as-2"})
+    c.put(f"/labs/{lab['id']}", headers=H(t["kobby"]), json={"runtime": "cloud"})
+
+    def run(n, title):
+        return c.post("/experiments", headers=H(t["codex"]), json={"lab": lab["id"], "task": n, "title": title, "code": "print(1)"}).json()["id"]
+
+    def asked(title, prompt, n=None):
+        if n is None:
+            n = give(c, t, lab)
+            mcp(c, t["codex"], "start_task", {"task": n})
+        eid = run(n, title)
+        ok(c, t["codex"], {"task": n, "blocks": [{"type": "choices", "prompt": prompt, "options": [
+            {"label": "Start on the T4", "reply": "start it, then compare with the baseline", "action": {"kind": "approve_run", "ref": eid}},
+            "Not yet"]}]})
+        return n, eid
+
+    def last(n, kind="ask"):
+        return [q for q in cell(c, t, lab, n)["thread"] if q["kind"] == kind][-1]
+
+    # started from the run's own cell: answered, its button reads as pressed (wording the old rule didn't know)
+    n, eid = asked("Score the clips", "Your earlier yes didn't start it: GPU runs need this button. Start it on the T4?")
+    assert c.post(f"/experiments/{eid}/approve", headers=H(t["kobby"]), json={}).status_code == 200
+    k = cell(c, t, lab, n)
+    assert not k["shows"][0]["open"] and not last(n)["open"] and "Approved" in last(n, "answer")["text"]
+    assert k["shows"][0]["chosen"] == 0 and k["shows"][0]["chosen_by"] == "kobby"
+    # declined from its cell: answered with that
+    n, eid = asked("Score the clips again", "Run this one too?")
+    assert c.post(f"/experiments/{eid}/decline", headers=H(t["kobby"])).status_code == 200
+    assert not last(n)["open"] and last(n, "answer")["text"].startswith("Declined")
+    # its own button: the button's words are the answer, not a stock line
+    n, eid = asked("Score the rest", "Start it?")
+    sid = cell(c, t, lab, n)["shows"][0]["id"]
+    r = c.post(f"/shows/{sid}/choose", headers=H(t["kobby"]), json={"option": 0})
+    assert r.status_code == 200 and r.json()["did"] == "approved the run", r.text
+    assert last(n, "answer")["text"] == "start it, then compare with the baseline" and not last(n)["open"]
+    # approving another run of the same task leaves a question about run A
+    n, a = asked("Score set A", "Start set A?")
+    b = run(n, "Score set B")
+    assert c.post(f"/experiments/{b}/approve", headers=H(t["kobby"]), json={}).status_code == 200
+    assert last(n)["open"] and cell(c, t, lab, n)["shows"][0]["open"]
+    # a question asked after the press isn't answered by it, even naming that run (at start, tidy looks again)
+    m, cid = asked("Score set C", "Start set C?")
+    with app.state.store.tx() as db:
+        db.execute("UPDATE task_notes SET at=at+100 WHERE task=? AND kind='ask'", (m,))
+    assert c.post(f"/experiments/{cid}/approve", headers=H(t["kobby"]), json={}).status_code == 200
+    app.state.talk.tidy_run_asks()
+    assert last(m)["open"]
+    # A ended another way: the question stays for the person, and the agent may ask again
+    with app.state.store.tx() as db:
+        db.execute("UPDATE experiments SET status='failed' WHERE id=?", (a,))
+    assert last(n)["open"]
+    text, bad = mcp(c, t["codex"], "show", {"task": n, "question": "Set A failed. Start the fixed one?", "blocking": True, "blocks": [
+        {"type": "choices", "prompt": "Set A failed. Start the fixed one?", "options": ["Yes", "Not yet"]}]})
+    assert not bad, text

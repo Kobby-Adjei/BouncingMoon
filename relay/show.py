@@ -733,7 +733,7 @@ class Show:
         if a.get("kind") == "approve_run":                       # the existing approval, as this person: only who may approve can
             from .experiments import ExperimentError
             try:
-                hub.experiments.approve(me, a["ref"], None)
+                hub.experiments.approve(me, a["ref"], None, answering=s["ask"])
             except ExperimentError as e:
                 raise ShowError(str(e)) from None
             did = "approved the run"
