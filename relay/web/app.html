@@ -1656,6 +1656,53 @@ button.pulse-info:hover { background: var(--hover); }
 .sub-rpfoot { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line2); display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-size: 12.5px; }
 .sub-cite { color: var(--ink2); text-decoration: none; border-bottom: 1px solid var(--line); }
 .sub-cite:hover { color: var(--ink); border-bottom-color: var(--ink); }
+/* the question chain (View › Question chain, relay/chain.py): questions left, team talk right, the limits across the top */
+.chain { padding: 14px 32px 48px; }
+.chtop { display: flex; align-items: center; gap: 12px; }
+.chleash { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 26px; margin-top: 12px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 8px; }
+.chst { display: inline-flex; align-items: center; gap: 7px; }
+.chsaid { font-size: 13.5px; color: var(--ink2); }
+.chdot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; flex: none; background: var(--ink2); }
+.chdot.amber { background: var(--amber); } .chdot.green { background: var(--green); } .chdot.red { background: var(--red); } .chdot.blue { background: var(--blue); }
+.chmeter { display: flex; flex-direction: column; gap: 3px; font-size: 13.5px; color: var(--ink2); min-width: 170px; }
+.chbar { height: 6px; background: var(--line2); border-radius: 3px; overflow: hidden; }
+.chbar i { display: block; height: 100%; background: var(--ink); }
+.chleash .grow, .chtop .grow { flex: 1; }
+.chcols { display: grid; grid-template-columns: 1.35fr 1fr; gap: 28px; margin-top: 20px; }
+.chain h2 { font: 400 24px/1.25 var(--serif); margin: 0 0 4px; }
+.chain .sub { color: var(--ink2); font-size: 13.5px; margin: 0 0 14px; }
+.chain .q { padding: 10px 0; scroll-margin-top: calc(var(--top) + 16px); }
+.chain .q.qnow > .qrow { background: var(--hover); border-radius: 6px; margin: 0 -10px; padding: 8px 10px; }
+.chain .qrow { display: grid; grid-template-columns: minmax(22px, auto) 1fr auto; gap: 10px; align-items: start; }
+.chain .qn { font: 13.5px/1.6 var(--mono); color: var(--ink2); }
+.chain .qt { font-weight: 600; }
+.chain .qa { margin-top: 2px; }
+.chain .qlesson, .chain .qm { font-size: 13.5px; color: var(--ink2); margin-top: 3px; }
+.chain .qlk { font-weight: 600; }
+.chain .state { font-size: 13.5px; display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; }
+.chain .kids { margin-left: 11px; padding-left: 21px; border-left: 1.5px solid var(--line); }
+.chain .raises { font-size: 13.5px; color: var(--ink2); margin: 4px 0 0 32px; }
+.chain .qask { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; border-left: 3px solid var(--blue); padding: 6px 10px; margin-top: 6px; }
+.chain .qask.parked { border-left-color: var(--line); }
+.chain .qgo { margin-top: 6px; }
+.chain a.lk { color: var(--ink); text-decoration: underline; text-underline-offset: 2px; }
+.chtalk { border-left: 1px solid var(--line2); padding-left: 28px; min-width: 0; }
+.chtalk .msg { display: grid; grid-template-columns: 30px 1fr; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line2); }
+.chtalk .mh, .chtalk .ref { font-size: 13.5px; color: var(--ink2); }
+.chtalk .mh b { color: var(--ink); font-weight: 600; }
+.chtalk .mt { margin-top: 2px; overflow-wrap: anywhere; }
+.chtalk .typing { color: var(--ink2); font-size: 13.5px; padding: 10px 0; display: flex; gap: 8px; align-items: center; }
+.chtalk .composer { margin-top: 14px; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: flex; gap: 10px; align-items: flex-end; }
+.chtalk .composer textarea { flex: 1; min-width: 0; border: 0; padding: 0; resize: vertical; background: transparent; }
+.chlessons { margin: 0; padding-left: 0; list-style: none; display: grid; gap: 10px; }
+.chlessons li { display: grid; grid-template-columns: 48px 1fr; gap: 10px; }
+@media (max-width: 760px) {
+  .chain { padding: 12px 14px 96px; }
+  .chcols { grid-template-columns: 1fr; }
+  .chtalk { border-left: 0; padding-left: 0; border-top: 1px solid var(--line2); padding-top: 18px; }
+  .chmeter { min-width: 0; flex: 1 1 140px; }
+  .chain .kids { margin-left: 4px; padding-left: 12px; }
+}
 </style>
 </head>
 <body>
