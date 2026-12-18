@@ -697,28 +697,29 @@ def test_where_each_run_came_from():
     assert ".viewer.cmpv { position: fixed; inset: 0;" in html and ".dl.add {" in html and ".dl.del {" in html
     # a verdict says which runs it counted; an idea says what it refines
     assert "      countedLine(x),\n" in js[js.index("function verdictCell("):] and '"counted: "' in js and "function seedWords(seeds)" in js
-    assert 'kw("refines:")' in js and 'save("from", parent.value || null)' in js
+    assert 'kw("refines:")' in js and 'save({ from: parent.value || null })' in js
 
 
 def test_an_idea_is_one_plain_box_and_its_test_one_sentence_to_approve():
-    """+ Idea asks one thing, "What do you think is true?"; the test comes back drafted as one sentence, worked out from
-    the fields the same way the hub does (ideas.sentence), with Lock it and Change…; the fields fold under details."""
+    """+ Idea asks one thing, "What do you think is true?"; the test comes back drafted as one sentence whose parts are
+    dropdowns in plain words, with Lock this test and Ask <lead> to change it; the rest folds under More."""
     js, html = app_files()
     box = js[js.index("  idea(d) {"):js.index("  paper(d) {")]
     assert '"What do you think is true?"' in box and "/idea-drafts`" in box and '"Draft its test"' in box
     for gone in ('"new"', '"current"', '"metric"', "seeds", "expect"):                   # no test fields in the box itself
         assert gone not in box, gone
     assert 'draft: draftIdeaCell' in js
-    cell = js[js.index("function draftIdeaCell(c)"):js.index("// ---- code that ran in the notebook")]
-    assert '"Lock it"' in cell and '"Change…"' in cell and 'h("summary", { "data-k": "details-" + id }, "details")' in cell
+    cell = js[js.index("function draftIdeaCell(c)"):js.index("// ---- a notebook file's bytes in the page")]
+    assert '"Lock this test"' in cell and '`Ask ${nm(asks)} to change it`' in cell and 'h("summary", { "data-k": "details-" + id }, "More")' in cell
     assert "Don't wait: draft it here" in cell and "is drafting its test\"), h(\"span\", { class: \"keepon\"" in cell
-    # the sentence, from the fields alone, as the hub words it
-    assert ("`It counts as true if ${f.arm} gets a ${f.higher ? \"higher\" : \"lower\"} ${f.metric} than ${f.baseline}, over ${f.seeds} runs`"
-            in js) and '`, by about ${gainNum(f.predicted)}`' in js
+    assert '"It passes if ", arm, " gets a ", dir, " ", metric, " than ", ...against, ", over ", runs, " each"' in cell
+    assert "Once locked, the hub judges it as written, and changes after any result show as a re-lock." in cell
+    for gone in ("It counts as true", "Check this test", "Lock it as it is", "METRIC lines, no model"):
+        assert gone not in cell, gone
     from relay import ideas
     src = open(ideas.__file__).read()
     assert 'f"It counts as true if {f[\'arm\']} gets a {\'higher\' if f[\'higher\'] else \'lower\'} {f[\'metric\']} than "' in src
-    assert ".sentence {" in html and ".ddetails > summary {" in html
+    assert ".tsent {" in html and ".ddetails > summary {" in html
 
 
 def test_what_agents_write_is_tidied_for_the_person():

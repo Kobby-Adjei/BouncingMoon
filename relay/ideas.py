@@ -9,9 +9,11 @@ way, the current way, which direction counts, how many runs, and the gain they e
   whenever the lead's answer is missing or stuck: a deterministic reading of the sentence (`heuristic`), no model.
 
 The draft is shown as ONE sentence, made from the fields by `sentence` and nothing else, so the words always say
-exactly what will be locked: "It counts as true if <new> gets a higher <metric> than <current>, over 5 runs." The
-person locks it as it is, edits the fields (folded under details) or asks for a change in their own words, which goes
-back to whoever drafted it. Locking proposes the hypothesis with its test through hypotheses.propose, so every rule
+exactly what will be locked: "It counts as true if <new> gets a higher <metric> than <current>, over 5 runs." The app
+shows each part as a dropdown in plain words (`choices`: the run's own arms and metrics; `words`: what each name means,
+from the drafter, the run's code, or the name humanised; `gloss`: what the metric measures). The current way may be a
+fixed bar instead (`fixed`, hypotheses' bar). The person locks it as it is, changes a part, or asks for a change in their
+own words, which goes back to whoever drafted it (or to the lead, asked by name). Locking proposes the hypothesis with its test through hypotheses.propose, so every rule
 there (a test declared before any result, the gates, dead ends) holds unchanged. A draft is never evidence: nothing
 counts toward anything until it is locked.
 """
@@ -68,9 +70,10 @@ def number(v) -> str:
 
 
 def complete(f: dict) -> bool:
-    """Every field a test needs is there (the expected gain is optional)."""
-    return bool(f.get("metric") and f.get("arm") and f.get("baseline") and f.get("higher") in (True, False)
-                and isinstance(f.get("seeds"), int) and f["arm"] != f["baseline"])
+    """Every field a test needs is there (the expected gain is optional): the arm against a baseline arm, or against a
+    fixed bar (`fixed`, a number: hypotheses' bar, GATES_VERSION 4)."""
+    against = f.get("fixed") is not None or (f.get("baseline") and f.get("arm") != f.get("baseline"))
+    return bool(f.get("metric") and f.get("arm") and against and f.get("higher") in (True, False) and isinstance(f.get("seeds"), int))
 
 
 def sentence(f: dict) -> Optional[str]:
@@ -78,8 +81,10 @@ def sentence(f: dict) -> Optional[str]:
     None while a field is missing."""
     if not complete(f):
         return None
+    from .hypotheses import bar_words
+    than = f"a fixed bar of {bar_words(f['fixed'])}" if f.get("fixed") is not None else f["baseline"]
     out = (f"It counts as true if {f['arm']} gets a {'higher' if f['higher'] else 'lower'} {f['metric']} than "
-           f"{f['baseline']}, over {f['seeds']} runs")
+           f"{than}, over {f['seeds']} runs")
     if f.get("predicted") is not None:
         out += f", by about {number(f['predicted'])}"
     return out + "."
@@ -190,6 +195,7 @@ def from_note(fields: dict, note: str) -> dict:
     return out
 
 
+WORD_KEYS = {"new words": "arm", "current words": "baseline", "metric words": "metric"}   # optional: plain words for a name
 KEYS = {"metric": "metric", "measure": "metric", "new": "arm", "arm": "arm", "new way": "arm", "current": "baseline",
         "baseline": "baseline", "current way": "baseline", "old": "baseline", "better": "higher", "direction": "higher",
         "higher": "higher", "runs": "seeds", "seeds": "seeds", "runs per arm": "seeds", "expect": "predicted",
@@ -198,10 +204,14 @@ KEYS = {"metric": "metric", "measure": "metric", "new": "arm", "arm": "arm", "ne
 
 def parse_reply(text: str) -> dict:
     """The drafter's answer: `key: value` lines (metric, new, current, better, runs, expect). Only what it said."""
-    out = {}
+    out, words = {}, {}
     for line in str(text or "").splitlines():
         m = re.match(r"^\s*[-*•]?\s*\**([A-Za-z][A-Za-z ]{1,20}?)\**\s*[:=]\s*(.+?)\s*$", line)
-        if not m or m.group(1).lower().strip() not in KEYS:
+        key = m.group(1).lower().strip() if m else ""
+        if key in WORD_KEYS or key == "metric means":
+            words[key] = " ".join(m.group(2).strip("`'\"“”*").split())
+            continue
+        if not m or key not in KEYS:
             continue
         k, v = KEYS[m.group(1).lower().strip()], m.group(2).strip().strip("`'\"“”*").strip()
         if k in ("metric", "arm", "baseline"):
@@ -225,6 +235,11 @@ def parse_reply(text: str) -> dict:
                 x = float(n.group(0))
                 if math.isfinite(x):
                     out[k] = abs(x)
+    plain = {out[f]: w[:60] for k, w in words.items() if k in WORD_KEYS and out.get(f := WORD_KEYS[k]) and w}
+    if plain:
+        out["words"] = plain
+    if words.get("metric means"):
+        out["gloss"] = words["metric means"][:200]
     return out
 
 
@@ -250,6 +265,21 @@ def clean(f: dict) -> dict:
         if not math.isfinite(pr) or abs(pr) > 1e12:
             raise DraftError("expected gain: a finite number.")
         out["predicted"] = pr
+    fx = f.get("fixed")
+    if fx in (None, ""):
+        out["fixed"] = None
+    else:
+        try:
+            fx = float(fx)
+        except (TypeError, ValueError):
+            raise DraftError("fixed bar: the number the arm must clear, like 0.8.") from None
+        if isinstance(f.get("fixed"), bool) or not math.isfinite(fx) or abs(fx) > 1e12:
+            raise DraftError("fixed bar: a finite number.")
+        out["fixed"] = fx
+        out["baseline"] = ""                      # a bar or a baseline arm, never both (hypotheses.clean_test)
+    words = f.get("words") if isinstance(f.get("words"), dict) else {}
+    out["words"] = {str(k)[:80]: " ".join(str(v).split())[:60] for k, v in list(words.items())[:20] if str(v).strip()}
+    out["gloss"] = " ".join(str(f.get("gloss") or "").split())[:200] or None
     return out
 
 
@@ -289,16 +319,85 @@ def from_code(code: str, output: str = "") -> dict:
     return out
 
 
+GLOSS = {"accuracy": "the share of answers that are right", "acc": "the share of answers that are right",
+         "loss": "the training objective; lower is better", "perplexity": "how surprised the model is by the text; lower is better",
+         "ece": "how far the model's confidence is from how often it is right", "f1": "the balance of precision and recall",
+         "wer": "the share of words heard wrong", "auroc": "how well it ranks the right answers above the wrong ones, 0.5 is chance",
+         "mse": "the mean squared error; lower is better", "mae": "the mean absolute error; lower is better"}
+
+
+def humanise(name: str) -> str:
+    """A code name as words: aligned_weight_corr -> aligned weight corr, short-first -> short first."""
+    return " ".join(re.sub(r"[_\-.]+", " ", str(name or "")).split())
+
+
+def names_in(code: str, output: str = "") -> tuple:
+    """(metrics, arms) a run's METRIC lines name, from its output when it ran and its code's literals, in order."""
+    from .hypotheses import parse_metrics
+    ms = parse_metrics(output or "")
+    metrics, arms = [], []
+    for m in ms:
+        if m["name"] not in metrics:
+            metrics.append(m["name"])
+        if m.get("arm") and m["arm"] not in arms:
+            arms.append(m["arm"])
+    for n in re.findall(r"METRIC[^\n\"']*?\bname=([A-Za-z_][\w.\-]*)", code or ""):
+        if n not in metrics:
+            metrics.append(n)
+    for a in re.findall(r"\barm=([A-Za-z0-9_][\w.\-]*)", code or ""):
+        if a not in arms:
+            arms.append(a)
+    return metrics[:20], arms[:20]
+
+
+def described(code: str, name: str) -> Optional[str]:
+    """What the run's code says a name means: a comment `# L: rotation of both sides` or a mapping `"L": "rotation"`."""
+    q = re.escape(name)
+    for rx in (r"[\"']" + q + r"[\"']\s*:\s*[\"']([^\"'\n]{3,120})[\"']",
+               r"(?:#|,|;)\s*\(?" + q + r"\)?\s*[:=\-–—]\s*([^\n#]{3,200})"):
+        m = re.search(rx, code or "")
+        if m:            # "# L: rotation, P: reordering only": up to the next name's own entry
+            said = re.split(r"[,;]\s*\(?[A-Za-z0-9_.\-]{1,30}\)?\s*[:=]", m.group(1))[0]
+            return " ".join(said.strip(" .,;").split())[:120]
+    return None
+
+
+def plain_words(code: str, names: list, given: Optional[dict] = None) -> dict:
+    """name -> the words a person reads for it: what the drafter said, else what the run's code says it is (short), else
+    the name humanised. A name that is still a code word (one or two characters) keeps no label: the app says so."""
+    out = {}
+    for n in names:
+        if not n:
+            continue
+        w = (given or {}).get(n) or described(code, n)
+        w = w if w and len(w) <= 60 else humanise(n)
+        out[n] = w
+    return out
+
+
+def auto_text(f: dict, question: str = "", words: Optional[dict] = None) -> str:
+    """The idea the hub words for a run's draft, in the words a person reads: "rotation gets a higher weight match than
+    reordering only (the lab's question)". Worked out again whenever its parts change, until a person rewrites it."""
+    w = lambda n: (words or {}).get(n) or humanise(n)
+    from .hypotheses import bar_words
+    than = f"a fixed bar of {bar_words(f['fixed'])}" if f.get("fixed") is not None else w(f.get("baseline") or "")
+    return (f"{w(f.get('arm') or '')} gets a {'higher' if f.get('higher', True) else 'lower'} {w(f.get('metric') or '')} than {than}"
+            + (f" ({question[:200]})" if question else ""))[:600]
+
+
 def ask_words(text: str, fields: Optional[dict] = None, note: str = "") -> tuple:
     """The drafter's task: what it asks, and the brief that says exactly how to answer."""
     what = f"Draft the test for this idea, before any result: “{' '.join(text.split())[:400]}”"
-    brief = ("Answer in finish_task's result with exactly these six lines and nothing else:\n"
+    brief = ("Answer in finish_task's result with these six lines:\n"
              "metric: <the METRIC name the code will print, e.g. accuracy>\n"
              "new: <the arm name for the new way, as the code will print it>\n"
              "current: <the arm name for the current way it should beat>\n"
              "better: higher or lower\n"
              "runs: <runs per arm, 3 to 200; 5 is a good default>\n"
              "expect: <the gain you expect in the metric's units, or none>\n"
+             "Then, if the names are code words, up to four more lines a person reads: new words: <the new way in a few "
+             "plain words>, current words: <the same for the current way>, metric words: <the metric in two or three "
+             "words>, metric means: <what the metric measures, one short sentence>.\n"
              "Don't search or run anything: this only drafts the test, and the person approves it before it is locked.")
     if fields and note:
         brief += ("\nYour last draft: " + ", ".join(f"{k} {fields.get(k)}" for k in ("metric", "arm", "baseline", "higher", "seeds", "predicted"))
@@ -334,17 +433,38 @@ class Ideas:
             t = c.execute("SELECT status FROM lab_tasks WHERE id=?", (r["task"],)).fetchone()
             task = t["status"] if t else None
         run = r["run"] if "run" in r.keys() else None
-        run_out = None
+        run_out, code, output = None, "", ""
         if run and not run.startswith("code_run:") and c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
             x = c.execute("SELECT id, title, status FROM experiments WHERE id=?", (run,)).fetchone()
             run_out = {"id": x["id"], "title": x["title"], "status": x["status"]} if x else None
+            src = c.execute("SELECT code, log FROM experiments WHERE id=?", (run,)).fetchone()
+            code, output = (src["code"], src["log"]) if src else ("", "")
         elif run:
             run_out = {"id": run, "title": "code run", "status": "done"}
+            src = c.execute("SELECT code, stdout FROM code_runs WHERE id=?", (run.split(":", 1)[1],)).fetchone() \
+                if c.execute("SELECT 1 FROM sqlite_master WHERE name='code_runs'").fetchone() and run.split(":", 1)[1].isdigit() else None
+            code, output = (src["code"], src["stdout"]) if src else ("", "")
+        # what the sentence's dropdowns offer (the run's own metrics and arms, and what the draft says now), and the words
+        # a person reads for each name; the names themselves are what gets locked
+        metrics, arms = names_in(code, output) if run else ([], [])
+        for k, into in (("metric", metrics), ("arm", arms), ("baseline", arms)):
+            if f.get(k) and f[k] not in into:
+                into.append(f[k])
+        given = f.get("words") or {}
+        words = plain_words(code if run else "", metrics + arms, given)
+        m = f.get("metric")
+        gloss = f.get("gloss") if f.get("gloss") and m in given else None
+        if m and not gloss and run:
+            d = described(code, m)
+            gloss = d if d and len(d) > 25 else None       # a sentence about the metric: its gloss, and the name stays short
+            if gloss and words.get(m) == d:
+                words[m] = humanise(m)
+        gloss = gloss or f.get("gloss") or (GLOSS.get(str(m).lower()) if m else None)
         return {"id": r["id"], "lab": r["lab"], "by": r["by"], "text": r["text"], "bar": bool(r["bar"]), "from": r["refines"],
                 "drafter": r["drafter"], "status": r["status"], "fields": f, "sentence": sentence(f) if r["status"] != "drafting" else None,
                 "complete": complete(f), "notes": json.loads(r["notes"] or "[]"), "said": r["said"], "hypothesis": r["hypothesis"],
                 "task": r["task"], "task_status": task, "created": r["created"], "updated": r["updated"], "run": run_out,
-                "guessed": guessed_of(r)}
+                "guessed": guessed_of(r), "choices": {"metrics": metrics, "arms": arms}, "words": words, "gloss": gloss}
 
     def of_lab(self, c, lab_id: str) -> list:
         """The open drafts of a lab, oldest first: each is a cell in the notebook until it is locked or dropped."""
@@ -369,6 +489,12 @@ class Ideas:
                 return m["handle"]
         return None
 
+    def any_lead(self, c, lab) -> Optional[str]:
+        """The lab's lead agent, however it is reached (a person who leads isn't asked here)."""
+        m = c.execute("SELECT m.handle FROM lab_members m JOIN agents a ON a.handle=m.handle WHERE m.lab=? AND m.role='lead' AND a.role='agent' "
+                      "ORDER BY m.joined, m.rowid LIMIT 1", (lab["id"],)).fetchone()
+        return m["handle"] if m else None
+
     def _member(self, c, me: str, lab) -> None:
         if me != lab["head"] and not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (lab["id"], me)).fetchone():
             raise DraftError("You're not a member of this notebook: its head adds members.")
@@ -378,6 +504,7 @@ class Ideas:
         lab = self.hub.labs.find(c, me, r["lab"])
         if me not in (r["by"], lab["head"]):
             raise DraftError("Only whoever wrote the idea, or the notebook's head, changes or locks its test.")
+        self._member(c, me, lab)                        # its writer, once out of the notebook, no longer changes it
         if r["status"] not in OPEN:
             raise DraftError("That idea is already " + ("locked." if r["status"] == "locked" else "gone."))
         return r, lab
@@ -430,11 +557,17 @@ class Ideas:
             return self.out(c, self.row(c, did))
 
     def edit(self, me: str, did: str, body: dict) -> dict:
-        """The fields under details, edited by hand until it is locked: the sentence follows them."""
+        """The sentence's parts, changed by hand until it is locked: the sentence follows them. A fixed bar and a baseline
+        arm replace each other."""
         with self.hub.store.tx() as c:
             r, lab = self._mine(c, me, did)
-            f = {**json.loads(r["fields"] or "{}"), **{k: v for k, v in body.items() if k in ("metric", "arm", "baseline", "higher", "seeds", "predicted")}}
-            left = [k for k in guessed_of(r) if k not in body]            # what the person set is theirs, not a guess
+            regen = body.get("text") is None and bool(r["run"]) and r["text"] == self._auto(c, r, lab)   # the hub's words follow its parts
+            f = {**json.loads(r["fields"] or "{}"), **{k: v for k, v in body.items() if k in ("metric", "arm", "baseline", "higher", "seeds", "predicted", "fixed")}}
+            if body.get("baseline"):
+                f["fixed"] = None
+            if "fixed" in body and body["fixed"] is None and not f.get("baseline"):
+                raise DraftError("Pick the way it should beat, or keep a fixed bar.")
+            left = [k for k in guessed_of(r) if k not in body and not (k == "baseline" and body.get("fixed") is not None)]   # what the person set is theirs
             sets, args = ["fields=?", "updated=?", "guessed=?"], [json.dumps(clean(f)), self.hub.now(), json.dumps(left)]
             if body.get("text") is not None:
                 t = " ".join(str(body["text"]).split())[:600]
@@ -452,11 +585,19 @@ class Ideas:
                 self._drop_task(c, r)
                 sets += ["status='ready'", "drafter=NULL"]
             c.execute(f"UPDATE idea_drafts SET {', '.join(sets)} WHERE id=?", args + [did])
+            if regen:
+                c.execute("UPDATE idea_drafts SET text=? WHERE id=?", (self._auto(c, self.row(c, did), lab), did))
             self.hub.lab_changed(c, lab["thread"])
             return self.out(c, self.row(c, did))
 
-    def change(self, me: str, did: str, note: str) -> dict:
-        """Change…: the person's note goes to whoever drafted it, which revises it (the lead as a new task; the hub at once)."""
+    def _auto(self, c, r, lab) -> str:
+        """The words the hub gives a run's draft, from its parts as they are now."""
+        q = " ".join(str(lab["question"] or "").split()) if "question" in lab.keys() else ""
+        return auto_text(json.loads(r["fields"] or "{}"), q, self.out(c, r)["words"])
+
+    def change(self, me: str, did: str, note: str, to_lead: bool = False) -> dict:
+        """Change…: the person's note goes to whoever drafted it, which revises it (the lead as a new task; the hub at once).
+        to_lead: a draft the hub made goes to the lab's lead with the note ("Ask <lead> to change it")."""
         note = " ".join((note or "").split())[:1000]
         if not note:
             raise DraftError("Say what to change.")
@@ -470,8 +611,10 @@ class Ideas:
             left = [k for k in guessed_of(r) if new.get(k) == old.get(k)]       # what the note changed is the person's now
             c.execute("UPDATE idea_drafts SET fields=?, guessed=? WHERE id=?", (json.dumps(clean(new)), json.dumps(left), did))
             r = self.row(c, did)
-            lead = r["drafter"] or None
-            if not (lead and lead != me and self.hub.tasks.reach(c, lead)[0] in ("runs", "wakes") and self._ask(c, me, r, lab, lead, note)):
+            lead = r["drafter"] or (self.lead(c, lab) or self.any_lead(c, lab) if to_lead else None)
+            # asked by name, the lead gets it even if it works only when its person asks it ("Don't wait" stays there)
+            reach = to_lead and not r["drafter"] or self.hub.tasks.reach(c, lead)[0] in ("runs", "wakes") if lead else False
+            if not (lead and lead != me and reach and self._ask(c, me, r, lab, lead, note)):
                 self._by_hub(c, r, new, guessed=left)
             self.hub.lab_changed(c, lab["thread"])
             return self.out(c, self.row(c, did))
@@ -524,7 +667,9 @@ class Ideas:
                 raise DraftError("Its test is still being drafted. Wait a moment, or draft it here.")
             if not untested and not complete(f):
                 raise DraftError("The test needs the metric, the new way, the current way and which way is better.")
-            test = None if untested else {k: f.get(k) for k in ("metric", "arm", "baseline", "higher", "seeds", "predicted")}
+            test = None if untested else {**{k: f.get(k) for k in ("metric", "arm", "baseline", "higher", "seeds", "predicted")}, "bar": f.get("fixed")}
+            if test and test["bar"] is not None:
+                test["baseline"] = None
             try:
                 x = self.hub.hypotheses.propose(c, me, lab["id"], r["text"], None, bool(r["bar"]), test, refines=r["refines"])
             except HypothesisError as e:
@@ -578,8 +723,7 @@ class Ideas:
         if fields["arm"] == fields["baseline"]:
             fields["arm"] = "new"
         guessed = [k for k in ("arm", "baseline") if not f.get(k) or fields[k] != f.get(k)]
-        text = (f"{fields['arm']} gets a {'higher' if fields['higher'] else 'lower'} {fields['metric']} than {fields['baseline']}"
-                + (f" ({q[:200]})" if q else "") )[:600]
+        text = auto_text(fields, q, plain_words(code, [fields["arm"], fields["baseline"], fields["metric"]]))
         now = self.hub.now()
         old = c.execute("SELECT id FROM idea_drafts WHERE lab=? AND status IN ('drafting','ready') AND run IS NOT NULL", (lab["id"],)).fetchall()
         for o in old:
@@ -641,12 +785,14 @@ class DraftEdit(BaseModel):
     higher: Optional[bool] = None
     seeds: Optional[int] = Field(default=None, ge=3, le=200)
     predicted: Optional[float] = None
+    fixed: Optional[float] = None                  # a fixed bar the arm must clear, instead of a baseline arm
     refines: Optional[str] = Field(default=None, max_length=40, alias="from")
     model_config = {"populate_by_name": True}
 
 
 class NoteIn(BaseModel):
     note: str = Field(min_length=1, max_length=1000)
+    to_lead: bool = False                          # a draft the hub made: the note goes to the lab's lead to redraft
 
 
 class LockIn(BaseModel):
@@ -681,7 +827,7 @@ def mount(app, hub, ideas: Ideas) -> None:
 
     @app.post("/idea-drafts/{did}/change")
     def change(did: str, body: NoteIn, me: dict = Depends(auth)):
-        return guard(ideas.change, me["handle"], did, body.note)
+        return guard(ideas.change, me["handle"], did, body.note, body.to_lead)
 
     @app.post("/idea-drafts/{did}/lead")
     def by_lead(did: str, me: dict = Depends(auth)):

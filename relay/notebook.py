@@ -129,6 +129,107 @@ def stats(test: Optional[dict]) -> Optional[dict]:
     return out
 
 
+FOLLOW_DEPTH = 5             # hand-offs and runs followed from a task to where its results went
+
+
+def _first_line(text: str, n: int = 300) -> str:
+    """The first line of a result that says something: no heading marks, no bold, cut at n characters."""
+    for line in (text or "").splitlines():
+        s = line.strip().lstrip("#>*-• ").replace("**", "").strip()
+        if len(s) >= 3:
+            return s if len(s) <= n else s[:n].rstrip() + "…"
+    return ""
+
+
+class Followed:
+    """Where a task's work ended up: the runs it started (experiments.task, code_runs.task), the tasks it handed on
+    (from_task) or was moved to (moved_to), and the tasks that read those runs (lab_tasks.run, task_waits), followed a
+    few levels deep. The latest finished task on that chain with a real result (done, said something, and not the
+    reading of a run that failed) is where its results went. One lab's rows are read once, on first use."""
+
+    def __init__(self, c, lab_id: str, hidden=()):
+        self.c, self.lab, self.hidden, self.ready = c, lab_id, set(hidden), False
+
+    def _load(self):
+        c, lab = self.c, self.lab
+        has = {t["name"] for t in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}.__contains__
+        cols = {x["name"] for x in c.execute("PRAGMA table_info(lab_tasks)")}
+        pick = ", ".join(k if k in cols else f"NULL AS {k}" for k in ("from_task", "moved_to", "run", "purpose"))
+        self.tasks = {t["id"]: t for t in c.execute(
+            f"SELECT id, owner, kind, status, result, finished, created, {pick} FROM lab_tasks WHERE lab=?", (lab,))}
+        self.kids, self.readers, self.runs, self.run_state, self.read = {}, {}, {}, {}, {}
+        for t in self.tasks.values():
+            if t["from_task"]:
+                self.kids.setdefault(t["from_task"], []).append(t["id"])
+            if t["run"]:
+                self.readers.setdefault(t["run"], []).append(t["id"])
+                self.read.setdefault(t["id"], set()).add(t["run"])
+        if has("task_waits"):
+            for w in c.execute("SELECT w.task, w.run FROM task_waits w JOIN lab_tasks t ON t.id=w.task WHERE t.lab=?", (lab,)):
+                if w["task"] not in self.readers.setdefault(w["run"], []):
+                    self.readers[w["run"]].append(w["task"])
+                self.read.setdefault(w["task"], set()).add(w["run"])     # every run it read, not only the first
+        if has("experiments"):
+            th = c.execute("SELECT thread FROM labs WHERE id=?", (lab,)).fetchone()
+            for x in c.execute("SELECT id, task, status, exit_code FROM experiments WHERE thread=? AND task IS NOT NULL",
+                               (th["thread"] if th else -1,)):
+                self.runs.setdefault(x["task"], []).append(x["id"])
+                self.run_state[x["id"]] = "failed" if x["status"] in ("failed", "timed_out") or (
+                    x["status"] == "done" and x["exit_code"] not in (None, 0)) else "ok" if x["status"] == "done" else x["status"]
+        if has("code_runs"):
+            for x in c.execute("SELECT id, task, exit_code FROM code_runs WHERE lab=? AND task IS NOT NULL", (lab,)):
+                rid = f"code_run:{x['id']}"
+                self.runs.setdefault(x["task"], []).append(rid)
+                self.run_state[rid] = "ok" if x["exit_code"] == 0 else "failed"
+        self.ready = True
+
+    def chain(self, n: int) -> tuple:
+        """(tasks, runs) reached from task n, n itself left out, in the order they were found."""
+        if not self.ready:
+            self._load()
+        seen, runs, front = {n}, [], [n]
+        for _ in range(FOLLOW_DEPTH):
+            nxt = []
+            for k in front:
+                t = self.tasks.get(k)
+                if not t:
+                    continue
+                step = list(self.kids.get(k, ()))
+                if t["moved_to"]:
+                    step.append(t["moved_to"])
+                for r in self.runs.get(k, ()):
+                    if r not in runs:
+                        runs.append(r)
+                    step += self.readers.get(r, ())
+                for m in step:
+                    if m not in seen and m in self.tasks:
+                        seen.add(m)
+                        nxt.append(m)
+            front = nxt
+            if not front:
+                break
+        seen.discard(n)
+        return [self.tasks[k] for k in sorted(seen)], runs
+
+    def where(self, n: int) -> Optional[dict]:
+        """Where task n's results went: {cell, task, line, by, at, failed}, or None when its work didn't go on elsewhere."""
+        if not self.ready:
+            self._load()
+        t0 = self.tasks.get(n)
+        if not t0 or not t0["finished"]:
+            return None
+        tasks, runs = self.chain(n)
+        real = [t for t in tasks if t["status"] == "done" and t["kind"] not in ("check", "signoff") and not t["purpose"]
+                and t["id"] not in self.hidden and (t["finished"] or 0) > t0["finished"] and _first_line(t["result"])
+                and not any(self.run_state.get(r) != "ok" for r in self.read.get(t["id"], ()))]
+        if not real:
+            return None
+        end = max(real, key=lambda t: (t["finished"], t["id"]))
+        failed = sum(1 for r in runs if self.run_state.get(r) == "failed")
+        return {"cell": f"t{end['id']}", "task": end["id"], "line": _first_line(end["result"]), "by": end["owner"],
+                "at": end["finished"], "failed": failed, "runs": len(runs)}
+
+
 def held_by_autopilot(c, lab_id: str, eid: str):
     """Why autopilot left a waiting run for the head (its latest word on it in the activity), or None."""
     r = c.execute("SELECT text FROM lab_events WHERE lab=? AND ref=? AND text LIKE 'Autopilot left %' ORDER BY at DESC LIMIT 1", (lab_id, eid)).fetchone()
@@ -206,6 +307,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
         asks = {}                                        # idea -> open prior-work searches; paper -> open source questions
         pre = tk.prefetch(c, r["id"]) if hasattr(tk, "prefetch") else None      # every task's files, checks and runs, at once
         claimed = prov.of_lab(c, r["id"]) if prov and has("claims") else {}       # every task's claims, at once
+        follow = None
         for t in rows:
             if t["status"] in OPEN and t["owner"] in people:
                 people[t["owner"]]["working"] = people[t["owner"]]["working"] or t["status"] == "working"
@@ -274,6 +376,9 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                     base["closing_ask"] = {"text": ask, "run": proposes_run(t["result"] or ""), "handoffs": handoffs,
                                            "options": [x["label"] for x in choices] + ["Not yet"] if choices else ["Approve", "Not yet"],
                                            "choices": choices}
+            if t["status"] == "done" and any(b.get("type") == "checklist" for x in base["shows"] for b in x["blocks"]):
+                follow = follow or Followed(c, r["id"], hidden)       # a plan whose work went on: where its results went
+                base["results_in"] = follow.where(t["id"])
             cells.append({**base, "kind": "task", "finding": col(t, "finding"), "claims": claims,
                           "checks": [{"task": k["id"], "by": k["owner"], "status": k["status"], "verdict": k["verdict"]} for k in o["checked_by"]]})
 

@@ -413,7 +413,7 @@ def checks(x, only):
         assert x.item(pg, "Has anyone shown this?").count() == 1
         pg.keyboard.press("Escape")
 
-    @on("DI1 DI2 DI3 DI4 DI5 DI6 DI7 DI8 DI9 DI10 K17 draft idea: live sentence, guessed fields, Check/Lead/Change/Lock/Untested/Hub")
+    @on("DI1 DI2 DI3 DI4 DI5 DI6 DI7 DI8 DI9 DI10 K17 draft idea: sentence of dropdowns, guessed parts, Ask/Lock/Untested/Hub")
     def _():
         def ch(nb):
             nb["people"]["claude-code-pc"]["runs"] = True
@@ -428,14 +428,12 @@ def checks(x, only):
                 "status": "drafting", "drafter": "claude-code-pc", "fields": {}, "guessed": [], "notes": [],
             })
         scene(pg, ch)
-        assert "It counts as true if hint gets a lower mae_log than plain, over 5 runs, by about 0.1." in text(pg, '[data-k="sentence-di_1"]')
+        assert "It passes if hint gets a lower mae log than plain, over 5 runs each, by about 0.1." in text(pg, '[data-k="sentence-di_1"]')
         assert "guessed the metric" in text(pg, '[data-k="guessed-di_1"]')
-        # DI7: Check this test opens details and focuses metric
-        pg.click('[data-k="checkit-di_1"]')
-        assert pg.evaluate("document.activeElement.dataset.k === 'df-metric-di_1'")
-        pg.fill('[data-k="df-metric-di_1"]', "rmse")
-        assert "lower rmse" in text(pg, '[data-k="sentence-di_1"]')
-        assert count(pg, '[data-k="df-higher-di_1"]') == 1 and count(pg, '[data-k="df-from-di_1"]') == 1
+        # DI7: each part of the sentence is a dropdown; a guessed one is marked to pick
+        assert count(pg, '[data-k="df-metric-di_1"].guess') == 1 and count(pg, '[data-k="df-higher-di_1"]') == 1
+        pg.click('[data-k="details-di_1"]')
+        assert count(pg, '[data-k="df-from-di_1"]') == 1
         assert count(pg, '[data-k="untested-di_1"]') == 1 and count(pg, '[data-k="lockit-di_1"]') == 1
         # DI9 + K17: Change form Esc closes
         pg.click('[data-k="change-di_1"]')
