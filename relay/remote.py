@@ -28,6 +28,7 @@ import os
 import re
 import socket
 import sys
+import time
 import urllib.parse
 from typing import Callable, Iterator, Optional
 
@@ -38,6 +39,8 @@ KIND = "remote"                      # an artifacts row whose bytes stay at thei
 REMOTE_MIN = int(float(os.environ.get("RELAY_REMOTE_MIN_MB") or 1) * 2 ** 20)   # smaller files are still stored
 CHUNK = 1 << 20                      # bytes read and passed on at a time
 READ_SECONDS = 60                    # one connection or one read: longer and Hugging Face is taken as not answering
+MIN_RATE = 256 * 1024                # a whole file must come at least this fast (bytes a second), plus a minute
+_now = time.monotonic
 CACHE_MAX = int(float(os.environ.get("RELAY_MODEL_CACHE_MB") or 200) * 2 ** 20)  # small pointers read in the hub, kept
 CACHE_FILE_MAX = 50 * 2 ** 20        # a pointer bigger than this is never cached: streamed to a temporary copy instead
 HOSTS = DS.HOSTS["huggingface"]
@@ -113,6 +116,7 @@ def open_stream(ptr: dict) -> Iterator[bytes]:
 
 def _chunks(r, ptr: dict) -> Iterator[bytes]:
     h, n, held = hashlib.sha256(), 0, None
+    deadline = _now() + 60 + ptr["size"] / MIN_RATE     # a trickle can't hold a worker for ever
     try:
         read = getattr(r, "read1", None) or r.read
         while True:
@@ -123,6 +127,9 @@ def _chunks(r, ptr: dict) -> Iterator[bytes]:
                                   down=True) from None
             if not chunk:
                 break
+            if _now() > deadline:
+                raise RemoteError(f"Hugging Face is sending {_words(ptr)} too slowly; the run waits and tries again.",
+                                  down=True)
             n += len(chunk)
             if n > ptr["size"]:
                 LOG(f"[relay] remote: {_words(ptr)} is longer than the {ptr['size']:,} bytes recorded; stopped")

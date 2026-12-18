@@ -302,6 +302,14 @@ def room(path: str, nbytes: int, keep: float = None) -> bool:
     return free - max(nbytes, 0) >= (KEEP_FREE if keep is None else keep) * total
 
 
+def _sha256_of(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
 class Files:
     def __init__(self, store, secret: str, threads: bool = True, public_url: Optional[str] = None,
                  now: Callable[[], float] = time.time, log=print, idle_seconds: float = 300):
@@ -317,6 +325,7 @@ class Files:
         self.scope_live: Optional[Callable] = None   # (scope) -> is the shared page that issued a link still shared? (share.py)
         self.lock = threading.Lock()
         self._cache_mu = threading.Lock()            # the small pointers' copies (local)
+        self._writing = 0                            # bytes of pointer copies being written now (local)
         self.thread: Optional[threading.Thread] = None
         self.wake = threading.Event()
         self.tmp = os.path.join(store.tmp, "media")
@@ -548,8 +557,22 @@ class Files:
         `max_bytes`: a pointer bigger than this isn't fetched (FileError). remote.RemoteError when its source fails."""
         path = self.blob(artifact)
         if path:
-            yield path
-            return
+            os.makedirs(self.tmp, exist_ok=True)
+            mine = os.path.join(self.tmp, f"work_local_{uuid.uuid4().hex}")
+            try:
+                os.link(path, mine)                       # its own name: an eviction meanwhile can't take the bytes away
+            except FileNotFoundError:
+                path = None                               # just turned into a pointer: streamed below instead
+            except OSError:
+                yield path                                # another disk: as before
+                return
+            if path:
+                try:
+                    yield mine
+                finally:
+                    if os.path.exists(mine):
+                        os.remove(mine)
+                return
         ptr = self.pointer(artifact)
         if not ptr:
             raise FileError("This file has no content on the hub.")
@@ -559,11 +582,20 @@ class Files:
         os.makedirs(self.tmp, exist_ok=True)
         mine = os.path.join(self.tmp, f"work_remote_{uuid.uuid4().hex}")      # work_: a restart clears it (resume, tidy)
         try:
-            if not self._from_cache(ptr, mine):           # this reader's own name for a kept copy, else fetched now
-                self.room_for(ptr["size"])
-                with open(mine, "wb") as f:
-                    remote.to_file(ptr, f)
-                self._cache(ptr, mine)
+            held = 0
+            try:
+                if not self._from_cache(ptr, mine):       # this reader's own name for a kept copy, else fetched now
+                    with self._cache_mu:                  # copies being written now count together against the room
+                        self.room_for(ptr["size"] + self._writing)
+                        self._writing += ptr["size"]
+                        held = ptr["size"]
+                    with open(mine, "wb") as f:
+                        remote.to_file(ptr, f)
+                    self._cache(ptr, mine)
+            finally:
+                if held:
+                    with self._cache_mu:
+                        self._writing -= held
             yield mine
         finally:
             if os.path.exists(mine):
@@ -577,7 +609,11 @@ class Files:
         p = os.path.join(self._cache_dir(), ptr["sha256"])
         with self._cache_mu:
             try:
-                if os.path.getsize(p) != ptr["size"]:
+                if os.path.getsize(p) != ptr["size"] or _sha256_of(p) != ptr["sha256"]:
+                    try:
+                        os.remove(p)                      # changed on disk since it was kept: fetched again
+                    except OSError:
+                        pass
                     return False
                 os.utime(p)                               # used now: the last to go
                 try:

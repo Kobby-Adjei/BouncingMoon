@@ -396,3 +396,62 @@ def test_a_pointer_needs_a_full_commit_a_safe_path_and_a_sha256():
             RM.make(**{**good, **bad})
     assert RM.of_meta(json.dumps({"remote": {**good, "source": "huggingface"}})) and not RM.of_meta("{}")
     assert RM.url_of({**good, "path": "sub dir/m.bin"}) == f"https://huggingface.co/acme/tiny-clap/resolve/{SHA}/sub%20dir/m.bin"
+
+
+def test_a_kept_copy_changed_on_disk_is_fetched_again_not_used(board, net, small):
+    c, app, kobby, labx = board
+    net.routes = model_routes()
+    fetch(app, labx, give(app, labx["id"], "claude", "Get CLAP."))
+    wait_files(app)
+    art = artifact_of(app, lab_files(c, kobby, labx)[NAME]["id"])
+    with app.state.files.local(art) as p:
+        assert open(p, "rb").read() == WEIGHTS
+    kept = os.path.join(app.state.store.dir, "cache", "remote", hashlib.sha256(WEIGHTS).hexdigest())
+    with open(kept, "r+b") as f:                                                      # same size, other bytes
+        f.write(b"\x00" * 8)
+    with app.state.files.local(art) as p:
+        assert open(p, "rb").read() == WEIGHTS                                        # checked, dropped, fetched again
+
+
+def test_copies_written_at_once_count_together_against_the_room(board, net, small, monkeypatch):
+    c, app, kobby, labx = board
+    net.routes = model_routes()
+    fetch(app, labx, give(app, labx["id"], "claude", "Get CLAP."))
+    wait_files(app)
+    art = artifact_of(app, lab_files(c, kobby, labx)[NAME]["id"])
+    asked = []
+    monkeypatch.setattr(F, "room", lambda path, n, keep=None: asked.append(n) or True)
+    app.state.files._writing = 10 ** 6                                                # another copy is being written
+    with app.state.files.local(art):
+        pass
+    assert asked and asked[0] >= len(WEIGHTS) + 10 ** 6
+    assert app.state.files._writing == 10 ** 6                                        # this one's share given back
+
+
+def test_a_trickle_is_cut_off_by_a_whole_file_deadline(board, net, small, monkeypatch):
+    c, app, kobby, labx = board
+    net.routes = model_routes()
+    fetch(app, labx, give(app, labx["id"], "claude", "Get CLAP."))
+    wait_files(app)
+    ptr = app.state.files.pointer(artifact_of(app, lab_files(c, kobby, labx)[NAME]["id"]))
+    monkeypatch.setattr(RM, "CHUNK", 100)
+    clock = iter(range(0, 10 ** 6, 1000))                                             # each read seems 1000 s later
+    monkeypatch.setattr(RM, "_now", lambda: next(clock))
+    with pytest.raises(RM.RemoteError, match="too slowly"):
+        b"".join(RM.open_stream(ptr))
+
+
+def test_a_stored_file_being_read_survives_an_eviction_meanwhile(board, net, small):
+    c, app, kobby, labx = board
+    net.routes = model_routes()
+    fetch(app, labx, give(app, labx["id"], "claude", "Get CLAP."))
+    wait_files(app)
+    files = lab_files(c, kobby, labx)
+    small_one = next(n for n in files if n != NAME)                                   # stored on the hub
+    art = artifact_of(app, files[small_one]["id"])
+    path = app.state.files.blob(art)
+    want = open(path, "rb").read()
+    with app.state.files.local(art) as p:
+        assert p != path
+        os.remove(path)                                                               # evicted while the run copies it
+        assert open(p, "rb").read() == want
