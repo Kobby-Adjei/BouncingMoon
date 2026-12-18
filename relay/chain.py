@@ -608,7 +608,7 @@ class Chain:
                                 "kind": "stuck" if t["status"] == "stuck" else "answer"})
         if c.execute("SELECT 1 FROM sqlite_master WHERE name='task_notes'").fetchone():
             for x in c.execute("SELECT n.task, n.by, n.kind, n.text, n.at, t.owner FROM task_notes n JOIN lab_tasks t ON t.id=n.task "
-                               "WHERE n.lab=? ORDER BY n.id DESC LIMIT ?", (lab["id"], limit)):
+                               "WHERE n.lab=? AND n.kind!='result' ORDER BY n.id DESC LIMIT ?", (lab["id"], limit)):
                 if x["task"] in hidden:
                     continue
                 to = x["owner"] if x["by"] != x["owner"] else lab["head"]

@@ -252,8 +252,8 @@ def test_approving_a_run_answers_the_question_that_asked_to_run_it(lab):
     c, app, t, thread = lab
     n = c.post(f"/labs/{thread}/tasks", headers=H(t["kobby"]), json={"to": "claude", "what": "Test the rotation."}).json()["task"]["id"]
     tool(c, t["claude"], "start_task", {"task": n})
-    other = tool(c, t["claude"], "ask_person", {"task": n, "question": "Plot or table?"})        # not about the run: stays
-    assert not other["isError"]
+    for q in ("Plot or table?", "Run it in the cloud or locally?"):                                # not asking to go ahead: they stay
+        assert not tool(c, t["claude"], "ask_person", {"task": n, "question": q})["isError"]
     asked = tool(c, t["claude"], "ask_person", {"task": n, "question": "Run the rotation test? About 5 minutes.",
                                                 "options": ["Approve and run", "Not yet"], "blocking": True})
     assert not asked["isError"], asked["content"][0]["text"]
@@ -263,7 +263,7 @@ def test_approving_a_run_answers_the_question_that_asked_to_run_it(lab):
     assert c.post(f"/experiments/{x['id']}/approve", headers=H(t["kobby"]), json={}).json()["status"] == "approved"
     cell = next(y for y in c.get(f"/labs/{thread}/notebook", headers=H(t["kobby"])).json()["cells"] if y.get("task") == n and y["kind"] == "task")
     asks = [(y["text"], y["open"]) for y in cell["thread"] if y["kind"] == "ask"]
-    assert asks == [("Plot or table?", True), ("Run the rotation test? About 5 minutes.", False)]
+    assert asks == [("Plot or table?", True), ("Run it in the cloud or locally?", True), ("Run the rotation test? About 5 minutes.", False)]
     assert not cell.get("asking")
     said = [y["text"] for y in cell["thread"] if y["kind"] == "answer"]
     assert said == ["Approved: “Mean of 1..10” runs."]
@@ -276,4 +276,16 @@ def test_approving_a_run_answers_the_question_that_asked_to_run_it(lab):
         db.execute("DELETE FROM task_notes WHERE task=? AND kind='answer'", (n,))
     assert app.state.talk.tidy_run_asks() == 1 and app.state.talk.tidy_run_asks() == 0
     cell = next(y for y in c.get(f"/labs/{thread}/notebook", headers=H(t["kobby"])).json()["cells"] if y.get("task") == n and y["kind"] == "task")
-    assert [y["open"] for y in cell["thread"] if y["kind"] == "ask"] == [True, False]
+    assert [y["open"] for y in cell["thread"] if y["kind"] == "ask"] == [True, True, False]
+
+
+def test_a_declined_run_never_answers_the_question_at_start(lab):
+    c, app, t, thread = lab
+    n = c.post(f"/labs/{thread}/tasks", headers=H(t["kobby"]), json={"to": "claude", "what": "Test it."}).json()["task"]["id"]
+    tool(c, t["claude"], "start_task", {"task": n})
+    tool(c, t["claude"], "ask_person", {"task": n, "question": "Shall I run the test?", "options": ["Approve", "Not yet"]})
+    x = propose(c, t, thread, task=n)
+    assert c.post(f"/experiments/{x['id']}/decline", headers=H(t["kobby"]), json={}).status_code == 200
+    assert app.state.talk.tidy_run_asks() == 0
+    cell = next(y for y in c.get(f"/labs/{thread}/notebook", headers=H(t["kobby"])).json()["cells"] if y.get("task") == n and y["kind"] == "task")
+    assert [y["open"] for y in cell["thread"] if y["kind"] == "ask"] == [True]

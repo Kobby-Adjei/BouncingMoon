@@ -3656,7 +3656,7 @@ function taskCell(c, n) {
     c.status === "working" && c.progress && !c.asking ? h("pre", { class: "out wrap dim", text: c.progress }) : null,
     waits ? h("div", { class: "live", text: waits }) : null,
     modelLine(c),
-    c.status === "stuck" ? h("div", { class: "outp" }, h("p", null, h("b", { class: "no", text: "Stuck. " }), ...tidy(c.result || ""))) : proseOut(c.result, c.id),
+    c.status === "stuck" ? h("div", { class: "outp" }, h("p", null, h("b", { class: "no", text: "Stuck. " }), ...tidy(c.result || ""))) : proseOut(firstAnswer(c), c.id),
     showBlocks(c), closingAsk(c),
     taskFix(c), holds(c) ? holdActs(c) : null,
     quotes.length ? h("div", { class: "outp" }, ...quotes) : null,
@@ -5506,6 +5506,8 @@ function threadItem(c, x, can) {
           onclick: press(async () => { const lab = LAB; await api("POST", `/tasks/${c.task}/reply`, { text: "Approve", ask: x.id }); await setAutopilot(lab, true); return "Approved, autopilot on"; }) }, AUTO_WORDS) : null,
         x.proposal ? null : h("span", { class: "dim", text: "or answer in your own words below" })) : null);
   }
+  if (x.kind === "result") return h("li", { class: "tmsg", "data-k": "answer-" + x.id },
+    h("div", { class: "thead" }, h("b", { text: `${nmYou(x.by)} answered` }), t), h("div", { class: "ttext" }, ...foldProse(x.text, "ans-" + x.id)));
   const auto = x.by === "relay" && /autopilot/i.test(`${x.effect || ""} ${x.text || ""}`);
   const head = auto ? "Autopilot answered" : x.kind === "answer" ? `${x.by === "relay" ? "The hub" : nmYou(x.by)} answered` : x.by === "relay" ? "The hub" : nmYou(x.by);
   return h("li", { class: "tmsg" + (who(x.by).you ? " mine" : "") },
@@ -5787,8 +5789,18 @@ function showScatter(b, key) {
   return sbTips(h("div", { class: "sb sb-fig sb-wide sb-scatterbox", role: "figure", "aria-label": say },
     sbHead(b.title, legend, tabs), h("div", { class: "sb-plane" }, svg), b.caption ? h("p", { class: "sb-cap", text: b.caption }) : null, sr));
 }
+// a task sent back and answered again: its first answer stays on top, and each later one follows the note that asked for
+// it, in time order (relay/tasks.py back_in keeps the earlier answers as "result" items in the thread)
+const pastAnswers = (c) => (c.thread || []).filter((x) => x.kind === "result");
+const firstAnswer = (c) => { const rs = pastAnswers(c); return rs.length ? rs[0].text : c.result; };
+function replies(c) {
+  const rs = pastAnswers(c), items = (c.thread || []).filter((x) => x !== rs[0]);
+  if (rs.length && c.status === "done" && (c.finished || 0) >= rs[rs.length - 1].at)
+    items.push({ id: "now-" + c.id, kind: "result", by: c.by, at: c.finished, text: c.result, latest: true });
+  return items;
+}
 function talkBlock(c) {
-  const can = mayReply(c), items = c.thread || [];
+  const can = mayReply(c), items = replies(c);
   if (!items.length && !can) return null;
   const list = items.length ? h("ol", { class: "thread", "aria-label": "Said on this task" }, ...items.map((x) => threadItem(c, x, can))) : null;
   if (!can) return h("div", { class: "talk" }, list);
