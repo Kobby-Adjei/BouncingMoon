@@ -290,7 +290,8 @@ def test_the_verdict_is_drawn_from_the_hubs_numbers():
     stats = js[js.index("function statsText(x)"):js.index("function ideaChecks(")]
     assert "x.stats" in stats and "st.t" in stats and "st.df" in stats and "t.p_win" in stats            # nothing is worked out in the browser
     assert "Math.sqrt" not in js and "variance" not in js
-    assert 'byline(null)' in js[js.index("function verdictCell("):js.index("function noveltyCell(")]     # the hub's cell, no model
+    v = js[js.index("function verdictCell("):js.index("function noveltyCell(")]
+    assert 'text: `The result · ${iname(x)}`' in v and "plainChecks(x, det)" in v and "statsText(x)" in v     # plain words first; the numbers under Details
 
 
 def test_sign_in_and_adding_agents_are_kept():
@@ -664,7 +665,7 @@ def test_now_says_what_each_agent_is_doing_and_the_next_step_is_one_button():
     assert "function nowPanel()" not in js and "function nowStrip()" not in js and ".nowstrip" not in html and ".nowrow" not in html
     assert '"data-k": "now-" + p.handle, title: "Go to it", onclick: () => { closeSheets(); jump(n.at); }' in js
     # a big notebook draws its newest cells, with a line above them for the earlier work (relay/tests/test_big_notebook.py)
-    assert ('const kids = [archived, waiting, papersOnly, stand(drawn("title", titleCell)), stand(drawn("brief", briefCell)), drawn("next", () => needsBar(pick)), hiddenNote(),\n'
+    assert ('const kids = [archived, waiting, papersOnly, stand(drawn("title", titleCell)), stand(drawn("brief", briefCell)), drawn("where", wherePanel), drawn("next", () => needsBar(pick)), hiddenNote(),\n'
             '    traced ? traceBar(traced) : null, from > 0 ? earlierLine(from) : null, ...cells, reportCell()];') in js and '"Nothing needs you"' in js
     for step in ('"Add an idea"', '"Lock its test"', '"Test it"', '"Get a second opinion"', '"Search prior work"', '"Run overnight"', '"Write it up"'):
         assert step in js, step
@@ -695,7 +696,7 @@ def test_where_each_run_came_from():
     assert "`/labs/${enc(LAB)}/compare?a=${enc(v.a)}&b=${enc(v.b)}`" in js and 'label: "Compare with…"' in js
     assert ".viewer.cmpv { position: fixed; inset: 0;" in html and ".dl.add {" in html and ".dl.del {" in html
     # a verdict says which runs it counted; an idea says what it refines
-    assert "plot, countedLine(x)," in js and '"counted: "' in js and "function seedWords(seeds)" in js
+    assert "      countedLine(x),\n" in js[js.index("function verdictCell("):] and '"counted: "' in js and "function seedWords(seeds)" in js
     assert 'kw("refines:")' in js and 'save("from", parent.value || null)' in js
 
 
@@ -776,7 +777,8 @@ def test_the_contents_and_the_notebook_show_research_not_plumbing():
     assert "if (c.chore || c.kind === \"check\"" in toc and "Coordinate" not in toc and "Wrap up" not in toc      # by the field, not by words
     assert 'h("details", { class: "tstep"' in toc and "const stepOpen = (i) => ui.toc && i in ui.toc ? ui.toc[i] : i === NB.lab.step;" in js
     assert "shortNum(r.metric)" in toc and 'r.state === "ok" ? tmark("ok", "ran") : r.state === "fail" ? tmark("fail") : tmark("wait")' in toc and '`${nm(c.by)} asks you: ${short(ask.text, 40)}`' in toc
-    assert "function choresBy()" in js and "function choreLine(step, cs)" in js and '"coordinated"} this step`} · ${cs.length} task' in js and 'is running" : "ran"} this step for ${nm(si.for)}' in js
+    assert "function choresBy()" in js and "function choreLine(step, cs)" in js and 'coordinated this step`} · ${plural(cs.length, "task")}`' in js and 'ran this step for ${nm(si.for)}' in js
+    assert 'is on “${doing}” · ${doneN} of ${plural(cs.length, "task")} done' in js and '"is coordinating"' not in js     # words, not a spinner
     assert '!openAsks(c).some((q) => q.to === ME.handle)' in js                      # a chore asking you something stays in view
     assert 'if (ch) { ui.open.add("chores-" + (ch.step || 0)); draw(); }' in js
     assert "details.tstep > summary" in html and ".choreline {" in html
@@ -871,7 +873,7 @@ def test_rigor_shows_data_checks_files_and_a_closing_ask_as_buttons():
     assert 'open ? "Close" : audio ? "Play" : "Preview"' in js and "f.friendly || f.name" in js
     assert 'text: "tests no idea yet · Lock one to count it"' in js and "resultsBox(o.res, c.id)" in js and "headLine(o.head, c.id)" in js
     assert '}, "Approve"),' in js and '"Not yet")' in js and "closingAsk(c)" in js
-    assert '["rerouted", "go", "approved"].includes(x.did) ? x.said : "Sent"' in js
+    assert '["rerouted", "go", "approved", "kept"].includes(r.did)' in js and 'done(send, whole ? r.said : `Sent to ${nm(w.c.by)}`, whole)' in js
     assert '"Lock the idea and run" : "Lock the idea for this run"' in js and '"Check the data"' in js and '"How to restart it"' in js
     assert '"up to date" : "update waiting"' in js and "On its plan's default model" not in js
     assert "one_group: \"n = 1 recording\"" in js and '"data checked"' in js
@@ -1007,7 +1009,8 @@ def test_chat_works_on_a_phone_and_jump_to_now():
     assert '"New below"' in js and "function countNew()" in js and "function nowTarget()" not in js and '"Now"' not in js[js.index("function placeNow()"):js.index("function coversSomething(el)")]
     assert "scrollIntoView" not in js[js.index("function countNew()"):js.index("function placeNow()")]       # counted, never scrolled to
     assert 'h("b", { text: nm(w.c.by) }), ` · ${short(String(full || "").replace(/^Needs from you:\\s*/i, ""), 40)}`' in js
-    assert "if (onePhoneBox() && askNode && askLab === LAB) {" in js and '"A new ask instead"' in js     # a phone: Reply sets the one box at the bottom
+    assert "function openReply(c, ask, text) {\n  if (!askNode || askLab !== LAB) return;" in js and '"A new ask instead"' in js     # Reply sets the one box at the bottom
+    assert '"Replying below"' in js and 'h("textarea"' not in js[js.index("function talkBlock(c)"):js.index("function talkBlock(c)") + 2000]   # no second box in the cell
     assert '"With the Next step"' in js and "showSent(cid)" in js
     assert 'if (e.pointerType === "mouse") pick(i); else { askState.touching = true;' in js
 
@@ -1026,7 +1029,7 @@ console.log(JSON.stringify({ words: [...GO_WORDS].sort(), yes: [...GO_YES].sort(
     assert got["act"] == [talk.actionish(t) for t in ("sure lets go", "run the full test", "please fetch ESC-50", "the controls look fine",
                                                        "why 5 seeds?", "check the data first")] == [True, True, True, False, False, True]
     assert "`Goes to ${nm(via)}: ${c.kind === \"check\" ? `${w}'s check can't run things`" in js
-    assert 'ta.addEventListener("input", () => { r.text = ta.value; replan(); });' in js
+    assert "const via = w && !openAsks(w.c).length ? rerouteTo(w.c, m.what) : null;" in js and "plan = w ? replyPlan(w.c, null, m.what) : hand ? replyPlan(hand, m.to, m.what) : null;" in js   # the composer says it
 
 
 def test_what_the_qa_pass_found_stays_fixed_in_the_app():
@@ -1455,12 +1458,12 @@ def test_autopilot_off_nothing_moves_without_you_and_stop_everything_is_in_runti
     assert "const holds = (c) => (c.kind === \"task\" || c.kind === \"check\") && !!c.hold" in js
     assert "if (c.hold !== \"handoff\") return `Next: ${lower1(what)}`;" in js
     assert "`${nm(c.giver)} wants ${nm(c.by)} to ${lower1(what)}`" in js
-    assert 'opts: head && !NB.lab.paused ? [{ label: step ? "Go" : "OK", primary: true, k: step ? "go" : "ok", run: ok(false) }]' in js
+    assert 'opts: head && !NB.lab.paused ? [{ label: c.hold === "step" ? "Start the next step" : "Let it start", primary: true, k: step ? "go" : "ok", run: ok(false) }]' in js
     assert '(fix ? "Change it" : step ? "Stop" : "Not now")' in js and '[{ label: "Stop", k: "stop", run: no }]' in js and '"OK the rest of this step"' in js
     assert "`/tasks/${task}/ok`, { rest: !!rest }" in js and "`/tasks/${task}/not-now`" in js
     assert "if (!NB.lab.paused) for (const c of NB.cells.filter(holds)) out.push(holdItem(c, id, can));" in js   # stopped: Resume first
     assert '"key", "question", "held", "model",' in js and 'out.set(x.at, "In Needs you");' in js
-    assert "taskFix(c), holds(c) ? holdActs(c) : null," in js and "It still waits for your Go." in js
+    assert "taskFix(c), holds(c) ? holdActs(c) : null," in js and "It still waits for you to start it." in js
     assert 'c.status === "waiting" && hosted && !holds(c) && !NB.lab.paused ? runBtn("Run it now"' in js     # no way round it
 
 
