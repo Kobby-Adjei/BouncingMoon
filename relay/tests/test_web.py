@@ -290,7 +290,8 @@ def test_the_verdict_is_drawn_from_the_hubs_numbers():
     stats = js[js.index("function statsText(x)"):js.index("function ideaChecks(")]
     assert "x.stats" in stats and "st.t" in stats and "st.df" in stats and "t.p_win" in stats            # nothing is worked out in the browser
     assert "Math.sqrt" not in js and "variance" not in js
-    assert 'byline(null)' in js[js.index("function verdictCell("):js.index("function noveltyCell(")]     # the hub's cell, no model
+    v = js[js.index("function verdictCell("):js.index("function noveltyCell(")]
+    assert 'text: `The result · ${iname(x)}`' in v and "plainChecks(x, det)" in v and "statsText(x)" in v     # plain words first; the numbers under Details
 
 
 def test_sign_in_and_adding_agents_are_kept():
@@ -664,7 +665,7 @@ def test_now_says_what_each_agent_is_doing_and_the_next_step_is_one_button():
     assert "function nowPanel()" not in js and "function nowStrip()" not in js and ".nowstrip" not in html and ".nowrow" not in html
     assert '"data-k": "now-" + p.handle, title: "Go to it", onclick: () => { closeSheets(); jump(n.at); }' in js
     # a big notebook draws its newest cells, with a line above them for the earlier work (relay/tests/test_big_notebook.py)
-    assert ('const kids = [archived, waiting, papersOnly, stand(drawn("title", titleCell)), stand(drawn("brief", briefCell)), drawn("next", () => needsBar(pick)), hiddenNote(),\n'
+    assert ('const kids = [archived, waiting, papersOnly, stand(drawn("title", titleCell)), stand(drawn("brief", briefCell)), drawn("where", wherePanel), drawn("next", () => needsBar(pick)), hiddenNote(),\n'
             '    traced ? traceBar(traced) : null, from > 0 ? earlierLine(from) : null, ...cells, reportCell()];') in js and '"Nothing needs you"' in js
     for step in ('"Add an idea"', '"Lock its test"', '"Test it"', '"Get a second opinion"', '"Search prior work"', '"Run overnight"', '"Write it up"'):
         assert step in js, step
@@ -695,7 +696,7 @@ def test_where_each_run_came_from():
     assert "`/labs/${enc(LAB)}/compare?a=${enc(v.a)}&b=${enc(v.b)}`" in js and 'label: "Compare with…"' in js
     assert ".viewer.cmpv { position: fixed; inset: 0;" in html and ".dl.add {" in html and ".dl.del {" in html
     # a verdict says which runs it counted; an idea says what it refines
-    assert "plot, countedLine(x)," in js and '"counted: "' in js and "function seedWords(seeds)" in js
+    assert "      countedLine(x),\n" in js[js.index("function verdictCell("):] and '"counted: "' in js and "function seedWords(seeds)" in js
     assert 'kw("refines:")' in js and 'save("from", parent.value || null)' in js
 
 
@@ -710,7 +711,7 @@ def test_an_idea_is_one_plain_box_and_its_test_one_sentence_to_approve():
     assert 'draft: draftIdeaCell' in js
     cell = js[js.index("function draftIdeaCell(c)"):js.index("// ---- code that ran in the notebook")]
     assert '"Lock it"' in cell and '"Change…"' in cell and 'h("summary", { "data-k": "details-" + id }, "details")' in cell
-    assert "Don't wait: draft it here" in cell and "is drafting its test…" in cell
+    assert "Don't wait: draft it here" in cell and "is drafting its test\"), h(\"span\", { class: \"keepon\"" in cell
     # the sentence, from the fields alone, as the hub words it
     assert ("`It counts as true if ${f.arm} gets a ${f.higher ? \"higher\" : \"lower\"} ${f.metric} than ${f.baseline}, over ${f.seeds} runs`"
             in js) and '`, by about ${gainNum(f.predicted)}`' in js
@@ -776,7 +777,8 @@ def test_the_contents_and_the_notebook_show_research_not_plumbing():
     assert "if (c.chore || c.kind === \"check\"" in toc and "Coordinate" not in toc and "Wrap up" not in toc      # by the field, not by words
     assert 'h("details", { class: "tstep"' in toc and "const stepOpen = (i) => ui.toc && i in ui.toc ? ui.toc[i] : i === NB.lab.step;" in js
     assert "shortNum(r.metric)" in toc and 'r.state === "ok" ? tmark("ok", "ran") : r.state === "fail" ? tmark("fail") : tmark("wait")' in toc and '`${nm(c.by)} asks you: ${short(ask.text, 40)}`' in toc
-    assert "function choresBy()" in js and "function choreLine(step, cs)" in js and '"coordinated"} this step`} · ${cs.length} task' in js and 'is running" : "ran"} this step for ${nm(si.for)}' in js
+    assert "function choresBy()" in js and "function choreLine(step, cs)" in js and 'coordinated this step`} · ${plural(cs.length, "task")}`' in js and 'ran this step for ${nm(si.for)}' in js
+    assert 'is on “${doing}” · ${doneN} of ${plural(cs.length, "task")} done' in js and '"is coordinating"' not in js     # words, not a spinner
     assert '!openAsks(c).some((q) => q.to === ME.handle)' in js                      # a chore asking you something stays in view
     assert 'if (ch) { ui.open.add("chores-" + (ch.step || 0)); draw(); }' in js
     assert "details.tstep > summary" in html and ".choreline {" in html
@@ -871,7 +873,7 @@ def test_rigor_shows_data_checks_files_and_a_closing_ask_as_buttons():
     assert 'open ? "Close" : audio ? "Play" : "Preview"' in js and "f.friendly || f.name" in js
     assert 'text: "tests no idea yet · Lock one to count it"' in js and "resultsBox(o.res, c.id)" in js and "headLine(o.head, c.id)" in js
     assert '}, "Approve"),' in js and '"Not yet")' in js and "closingAsk(c)" in js
-    assert '["rerouted", "go", "approved"].includes(x.did) ? x.said : "Sent"' in js
+    assert '["rerouted", "go", "approved", "kept"].includes(r.did)' in js and 'done(send, whole ? r.said : `Sent to ${nm(w.c.by)}`, whole)' in js
     assert '"Lock the idea and run" : "Lock the idea for this run"' in js and '"Check the data"' in js and '"How to restart it"' in js
     assert '"up to date" : "update waiting"' in js and "On its plan's default model" not in js
     assert "one_group: \"n = 1 recording\"" in js and '"data checked"' in js
@@ -894,6 +896,76 @@ def _node(script):
     out = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)
+
+
+def _cut_js(js, start, end="\n}\n"):
+    a = js.index(start)
+    return js[a:js.index(end, a) + len(end)]
+
+
+def test_only_a_leading_at_name_says_who_the_ask_box_sends_to():
+    """An @name counts as the recipient only when it opens the message; one mid-sentence, in a code block or on an
+    indented line is part of what is said."""
+    js, _ = app_files()
+    got = _node(_cut_js(js, "function mentioned(text)") + r"""
+function memberBy(w) { return ["claudebob", "codexdoubter"].includes(w) ? w : null; }
+const r = (t) => mentioned(t);
+console.log(JSON.stringify({
+  lead: r("@codexdoubter please rerun it"),
+  blank_lines: r("\n\n@claudebob go"),
+  mid: r("tell @codexdoubter to rerun it"),
+  fence: r("```\n@claudebob\n```\nfix this"),
+  indented: r("    @claudebob = 1"),
+  stranger: r("@nobody hi"),
+  alone: r("@claudebob"),
+}));
+""")
+    assert got["lead"] == {"to": "codexdoubter", "what": "please rerun it"}
+    assert got["blank_lines"] == {"to": "claudebob", "what": "go"}
+    assert got["mid"] == {"to": None, "what": "tell @codexdoubter to rerun it"}
+    assert got["fence"]["to"] is None and got["indented"]["to"] is None and got["stranger"]["to"] is None
+    assert got["alone"] == {"to": "claudebob", "what": ""}
+
+
+def test_a_reply_whose_question_closed_waits_for_its_own_press():
+    """Answer opened, then the question closed while the person typed: the composer says so and Enter alone never sends
+    the finished task back; Send as a note does."""
+    js, _ = app_files()
+    got = _node(_cut_js(js, "function pinnedAsk()") + _cut_js(js, "const closedHold", ";\n") + r"""
+const ME = { handle: "kobby" }, ui = { reply: null }, askState = { pin: { cid: "t5", qid: 9 } };
+const mayReply = () => true, openAsks = (c) => (c.thread || []).filter((x) => x.kind === "ask" && x.open);
+let NB = { cells: [{ id: "t5", task: 5, by: "claudebob", status: "working", thread: [{ id: 9, kind: "ask", open: true, to: "kobby", at: 1 }] }] };
+const open_ = pinnedAsk();
+NB.cells[0].status = "done"; NB.cells[0].thread[0].open = false;
+const shut = pinnedAsk();
+console.log(JSON.stringify({ open: open_.closed, shut: shut.closed, key: shut.key,
+  hold: closedHold(shut, null), pressed: closedHold(shut, shut.key), hold_open: closedHold(open_, null) }));
+""")
+    assert got == {"open": False, "shut": True, "key": "rt5", "hold": True, "pressed": False, "hold_open": False}
+    assert 'onclick: () => { askState.closedOk = w.key; go(); } }, "Send as a note")' in js
+    assert "if (closedHold(w, askState.closedOk))" in js
+
+
+def test_replying_with_an_at_name_hands_the_task_over():
+    """Replying on a task with @another agent first gives the task to that agent with the words, even though the reply
+    pins the task: the pinned answer never swallows the mention."""
+    js, _ = app_files()
+    assert "hand = handTo(m.to), w = hand ? null : r.answer" in js
+    assert "hand = handTo(m.to), w = hand ? null : r0.answer" in js
+    assert "!w && handTo(" not in js
+
+
+def test_the_timed_read_is_a_safety_net_while_the_live_channel_answers():
+    """While /changes answers, the notebook is read on a timer once a minute, or every 20 s only while work runs and the
+    channel has been silent over 20 s; a hidden tab reads nothing on a timer."""
+    js, _ = app_files()
+    got = _node(_cut_js(js, "function readWait(") + r"""
+const w = (o) => readWait({ hidden: false, ok: true, busy: false, quiet: 0, sinceChange: 999999, ...o });
+console.log(JSON.stringify([w({}), w({ busy: true, quiet: 5000 }), w({ busy: true, quiet: 25000 }), w({ hidden: true, busy: true, quiet: 99999 }),
+  w({ ok: false, busy: true }), w({ ok: false, sinceChange: 1000 }), w({ ok: false }), w({ ok: false, hidden: true })]));
+""")
+    assert got == [60000, 60000, 20000, None, 2000, 4000, 20000, None]
+    assert "lastNews = Date.now();" in js
 
 
 def test_the_ask_box_answers_only_a_recent_question_on_screen_or_one_you_chose():
@@ -1007,7 +1079,8 @@ def test_chat_works_on_a_phone_and_jump_to_now():
     assert '"New below"' in js and "function countNew()" in js and "function nowTarget()" not in js and '"Now"' not in js[js.index("function placeNow()"):js.index("function coversSomething(el)")]
     assert "scrollIntoView" not in js[js.index("function countNew()"):js.index("function placeNow()")]       # counted, never scrolled to
     assert 'h("b", { text: nm(w.c.by) }), ` · ${short(String(full || "").replace(/^Needs from you:\\s*/i, ""), 40)}`' in js
-    assert "if (onePhoneBox() && askNode && askLab === LAB) {" in js and '"A new ask instead"' in js     # a phone: Reply sets the one box at the bottom
+    assert "function openReply(c, ask, text) {\n  if (!askNode || askLab !== LAB) return;" in js and '"A new ask instead"' in js     # Reply sets the one box at the bottom
+    assert '"Replying below"' in js and 'h("textarea"' not in js[js.index("function talkBlock(c)"):js.index("function talkBlock(c)") + 2000]   # no second box in the cell
     assert '"With the Next step"' in js and "showSent(cid)" in js
     assert 'if (e.pointerType === "mouse") pick(i); else { askState.touching = true;' in js
 
@@ -1026,14 +1099,14 @@ console.log(JSON.stringify({ words: [...GO_WORDS].sort(), yes: [...GO_YES].sort(
     assert got["act"] == [talk.actionish(t) for t in ("sure lets go", "run the full test", "please fetch ESC-50", "the controls look fine",
                                                        "why 5 seeds?", "check the data first")] == [True, True, True, False, False, True]
     assert "`Goes to ${nm(via)}: ${c.kind === \"check\" ? `${w}'s check can't run things`" in js
-    assert 'ta.addEventListener("input", () => { r.text = ta.value; replan(); });' in js
+    assert "const via = w && !openAsks(w.c).length ? rerouteTo(w.c, m.what) : null;" in js and "plan = w ? replyPlan(w.c, null, m.what) : hand ? replyPlan(hand, m.to, m.what) : null;" in js   # the composer says it
 
 
 def test_what_the_qa_pass_found_stays_fixed_in_the_app():
     """Live state is fresh, the jump pill covers nothing, a finger gets 44px, and the smaller fixes stay."""
     js, html = app_files()
     # fresher: every 2 s while something runs, 4 s for a minute after a change; Files reloads when opened; a sheet refreshes
-    assert "busy() ? 2000 : Date.now() - lastChange < 60000 ? 4000 : 20000" in js
+    assert "return busy ? 2000 : sinceChange < 60000 ? 4000 : 20000;" in js
     assert 'if (id === "files" && ui.side === "files" && LAB) loadFiles(LAB);' in js and "if (run && LAB) await refresh(true); d.close();" in js and "if (ok) refresh(true);" not in js
     # the pill sits in the Ask box's bottom line, or floats lifted clear of anything it would cover
     assert 'askNode.querySelector(".askfoot")' in js and "function coversSomething(el)" in js and ".jumpnow.inbar { position: static;" in html
@@ -1107,7 +1180,7 @@ def test_the_ask_box_is_plain_and_says_where_it_goes_in_one_line():
     for gone in ("(Enter sends)", "A yes goes ahead", "as a new task instead", "Send as a new ask instead", "(@ to choose)", "Enter sends · Shift+Enter, a new line\" }"):
         assert gone not in box, gone
     assert 'ta.placeholder = w ? (matchMedia("(max-width: 760px), (max-height: 500px)").matches ? `Reply to ${nm(w.c.by)}…` : waits(w) ? "Your answer…" : "Reply…") : "Ask or tell…";' in box
-    assert 'h("div", { class: "askfoot" }, toLine), h("div", { class: "askrow" }, whoSlot, at, ta, send)' in box          # the line sits above the box, face chip on the row's left
+    assert 'h("div", { class: "askhead" }, lines, h("div", { class: "askfoot" }, toLine)), ideaLine, h("div", { class: "askrow" }, whoSlot, at, ta, send)' in box          # the line sits above the box, face chip on the row's left
     foot = html[html.index("\n.askfoot {"):html.index("\n", html.index("\n.askfoot {") + 1)]
     assert "flex-wrap: nowrap" in foot and "white-space: nowrap" in foot and "overflow: hidden" in foot             # one line, never more
     assert ".asktxt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }" in html
@@ -1455,12 +1528,12 @@ def test_autopilot_off_nothing_moves_without_you_and_stop_everything_is_in_runti
     assert "const holds = (c) => (c.kind === \"task\" || c.kind === \"check\") && !!c.hold" in js
     assert "if (c.hold !== \"handoff\") return `Next: ${lower1(what)}`;" in js
     assert "`${nm(c.giver)} wants ${nm(c.by)} to ${lower1(what)}`" in js
-    assert 'opts: head && !NB.lab.paused ? [{ label: step ? "Go" : "OK", primary: true, k: step ? "go" : "ok", run: ok(false) }]' in js
+    assert 'opts: head && !NB.lab.paused ? [{ label: c.hold === "step" ? "Start the next step" : "Let it start", primary: true, k: step ? "go" : "ok", run: ok(false) }]' in js
     assert '(fix ? "Change it" : step ? "Stop" : "Not now")' in js and '[{ label: "Stop", k: "stop", run: no }]' in js and '"OK the rest of this step"' in js
     assert "`/tasks/${task}/ok`, { rest: !!rest }" in js and "`/tasks/${task}/not-now`" in js
     assert "if (!NB.lab.paused) for (const c of NB.cells.filter(holds)) out.push(holdItem(c, id, can));" in js   # stopped: Resume first
     assert '"key", "question", "held", "model",' in js and 'out.set(x.at, "In Needs you");' in js
-    assert "taskFix(c), holds(c) ? holdActs(c) : null," in js and "It still waits for your Go." in js
+    assert "taskFix(c), holds(c) ? holdActs(c) : null," in js and "It still waits for you to start it." in js
     assert 'c.status === "waiting" && hosted && !holds(c) && !NB.lab.paused ? runBtn("Run it now"' in js     # no way round it
 
 
@@ -1489,7 +1562,7 @@ def test_pr3_cells_hover_tools_and_cuts():
     assert "class: \"askwho\"" in js and ".askwho {" in html
     # broken cell containment and Cut 1 / Cut 8
     assert "function brokenCell(id, n, e)" in js and 'const drawn = (id, fn) => { try { return fn(); } catch (e) { return brokenCell(id, null, e); } };' in js
-    assert "document.hidden || changesOk ? 60000" in js and 'addEventListener("offline"' in js
+    assert "readWait({ hidden: document.hidden, ok: changesOk, busy: busy()" in js and 'addEventListener("offline"' in js
     assert "function download(" not in js and "function modelSheet(" not in js and "ICON.stop" not in js
     from relay import experiments
     assert 'self.hub.lab_changed(c, r["thread"])' in open(experiments.__file__).read()
