@@ -547,6 +547,8 @@ class Tasks:
         chain = getattr(self.hub, "chain", None)
         lead = chain.of_task(c, int(from_task)) if chain and from_task is not None and agent_giver and kind == "work" and not target else None
         if lead is not None and lead["state"] in ("working", "stuck"):   # a part of the chain question it works on (chain.py)
+            if c.execute("SELECT status FROM lab_tasks WHERE id=?", (int(from_task),)).fetchone()["status"] != "working":
+                raise TaskError(f"Task {from_task} isn't running, so it can't hand out parts. Ask the person to resume it first.")
             why = chain.split_ok(c, int(from_task))
             if why:
                 raise TaskError(why)
@@ -1166,7 +1168,9 @@ class Tasks:
     # Resume, Give to someone else, Reply or Drop it. Like stuck it isn't open (OPEN), so the watchdog, the quiet-task
     # reassign, overnight runs and the chain's picking never touch it, and its agent's finish is refused (_mine).
     def may_stop(self, c, me: str, r, lab) -> bool:
-        return me in (lab["head"], r["giver"], self.hub.person_of(c, r["owner"]))
+        if me == lab["head"]:
+            return True                                 # anyone else must still be in the notebook (left: no Stop, no Resume)
+        return me in (r["giver"], self.hub.person_of(c, r["owner"])) and self._member(c, lab["id"], me) is not None
 
     def stop(self, me: str, n: int) -> dict:
         """Stop one task: a connected agent hears it on its next call and its finish is refused; an agent BouncingMoon runs

@@ -128,3 +128,13 @@ def test_a_stopped_test_of_an_idea_lets_an_overnight_round_settle(hub):
     assert c.post(f"/tasks/{n}/stop", headers=H(t["kobby"])).status_code == 200
     with app.state.store.tx() as db:
         assert app.state.nights._settled(db, hid)              # stopped: the round goes on instead of waiting until morning
+
+
+def test_someone_who_left_the_notebook_can_no_longer_stop_or_resume(hub):
+    app, c, t, lab = hub
+    m = working(c, t, lab, to="amabot")
+    with app.state.store.tx() as db:                          # ama left; amabot is still in it
+        db.execute("DELETE FROM lab_members WHERE lab=? AND handle='ama'", (lab["id"],))
+    assert c.post(f"/tasks/{m}/stop", headers=H(t["ama"])).status_code in (400, 403, 404)
+    assert c.post(f"/tasks/{m}/stop", headers=H(t["kobby"])).status_code == 200            # the head still may
+    assert c.post(f"/tasks/{m}/resume", headers=H(t["ama"])).status_code in (400, 403, 404)

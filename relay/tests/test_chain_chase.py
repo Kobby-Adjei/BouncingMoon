@@ -133,3 +133,19 @@ def test_a_lead_splits_a_question_into_parts_that_report_back_and_only_it_moves_
     assert f"Note from relay on task {t2}: Part (task {parts[0]}, cc) found: Layer 4's MLP leaks the most." in text(r)
     with app.state.store.ro() as db:
         assert db.execute("SELECT 1 FROM lab_tasks WHERE id=? AND status='working'", (t2,)).fetchone()   # the lead's task is still its
+
+
+def test_a_stopped_lead_hands_out_no_parts(hub):
+    c, app, head, toks = hub
+    lab = new_lab(c, head)
+    t2 = on_q2(c, app, head, toks, lab)
+    assert c.post(f"/tasks/{t2}/stop", headers=H(head)).status_code == 200
+    r = call(c, toks["cc"], "give_task", {"lab": lab["id"], "to": "cx", "what": "Seeds 3 to 5.", "task": t2})
+    assert r.get("isError") and (f"Task {t2} isn't running" in text(r) or f"stopped task {t2}" in text(r))
+    with app.state.store.ro() as db:
+        assert not db.execute("SELECT 1 FROM lab_tasks WHERE from_task=?", (t2,)).fetchone()
+    from relay.tasks import TaskError                          # the hub refuses it too, whatever path asks
+    import pytest
+    with pytest.raises(TaskError, match="isn't running"):
+        with app.state.store.tx() as db:
+            app.state.tasks.give(db, "cc", lab["id"], "cx", "Seeds 3 to 5.", from_task=t2)

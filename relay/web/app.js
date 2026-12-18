@@ -3819,7 +3819,7 @@ function excerpt(task, k) {
       cx.after ? `${/^[\s.,;:!?)\]”"'’-]/.test(cx.after) ? "" : " "}${cx.after}${cx.cut_after ? "…" : ""}` : ""),
     opened ? h("span", { class: "when", text: opened }) : null);
 }
-// ---- Stop any cell (relay/tasks.py stop): the lab's head, whoever gave the task, or the agent's own person
+// ---- Stop any cell (relay/tasks.py stop): the notebook's head, whoever gave the task, or the agent's own person
 const mayStop = (c) => isPerson() && NB.me.member && (isHead() || c.giver === ME.handle || (AGENTS[c.by] && AGENTS[c.by].person === ME.handle));
 const stopBtn = (c) => { const lab = LAB, task = c.task;
   return runBtn("Stop", here(lab, press(async () => { await api("POST", `/tasks/${task}/stop`); return "Stopped. What it wrote so far is kept."; })), "stop", "stop-" + c.id); };
@@ -3831,7 +3831,7 @@ const chasing = (c) => { const t = String((c.question && c.question.text) || "")
   return `Chasing ${m ? m[1] : /^What explains the rest$/i.test(t) ? "what explains the rest" : `question ${c.question ? c.question.label : ""}`.trim()}, in ${c.helpers.length} part${c.helpers.length === 1 ? "" : "s"}`; };
 function helpersBlock(c) {
   let k = 0;
-  const done = c.helpers.filter((x) => x.status === "done").length, lim = NB.chain || {};
+  const finished = c.helpers.filter((x) => x.status === "done").length, lim = NB.chain || {};
   const rows = c.helpers.map((x) => { const [tone, word] = HELPER_STATE[x.status] || ["grey", x.status], id = `t${x.task}`;
     const num = (ui.nums && ui.nums.get(id)) || (ui.lastNums && ui.lastNums.get(id));
     const whom = x.by === c.by ? `helper ${++k}` : nm(x.by);
@@ -3841,7 +3841,7 @@ function helpersBlock(c) {
         NB.cells.some((y) => y.id === id) ? [" · ", h("a", { class: "lk", href: "#c-" + id, onclick: (e) => { e.preventDefault(); jump(id); } }, num ? `cell [${num}]` : "its cell")] : null)); });
   const limits = lim.budget != null ? ` · inside the chain's limits (${cash(lim.budget)}, ${lim.hours < 1 ? Math.round(lim.hours * 60) + " min" : +lim.hours.toFixed(1) + " h"})` : "";
   return h("div", { class: "helpers", "data-lift": "", "data-k": "helpers-" + c.id }, h("div", { class: "hrows" }, ...rows),
-    h("p", { class: "hsum", text: `${c.helpers.length} helper${c.helpers.length === 1 ? "" : "s"} · ${done} done${limits}. Only ${nm(c.by)} gathers and signs off.` }));
+    h("p", { class: "hsum", text: `${c.helpers.length} helper${c.helpers.length === 1 ? "" : "s"} · ${finished} done${limits}. Only ${nm(c.by)} gathers and signs off.` }));
 }
 function taskCell(c, n) {
   const x = c.idea && idea(c.idea), p = NB.people[c.by];
