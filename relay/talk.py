@@ -42,6 +42,8 @@ ASKS_OPEN_MAX = 3          # questions one task may have waiting at once
 OPEN = ("waiting", "working")
 ASKABLE = OPEN + ("done",)        # an agent's question stays answerable after its task is done: the answer sends it back
 ASKABLE_SQL = "('waiting','working','done')"
+# a question asking to go ahead with a run: "Approve and run", "Run the test?", "submit the trial"
+RUN_ASK = re.compile(r"\b(?:approve|run|runs|submit|launch)\b", re.I)
 
 
 # a question that asks the person for an id the hub already has ("paste the run id", "which ex_…")
@@ -785,6 +787,50 @@ class Talk:
                    "in progress, waiting), and when the next step is a decision that is theirs, choices with 2 to 4 options: "
                    "the one they press comes back to you as the answer. Then finish the task.")
         return "\n".join(out)
+
+    def run_approved(self, c, r, me: str, wake: bool = True) -> None:
+        """A person approved a run its task proposed: a question that task's agent left open asking to run it is answered by
+        that press, so it leaves Needs you instead of asking for an OK already given. Only the agent's plain questions to that
+        person (or to anyone), asked before the press, whose buttons or words are about going ahead with a run."""
+        n = r["task"] if "task" in r.keys() else None
+        if not n:
+            return
+        t = c.execute("SELECT * FROM lab_tasks WHERE id=?", (n,)).fetchone()
+        if not t or t["status"] not in ("waiting", "working", "done"):
+            return
+        now = self.hub.now()
+        pressed = (r["decided"] if "decided" in r.keys() else None) or now
+        for q in self.asks_open(c, n):
+            if q["proposal"] or (q["ask_for"] and q["ask_for"] != me) or (q["at"] or 0) > pressed:
+                continue
+            opts = " ".join(json.loads(q["options"]) if q["options"] else [])
+            if not (RUN_ASK.search(opts) or RUN_ASK.search(q["text"] or "")):
+                continue
+            self._note(c, n, t["lab"], me, f"Approved: “{r['title']}” runs.", kind="answer", answers=q["id"])
+            c.execute("UPDATE task_notes SET closed=? WHERE id=?", (now, q["id"]))
+            if q["blocking"] and t["status"] in ("waiting", "working"):   # it stopped for this: its turn again
+                tasks = self.hub.tasks
+                c.execute("UPDATE lab_tasks SET turn=?, seen=NULL, touched=? WHERE id=?", (tasks._turn(c), now, n))
+                if wake:                                 # at start (tidy) the hosted workers aren't up: they pick up the turn
+                    tasks._woke(t["owner"], n)
+
+    def tidy_run_asks(self) -> int:
+        """At start: questions asking to run something that a person's approval of the task's run already answered, before
+        run_approved existed, leave Needs you the same way. Returns how many it answered."""
+        done = 0
+        with self.hub.store.tx() as c:
+            if not c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
+                return 0
+            cols = {r[1] for r in c.execute("PRAGMA table_info(experiments)")}
+            if not {"task", "approved_by", "decided"} <= cols:
+                return 0
+            for r in c.execute("SELECT e.* FROM experiments e JOIN task_notes n ON n.task=e.task WHERE n.kind='ask' AND n.closed IS NULL"
+                               " AND n.proposal IS NULL AND e.approved_by IS NOT NULL AND e.decided >= n.at"
+                               " ORDER BY e.decided").fetchall():
+                before = len(self.asks_open(c, r["task"]))
+                self.run_approved(c, r, r["approved_by"], wake=False)
+                done += before - len(self.asks_open(c, r["task"]))
+        return done
 
     def close_asks(self, c, n: int, done: bool = False) -> None:
         """The task ended: what it asked needs no answer now. done (finished with a result): its questions to the person

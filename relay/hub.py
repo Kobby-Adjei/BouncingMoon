@@ -2374,8 +2374,12 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     from . import talk as talk_mod                    # replies on a task while it runs, and an agent's questions (talk.py)
     talk = talk_mod.Talk(SimpleNamespace(store=store, now=_now, labs=labs, tasks=tasks, person_of=person_of, lab_changed=lab_changed))
     app.state.talk = talk
-    tasks.hub.talk = labs.hub.talk = talk
+    tasks.hub.talk = labs.hub.talk = experiments.hub.talk = talk   # experiments: approving a run answers the question asking to run it
     talk_mod.mount(app, SimpleNamespace(auth=auth), talk)
+    try:
+        talk.tidy_run_asks()                          # run questions an approval already answered, before it did so itself
+    except Exception:
+        logging.getLogger("relay.hub").exception("tidying run questions failed")
     from . import fetchok as fetchok_mod              # a Full Claude Code wake asks its person before it opens a page
     fetchok = fetchok_mod.FetchAsks(SimpleNamespace(store=store, now=_now, person_of=person_of, lab_changed=lab_changed, tasks=tasks))
     app.state.fetchok = fetchok

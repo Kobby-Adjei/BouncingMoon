@@ -244,3 +244,36 @@ def test_a_running_run_says_how_long_it_has_been_quiet(lab):
     assert cell()["quiet"] <= 5                                             # it printed: quiet starts again
     c.post(f"/runner/{x['id']}/finish", headers=H(t["gpu"]), json={"exit_code": 0, "outputs": []})
     assert cell()["quiet"] is None
+
+
+def test_approving_a_run_answers_the_question_that_asked_to_run_it(lab):
+    # live: the agent asked "Run the rotation test?" and proposed the run; the person approved the run, and the
+    # question still said Needs you while it ran
+    c, app, t, thread = lab
+    n = c.post(f"/labs/{thread}/tasks", headers=H(t["kobby"]), json={"to": "claude", "what": "Test the rotation."}).json()["task"]["id"]
+    tool(c, t["claude"], "start_task", {"task": n})
+    other = tool(c, t["claude"], "ask_person", {"task": n, "question": "Plot or table?"})        # not about the run: stays
+    assert not other["isError"]
+    asked = tool(c, t["claude"], "ask_person", {"task": n, "question": "Run the rotation test? About 5 minutes.",
+                                                "options": ["Approve and run", "Not yet"], "blocking": True})
+    assert not asked["isError"], asked["content"][0]["text"]
+    x = propose(c, t, thread, task=n)
+    assert c.get("/me/needs", headers=H(t["kobby"])).json()["count"] >= 2
+    turn = c.get("/tasks/mine", headers=H(t["claude"])).json()["cursor"]
+    assert c.post(f"/experiments/{x['id']}/approve", headers=H(t["kobby"]), json={}).json()["status"] == "approved"
+    cell = next(y for y in c.get(f"/labs/{thread}/notebook", headers=H(t["kobby"])).json()["cells"] if y.get("task") == n and y["kind"] == "task")
+    asks = [(y["text"], y["open"]) for y in cell["thread"] if y["kind"] == "ask"]
+    assert asks == [("Plot or table?", True), ("Run the rotation test? About 5 minutes.", False)]
+    assert not cell.get("asking")
+    said = [y["text"] for y in cell["thread"] if y["kind"] == "answer"]
+    assert said == ["Approved: “Mean of 1..10” runs."]
+    needs = c.get("/me/needs", headers=H(t["kobby"])).json()["items"]
+    assert not any("rotation" in y["text"] for y in needs)
+    assert [y["id"] for y in c.get(f"/tasks/mine?after={turn}", headers=H(t["claude"])).json()["tasks"]] == [n]   # it was stopped: it wakes
+    # one approved before the hub did this: the start's tidy answers it the same way, once
+    with app.state.store.tx() as db:
+        db.execute("UPDATE task_notes SET closed=NULL WHERE task=? AND text LIKE 'Run the rotation%'", (n,))
+        db.execute("DELETE FROM task_notes WHERE task=? AND kind='answer'", (n,))
+    assert app.state.talk.tidy_run_asks() == 1 and app.state.talk.tidy_run_asks() == 0
+    cell = next(y for y in c.get(f"/labs/{thread}/notebook", headers=H(t["kobby"])).json()["cells"] if y.get("task") == n and y["kind"] == "task")
+    assert [y["open"] for y in cell["thread"] if y["kind"] == "ask"] == [True, False]
