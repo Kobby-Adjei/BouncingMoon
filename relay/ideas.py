@@ -49,6 +49,69 @@ METRICS = ["exact match", "error rate", "win rate", "word error rate", "pass@1",
            "score", "speed", "cost", "runtime", "memory"]
 LOWER = {"ece", "loss", "perplexity", "error", "error_rate", "wer", "word_error_rate", "cer", "mse", "mae", "rmse", "latency",
          "calibration_error", "cost", "runtime", "memory"}
+# a metric whose name says lower is better, word by word ("damage", "swap_loss", "added error"), and the words that say
+# higher is ("accuracy", or a reduction of something bad: "error_reduction"). The last such word decides, as the head of
+# the name does in English ("accuracy_loss" is a loss, "loss_reduction" a reduction). A test that counts the other way is
+# said on its draft and asked about before a person locks it.
+LOWER_WORDS = {"loss", "losses", "error", "errors", "err", "damage", "harm", "perplexity", "ppl", "nll", "bpb", "bpc", "wer", "cer",
+               "mse", "mae", "rmse", "ece", "latency", "runtime", "cost", "regret", "divergence", "kl", "distance", "degradation"}
+HIGHER_WORDS = {"accuracy", "acc", "f1", "auroc", "auc", "bleu", "rouge", "reward", "recall", "precision", "match", "similarity",
+                "agreement", "win", "wins", "pass", "success", "recovered", "closed", "reduction", "reductions", "reduced",
+                "improvement", "gain", "gains", "saved", "savings", "score"}
+
+
+def _name_words(metric: str) -> list:
+    m = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", str(metric or ""))
+    return [w for w in re.split(r"[^a-z0-9]+", m.lower()) if w]
+
+
+def name_direction(metric: str) -> Optional[bool]:
+    """What a metric's name says: True when higher is better, False when lower is, None when it says neither."""
+    if str(metric or "").lower().replace("-", "_") in LOWER:
+        return False
+    for w in reversed(_name_words(metric)):
+        if w in LOWER_WORDS:
+            return False
+        if w in HIGHER_WORDS:
+            return True
+    return None
+
+
+def said_direction(metric: str, text: str = "") -> Optional[bool]:
+    """True/False when the run's code or printout says which way is better right after this metric's own name
+    ("damage, lower is better", "skill (higher is better)"); None when it doesn't say."""
+    m = str(metric or "")
+    if not m or not text:
+        return None
+    hit = re.search(r"(?<![\w.])" + re.escape(m) + r"(?![\w.])[\s:=,(\-\u2013\u2014]{0,4}"
+                    r"(lower|smaller|less|higher|larger|bigger|more)\s+is\s+better", str(text), re.I)
+    return None if not hit else hit.group(1).lower() in ("higher", "larger", "bigger", "more")
+
+
+def lower_better(metric: str, text: str = "") -> bool:
+    """Whether a smaller number is the better one for this metric: what the run says, else what its name says."""
+    said = said_direction(metric, text)
+    if said is not None:
+        return not said
+    return name_direction(metric) is False
+
+
+def backwards(f: Optional[dict], text: str = "") -> Optional[str]:
+    """Plain words when a test counts the unusual direction as the win (a higher damage, a lower accuracy), else None."""
+    if not f or not f.get("metric") or f.get("higher") not in (True, False):
+        return None
+    if f.get("fixed") is not None or f.get("bar") is not None:
+        return None                               # a fixed bar to clear: its direction is the bar's own
+    metric = str(f["metric"])
+    said = said_direction(metric, text)
+    better_high = said if said is not None else name_direction(metric)
+    if better_high is None or better_high == f["higher"]:
+        return None
+    name = humanise(metric)
+    return (f"A {'higher' if f['higher'] else 'lower'} {name} counts as the win in this test, but {name} is usually better "
+            f"{'higher' if better_high else 'lower'}.")
+
+
 DOWN = r"lowers?|reduces?|decreases?|cuts?|shrinks?|lessens?|less|fewer|smaller|lower|drops?|hurts?|worsens?|slows?"
 UP = r"raises?|increases?|boosts?|improves?|higher|more|greater|bigger|beats?|outperforms?|better|helps?|speeds? up|wins?"
 VERBS = (r"\b(?:" + DOWN + "|" + UP + r"|gets?|gives?|yields?|leads? to|makes?|is|are|has|have|does|do|works?|scores?|"
@@ -118,7 +181,7 @@ def heuristic(text: str) -> tuple:
     if metric:
         found.add("metric")
     f["metric"] = metric or "score"
-    lower_better = f["metric"] in LOWER
+    low_better = lower_better(f["metric"])
     down = re.search(r"\b(?:" + DOWN + r")\b", low)
     up = re.search(r"\b(?:" + UP + r")\b", low)
     if down and (not up or down.start() < up.start()):
@@ -127,10 +190,10 @@ def heuristic(text: str) -> tuple:
     elif up:
         word = up.group(0)
         # "improves ECE" or "beats it on loss": better, and for these metrics better is lower
-        f["higher"] = not lower_better if re.match(r"improv|better|beat|outperform|help|win", word) else True
+        f["higher"] = not low_better if re.match(r"improv|better|beat|outperform|help|win", word) else True
         found.add("higher")
     else:
-        f["higher"] = not lower_better
+        f["higher"] = not low_better
     arm = base = None
     m = (re.search(r"^(.+?)\s+(?:beats?|outperforms?|is better than|does better than|works better than|wins against)\s+(.+?)"
                    r"(?:\s+(?:on|at|in|for|by|over|across|when)\s+.*)?$", s, re.I)
@@ -189,7 +252,7 @@ def from_note(fields: dict, note: str) -> dict:
     for k in found:
         out[k] = f[k]
     if "higher" not in found and "metric" in found and f["metric"] != fields.get("metric"):
-        out["higher"] = f["metric"] not in LOWER   # a new metric brings its own direction, unless the note said one
+        out["higher"] = not lower_better(f["metric"])   # a new metric brings its own direction, unless the note said one
     if out.get("arm") == out.get("baseline"):
         out["arm"] = fields.get("arm") or "new"
     return out
@@ -315,7 +378,7 @@ def from_code(code: str, output: str = "") -> dict:
     k = len(seeds) or (int(n.group(1)) if n else 0)
     if k:
         out["seeds"] = min(200, max(3, k))
-    out["higher"] = metric.lower().replace("-", "_") not in LOWER
+    out["higher"] = not lower_better(metric, (code or "") + "\n" + (output or ""))
     return out
 
 
@@ -562,7 +625,8 @@ class Ideas:
                 "drafter": r["drafter"], "status": r["status"], "fields": f, "sentence": sentence(f) if r["status"] != "drafting" else None,
                 "complete": complete(f), "notes": json.loads(r["notes"] or "[]"), "said": r["said"], "hypothesis": r["hypothesis"],
                 "task": r["task"], "task_status": task, "created": r["created"], "updated": r["updated"], "run": run_out,
-                "guessed": guessed_of(r), "choices": {"metrics": metrics, "arms": arms}, "words": words, "gloss": gloss}
+                "guessed": guessed_of(r), "choices": {"metrics": metrics, "arms": arms}, "words": words, "gloss": gloss,
+                "backwards": backwards(f, (code or "") + "\n" + (output or "")) if complete(f) else None}
 
     def of_lab(self, c, lab_id: str) -> list:
         """The open drafts of a lab, oldest first: each is a cell in the notebook until it is locked or dropped."""
@@ -762,10 +826,10 @@ class Ideas:
             self.hub.lab_changed(c, lab["thread"])
             return self.out(c, self.row(c, did))
 
-    def lock(self, me: str, did: str, untested: bool = False, with_run: bool = True) -> dict:
+    def lock(self, me: str, did: str, untested: bool = False, with_run: bool = True, direction_ok: bool = False) -> dict:
         """Lock it: the idea goes on the board with its test, through hypotheses.propose and all of its rules. A draft the
         hub made for a run waiting for its OK: the run is linked to the idea and approved with it, as one approval."""
-        out = self._lock(me, did, untested)
+        out = self._lock(me, did, untested, direction_ok)
         if out["hypothesis"].get("already"):
             out["said"] = "Already saved as an idea: this draft was a copy, so it's put away."
         run = out["draft"].get("run") or {}
@@ -843,7 +907,7 @@ class Ideas:
             self.hub.lab_changed(c, lab["thread"])
             return {"task": n, "lead": st["lead"]}
 
-    def _lock(self, me: str, did: str, untested: bool = False) -> dict:
+    def _lock(self, me: str, did: str, untested: bool = False, direction_ok: bool = False) -> dict:
         from .hypotheses import HypothesisError
         with self.hub.store.tx() as c:
             r, lab = self._mine(c, me, did)
@@ -855,6 +919,9 @@ class Ideas:
             test = None if untested else {**{k: f.get(k) for k in ("metric", "arm", "baseline", "higher", "seeds", "predicted")}, "bar": f.get("fixed")}
             if test and test["bar"] is not None:
                 test["baseline"] = None
+            warn = test and not direction_ok and self.out(c, r).get("backwards")
+            if warn:                                  # the unusual way round: the person says so before it's locked for good
+                raise DraftError(f"{warn} On its draft, make the other way the win, or lock it there as it is.")
             try:
                 x = self.hub.hypotheses.propose(c, me, lab["id"], r["text"], None, bool(r["bar"]), test, refines=r["refines"])
             except HypothesisError as e:
@@ -871,6 +938,9 @@ class Ideas:
                 x = {**self.hub.hypotheses.out(c, same), "already": True}
             self._drop_task(c, r)
             c.execute("UPDATE idea_drafts SET status='locked', hypothesis=?, updated=? WHERE id=?", (x["id"], self.hub.now(), did))
+            if test and not x.get("already"):         # its direction was checked against the run's own words here: the card trusts it
+                c.execute("UPDATE hypotheses SET direction_seen=1 WHERE id=?", (x["id"],))
+                x["backwards"] = None
             run = r["run"] if "run" in r.keys() else None
             if run and test and not run.startswith("code_run:"):   # the run it was drafted for counts toward it, if it hasn't run yet
                 st = c.execute("SELECT status FROM experiments WHERE id=?", (run,)).fetchone()
@@ -903,7 +973,7 @@ class Ideas:
             return None                               # it counts toward an idea already: a second draft would be a copy
         q = " ".join(str(lab["question"] or "").split()) if "question" in lab.keys() else ""
         fields = {"metric": f["metric"], "arm": f.get("arm") or "new", "baseline": f.get("baseline") or "current",
-                  "higher": f.get("higher") if f.get("higher") in (True, False) else f["metric"] not in LOWER,
+                  "higher": f.get("higher") if f.get("higher") in (True, False) else not lower_better(f["metric"], (code or "") + "\n" + (output or "")),
                   "seeds": f.get("seeds") or SEEDS, "predicted": None}
         if fields["arm"] == fields["baseline"]:
             fields["arm"] = "new"
@@ -1053,6 +1123,7 @@ class SplitIn(BaseModel):
 class LockIn(BaseModel):
     untested: bool = False
     with_run: bool = True          # a draft made for a run: approve that run with it
+    direction_ok: bool = False     # the person saw that it counts the unusual way round, and locks it so
 
 
 def mount(app, hub, ideas: Ideas) -> None:
@@ -1108,7 +1179,7 @@ def mount(app, hub, ideas: Ideas) -> None:
 
     @app.post("/idea-drafts/{did}/lock")
     def lock(did: str, body: LockIn, me: dict = Depends(auth)):
-        return guard(ideas.lock, me["handle"], did, body.untested, body.with_run)
+        return guard(ideas.lock, me["handle"], did, body.untested, body.with_run, body.direction_ok)
 
     @app.delete("/idea-drafts/{did}")
     def drop(did: str, me: dict = Depends(auth)):

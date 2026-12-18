@@ -4737,6 +4737,7 @@ function ideaCell(c, n) {
     h("p", { class: "iwho" }, t ? "The idea, as locked" : "The idea", x.from && idea(x.from) ? [" · refines ", cellLink(x.from, iname(idea(x.from)))] : null),
     h("p", { class: "isay", text: x.text }),
     relockLine(x.relock),
+    backLine(x),
     x.status === "withdrawn" ? null : h("p", { class: "pstatus " + tone, "data-k": "istatus-" + x.id }, h("b", { text: sw }), " ", rest),
     runReadyLine(x),
     x.status === "withdrawn" ? noTest : judged ? h("div", { class: "pchecks" }, h("button", { class: "link pdet", type: "button", "data-k": det, "aria-expanded": String(open),
@@ -4762,6 +4763,10 @@ const signOffAnyway = (relock, step) => sheet({ title: "Sign off with the old te
   body: [...relock.map((w) => h("p", { text: w })), h("p", { class: "hint", text: "If you sign off now, the results are judged against the test as it was locked." })], run: step });
 // relay/hypotheses.py relock: the plan changed after this test was locked, and nothing has counted toward it yet
 const relockLine = (words) => words ? h("div", { class: "lock relock", role: "status" }, gmark("need", "need", "needs you"), h("span", { text: words })) : null;
+// relay/hypotheses.py backwards_words: the locked test counts the unusual way round (a higher damage wins). A locked test
+// never changes and can't be withdrawn: the way out is a new idea locked the right way round, and its verdict says which way counted
+const backLine = (x) => x.backwards && x.status !== "withdrawn" ? h("div", { class: "lock relock", role: "status", "data-k": "backwards-" + x.id },
+  gmark("need", "need", "needs you"), h("span", { text: `${x.backwards} A locked test can't change: if that's not what you meant, lock a new idea the other way round. This one's result will say which way it counted.` })) : null;
 
 // ---- an idea whose test is being drafted: one sentence you change in place. Each part is a dropdown of the run's own
 // arms and metrics, said in plain words (the hub's `words`: what the drafter said, else what the run's code says, else
@@ -4920,19 +4925,23 @@ function draftIdeaCell(c) {
   }
   const waitsRun = c.run && c.run.status === "proposed";
   const lock = may && !drafting ? h("button", { class: "btn primary", type: "button", "data-k": "lockit-" + id, disabled: !testComplete(c.fields) || null,
-    onclick: here(lab, press(async () => { const x = await api("POST", `/idea-drafts/${enc(id)}/lock`, {}), nx = x.next || {};
+    onclick: here(lab, press(async () => { const x = await api("POST", `/idea-drafts/${enc(id)}/lock`, c.backwards ? { direction_ok: true } : {}), nx = x.next || {};
       return x.said || (x.run_error ? `Locked. The run still waits: ${x.run_error}` : waitsRun ? "Locked, and the run starts with it"
         : nx.task ? `Locked. ${nm(nx.lead)} runs its test next` : "Locked. Numbers from before now can't count toward it."); })) },
     waitsRun ? "Lock this test and run" : "Lock this test") : null;
   const GUESS_WORDS = { metric: "the metric", arm: "the way that should win", baseline: "what it should beat" };
   const weakNote = weak ? h("p", { class: "hint need", "data-k": "guessed-" + id }, gmark("need", "need", "needs you"),
     ` The hub guessed ${listWords(guessed.map((k) => GUESS_WORDS[k]))} from ${c.run ? "the run's code" : "your words"}: pick ${guessed.length > 1 ? "them" : "it"} above before you lock it.`) : null;
+  // the test counts the unusual way round (a higher damage wins): said before the lock, with the one-tap way round
+  const backNote = c.backwards && may && !drafting ? h("p", { class: "hint need", "data-k": "backwards-" + id }, gmark("need", "need", "needs you"), ` ${c.backwards} `,
+    h("button", { class: "link", type: "button", "data-k": "flip-" + id, onclick: here(lab, press(async () => { await api("PUT", `/idea-drafts/${enc(id)}`, { higher: !c.fields.higher }); await refresh(true); return c.fields.higher ? "A lower number wins now" : "A higher number wins now"; })) },
+      c.fields.higher ? "Make lower the win" : "Make higher the win")) : null;
   const forRun = c.run && !waitsRun ? h("p", { class: "hint dsaid" }, "That run was a pilot. Once this is locked, run it again for its numbers to count.") : null;
   const change = may && !drafting && !ch ? h("button", { class: "btn", type: "button", "data-k": "change-" + id, onclick: () => { ui.change = { id, text: "" }; draw(); const t = app.querySelector(`[data-k="change-text-${CSS.escape(id)}"]`); if (t) t.focus(); } },
     asks ? `Ask ${nm(asks)} to change it` : "Change it in words") : null;
   return cell(id, { cls: "gap", mark: drafting ? star() : null },
     c.run ? null : cmdBox(c.by, kw("idea"), c.bar ? " --key" : "", "\n", c.text),
-    h("div", { class: "outp" }, drafting ? null : said, drafting ? null : gloss, drafting ? null : revisionLine(c), weakNote), lock || change ? h("div", { class: "acts" }, lock, change) : null, changeForm,
+    h("div", { class: "outp" }, drafting ? null : said, drafting ? null : gloss, drafting ? null : revisionLine(c), weakNote, backNote), lock || change ? h("div", { class: "acts" }, lock, change) : null, changeForm,
     h("div", { class: "outp" }, status, forRun, asked), drafting ? null : details);
 }
 
