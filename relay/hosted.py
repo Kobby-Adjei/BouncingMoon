@@ -33,6 +33,7 @@ from .research import NAMES as RESEARCH_NAMES, TOOLS as RESEARCH_TOOLS
 from . import show as SHOW
 from .labs import PLAN_SHAPE, WRITING        # how agents write for the person; a plan's four parts (labs.py)
 from . import narrate as NARRATE              # each step's intent and outcome line (narrate.py)
+from . import chain as CHAIN                  # the question chain: digging with code, raising the next questions (chain.py)
 STUCK_WORDS = ("Stuck is for a real blocker only: finish stuck with `ask`, the one question the person answers to unblock "
                "you, and `options`, 2 or 3 short answers they can tap, your recommendation first. A result with nothing to ask "
                "isn't stuck: finish it normally and say what's next. When something is merely unclear, pick a sensible default "
@@ -424,7 +425,7 @@ TOOLS = [
                                                  "quote": {"type": "string", "description": "The paper's exact words (for shown or close)"},
                                                  "queries": {"type": "array", "items": {"type": "string"}, "description": "The searches you ran (required for none_found)"}},
                 "required": ["hypothesis", "verdict"], "additionalProperties": False}},
-    {"name": "finish_task", "description": "Finish your task: the result, short, with sources. Put longer work (a script, a table as CSV, a draft, notes) in `files`: each becomes a file in the lab. For a check, a verdict (holds, partly, fails). If you can't do it, stuck with why. " + STUCK_WORDS + "`then` hands on up to 3 next tasks. Call it once, at the end. " + RESULT_WORDS,
+    {"name": "finish_task", "description": "Finish your task: the result, short, with sources. Put longer work (a script, a table as CSV, a draft, notes) in `files`: each becomes a file in the lab. For a check, a verdict (holds, partly, fails). If you can't do it, stuck with why. " + STUCK_WORDS + "`then` hands on up to 3 next tasks. On a question of the chain: `lesson` (what it teaches, one plain sentence, required), `raises` (the next questions, best first) and `dead_end` if your approach didn't work. Call it once, at the end. " + RESULT_WORDS,
      "schema": {"type": "object", "properties": {
          "result": {"type": "string"}, "verdict": {"type": "string", "enum": ["holds", "partly", "fails"]},
          "files": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "content": {"type": "string"}},
@@ -439,7 +440,8 @@ TOOLS = [
                                                                "evidence": {"type": "string"}, "quote": {"type": "string"}},
                               "required": ["text"], "additionalProperties": False}},
          "then": {"type": "array", "items": {"type": "object", "properties": {"to": {"type": "string"}, "what": {"type": "string"}, "checks": {"type": "integer"}},
-                                             "required": ["to", "what"], "additionalProperties": False}}},
+                                             "required": ["to", "what"], "additionalProperties": False}},
+         "raises": CHAIN.RAISES_SCHEMA, "dead_end": CHAIN.DEAD_END_SCHEMA, "lesson": CHAIN.LESSON_SCHEMA},
          "required": ["result"], "additionalProperties": False}},
 ]
 
@@ -1940,7 +1942,8 @@ class Hosted:
             media.append(self.hub.files.from_text(me, name, content)["id"])
         x = self.hub.tasks.finish(me, n, str(args.get("result") or ""), media, args.get("verdict"), bool(args.get("stuck")),
                                   args.get("then") or [], args.get("claims"), args.get("finding"),
-                                  ask=args.get("ask"), options=args.get("options"), strict=True)
+                                  ask=args.get("ask"), options=args.get("options"), strict=True,
+                                  raises=args.get("raises"), dead_end=bool(args.get("dead_end")), lesson=args.get("lesson"))
         if cloud:
             cloud.close(n)                                # the finish stood: its sandbox stops
         said = x["said"]
@@ -2422,7 +2425,7 @@ class Hosted:
                 "How to work: do your task, using the tools you have (search what the lab already knows first, read its files when "
                 f"they matter). {web_line}Cite where every claim comes from (a lab quote, a file, a run); mark guesses "
                 "as guesses. Write your result by the writing rules in your briefing: the answer first in one plain sentence, at most 3 "
-                "short points, no IDs, end with Next: or Needs from you:. " + NARRATE.RULE + " When you're done, call finish_task once with the "
+                "short points, no IDs, end with Next: or Needs from you:. " + NARRATE.RULE + " " + CHAIN.RULE + " " + CHAIN.TALK_RULE + " When you're done, call finish_task once with the "
                 "result; for a check, give a verdict. If you can't do it, call finish_task with stuck and say why. Hand on work only "
                 "when the step needs it.")
 

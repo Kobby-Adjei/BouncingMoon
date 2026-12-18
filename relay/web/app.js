@@ -1316,6 +1316,9 @@ async function route() {
     ui.viewer = parts[2] === "proof" && parts[3] ? { kind: "proof", id: decodeURIComponent(parts[3]) }
       : parts[2] === "paper" && parts[3] ? { kind: "paper", id: decodeURIComponent(parts[3]) }
       : parts[2] === "compare" && parts[3] && parts[4] ? { kind: "compare", id: `${decodeURIComponent(parts[3])}|${decodeURIComponent(parts[4])}`, a: decodeURIComponent(parts[3]), b: decodeURIComponent(parts[4]) } : null;
+    const chainNow = parts[2] === "chain";
+    if (chainNow !== !!ui.chain) { ui.chain = chainNow; ui.chainData = null; ui.chainJson = ""; }
+    if (chainNow) loadChain(id);
     if (LAB === id && NB) { draw(); goTarget(); return showViewer(); }
     return openNotebook(id).then(goTarget);
   }
@@ -1358,6 +1361,7 @@ async function refresh(force, woke) {
     return new Promise((r) => { readWaiters.push({ seq, r }); setTimeout(r, 15000); }); }   // and whoever asked waits for that one (what they just did is in it), 15 s at most
   loading = seq;
   try {
+    if (ui.chain) loadChain(id);                // the chain screen reads its own part alongside
     const got = await api("GET", `/labs/${enc(id)}/notebook` + (ui.showHidden ? "?hidden=1" : ""));
     if (id !== LAB || seq !== nbSeq) return;
     if (!got?.lab) throw new Error("BouncingMoon didn't send the notebook. Try again in a moment.");
@@ -1630,6 +1634,144 @@ function autopilotSheet() {
   paint();
   if (isPerson() && !KEYS) loadKeys().then(() => { if (body.isConnected && LAB === id) paint(); });
   return sheet({ title: "Autopilot", body: [body, err], yes: null, no: "Done" });
+}
+// ------------------------------------------------------------------ the question chain (relay/chain.py)
+// View › Question chain: the questions the agents keep raising on the left, what the team says on the right, and the
+// chain's limits across the top. Colour is state only, always with its word: amber working, green answered, red didn't
+// work, blue waits on you, grey queued or set aside.
+const CHAIN_TONE = { answered: "green", working: "amber", running: "amber", failed: "red", asks: "blue", stuck: "blue", queued: "grey", parked: "grey", open: "grey" };
+async function loadChain(id) {
+  try {
+    const x = await api("GET", `/labs/${enc(id)}/chain`);
+    if (LAB !== id || !ui.chain) return;
+    const j = JSON.stringify(x);
+    if (j !== ui.chainJson) { ui.chainJson = j; ui.chainData = x; draw({ live: true }); }
+  } catch (x) { if (LAB === id && ui.chain) { ui.chainData = { error: x.message || "Couldn't read the question chain." }; ui.chainJson = ""; draw(); } }
+}
+const openChain = () => { if (LAB) go(`n/${enc(LAB)}/chain`); };
+const closeChain = () => { if (LAB) go(`n/${enc(LAB)}`); };
+const chainDot = (state) => h("span", { class: "chdot " + (CHAIN_TONE[state] || "grey"), "aria-hidden": "true" });
+const hoursWord = (hrs) => hrs < 1 ? `${Math.round(hrs * 60)} min` : `${+hrs.toFixed(1)} hour${hrs === 1 ? "" : "s"}`;
+const minsWord = (mins) => mins < 60 ? `${Math.round(mins)} min` : `${+(mins / 60).toFixed(1)} hours`;
+function chainMeter(label, frac) {
+  return h("div", { class: "chmeter" }, h("span", { text: label }),
+    h("span", { class: "chbar", "aria-hidden": "true" }, h("i", { style: `width:${Math.max(0, Math.min(100, Math.round((frac || 0) * 100)))}%` })));
+}
+const chainPress = (fn) => press(async () => { const id = LAB, x = await fn(); if (LAB === id) await loadChain(id); return x && x.said; });
+function chainLimitsSheet() {
+  const x = ui.chainData, l = x.limits, id = LAB;
+  const b = input({ inputmode: "decimal", value: String(l.budget), "data-k": "chain-budget", style: "width:7em" });
+  const t = input({ inputmode: "decimal", value: String(l.hours), "data-k": "chain-hours", style: "width:7em" });
+  const e = input({ inputmode: "numeric", value: String(l.every), "data-k": "chain-every", style: "width:7em" });
+  return sheet({ title: "The chain's limits", yes: "Save", busy: "Saving…",
+    body: [field("Money it may spend on AI, in dollars", b, "Counted from when the chain started running on its own."),
+      field("Time it may run, in hours", t), field("Check in with you every this many results", e)],
+    run: async () => {
+      const v = { budget: Number(String(b.value).replace(/[$,\s]/g, "")), hours: Number(t.value), every: Math.round(Number(e.value)) };
+      if (!(v.budget > 0) || !(v.hours > 0) || !(v.every >= 1)) throw new Error("Each limit needs a number above zero.");
+      await api("PUT", `/labs/${enc(id)}/chain`, v);
+      if (LAB === id) await loadChain(id);
+    } });
+}
+function lessonsSheet() {
+  const qs = (ui.chainData.questions || []).filter((q) => q.lesson);
+  return sheet({ title: "Lessons", yes: null, no: "Done", wide: true, body: [qs.length
+    ? h("ol", { class: "chlessons", "data-k": "lessons" }, ...qs.map((q) => h("li", null, h("span", { class: "qn", text: q.label }), h("span", { text: q.lesson }))))
+    : h("p", { class: "dim", text: "No lessons yet. Each question an agent closes adds one." })] });
+}
+function chainLeash(x) {
+  const l = x.limits, b = x.blocked, head = isHead() && isPerson(), live = x.live || [];
+  const stop = b && ["budget", "time", "checkin"].includes(b.kind);
+  const [tone, word] = stop ? ["blue", "Waits on you"] : b && b.kind === "paused" ? ["grey", "Paused"] : b && b.kind === "stopped" ? ["grey", "Stopped"]
+    : b && b.kind === "autopilot" ? ["grey", "Autopilot off"] : b && b.kind === "night" ? ["grey", "Tonight's run decides"]
+    : live.length ? ["amber", "Running on its own"] : ["grey", x.next ? "Ready for the next question" : "Nothing queued"];
+  const left = Math.max(0, l.every - l.results);
+  const one = stop && head ? h("button", { class: "btn primary", type: "button", "data-k": "chain-keep",
+    onclick: chainPress(() => api("POST", `/labs/${enc(LAB)}/chain/keep-going`, { limit: b.kind })) },
+    b.kind === "budget" ? `Another ${cash(l.budget)}, keep going` : b.kind === "time" ? `Another ${hoursWord(l.hours)}, keep going` : "Keep going") : null;
+  return h("div", { class: "chleash", "data-k": "chain-limits", role: "group", "aria-label": "The chain's limits" },
+    h("span", { class: "chst" }, chainDot(tone === "amber" ? "working" : tone === "blue" ? "asks" : "queued"), h("b", { text: word })),
+    b && b.kind !== "autopilot" ? h("span", { class: "chsaid", text: b.said }) : null,
+    chainMeter(`${money(l.spent || 0)} of ${cash(l.budget)}`, l.spent / l.budget),
+    chainMeter(`${minsWord(l.minutes || 0)} of ${hoursWord(l.hours)}`, l.minutes / (l.hours * 60)),
+    chainMeter(`Checks in with you every ${l.every} results` + (stop && b.kind === "checkin" ? "" : ` · next after ${left} more`), l.results / l.every),
+    h("span", { class: "grow" }), one,
+    head ? h("button", { class: "btn", type: "button", "data-k": "chain-change", onclick: chainLimitsSheet }, "Change the limits") : null,
+    head ? h("button", { class: "btn", type: "button", "data-k": "chain-pause",
+      onclick: chainPress(() => api("PUT", `/labs/${enc(LAB)}/chain`, { paused: !l.paused })) }, l.paused ? "Resume" : "Pause") : null);
+}
+function chainRuns(q) {
+  const link = (r, i) => { const cell = r.ref.startsWith("code_run:") ? "r" + r.ref.split(":")[1] : r.ref;
+    return h("a", { class: "lk", href: `#n/${enc(LAB)}/c/${enc(cell)}`, text: q.runs.length > 1 ? `run ${i + 1}` : "the run" }); };
+  return q.runs.length ? [" · exploring: ", ...q.runs.flatMap((r, i) => i ? [", ", link(r, i)] : [link(r, i)])] : [];
+}
+function chainRow(q, kids, x) {
+  const head = isHead() && isPerson(), id = q.id, next = x.next === id;
+  const checks = q.checks.filter((k) => k.verdict).map((k) => `checked by ${nm(k.by)}: ${k.verdict === "holds" ? "holds" : k.verdict === "partly" ? "partly holds" : "doesn't hold"}`);
+  const meta = [];
+  if (["working", "running"].includes(q.state) && q.owner) meta.push(`${nm(q.owner)} is ${q.state === "running" ? "running it" : "working on it"}` + (q.since ? ` · started ${ago(q.since) === "now" ? "just now" : ago(q.since) + " ago"}` : ""));
+  else {
+    if (q.state === "queued" && next) meta.push("Next in line");
+    if (q.why && ["queued", "asks", "parked"].includes(q.state)) meta.push(q.rank === 0 && !q.why_fail ? `Ranked first: ${q.why}` : q.why);
+  }
+  if (checks.length) meta.push(...checks);
+  const row = h("div", { class: "q" + (["working", "running"].includes(q.state) ? " qnow" : ""), id: "q-" + q.label, "data-q": q.label },
+    h("div", { class: "qrow" }, h("span", { class: "qn", text: q.label }),
+      h("div", { class: "qb" }, h("div", { class: "qt", text: q.text }),
+        q.answer ? h("div", { class: "qa", text: q.answer }) : null,
+        q.lesson ? h("div", { class: "qlesson" }, h("span", { class: "qlk", text: "What this teaches: " }), q.lesson) : null,
+        meta.length || q.runs.length ? h("div", { class: "qm" }, meta.join(" · "), ...chainRuns(q)) : null,
+        q.state === "asks" || q.state === "parked" ? h("div", { class: "qask" + (q.state === "asks" ? "" : " parked") },
+          h("span", { text: q.state === "asks" ? `Needs ${q.needs || "more than a quick run"}.` : "You said not yet." }), head ? h("span", { class: "row" },
+            h("button", { class: "btn small primary", type: "button", "data-k": `q-yes-${id}`, onclick: chainPress(() => api("POST", `/questions/${id}/go`)) }, q.state === "asks" ? "Yes, run it" : "Run it after all"),
+            q.state === "asks" ? h("button", { class: "btn small", type: "button", "data-k": `q-no-${id}`, onclick: chainPress(() => api("POST", `/questions/${id}/not-yet`)) }, "Not yet") : null) : null) : null,
+        q.state === "queued" && next && head && x.blocked && ["autopilot", "paused", "budget", "time", "checkin"].includes(x.blocked.kind) || q.state === "queued" && next && head && !x.blocked && !(x.live || []).length
+          ? h("div", { class: "qgo" }, h("button", { class: "btn small primary", type: "button", "data-k": `q-go-${id}`, onclick: chainPress(() => api("POST", `/questions/${id}/go`)) }, "Go")) : null),
+      h("span", { class: "state" }, chainDot(q.state), q.word)),
+    kids.length ? h("p", { class: "raises", text: `This raised ${kids.length === 1 ? "1 question" : `${kids.length} questions`}` }) : null,
+    kids.length ? h("div", { class: "kids" }, ...kids) : null);
+  return row;
+}
+function chainTree(x) {
+  const by = new Map();
+  for (const q of x.questions) { const k = q.parent || 0; if (!by.has(k)) by.set(k, []); by.get(k).push(q); }
+  const build = (q) => chainRow(q, (by.get(q.id) || []).map(build), x);
+  const roots = (by.get(0) || []).map(build);
+  return roots.length ? roots : [h("p", { class: "dim", "data-k": "chain-empty", text: "No questions yet. When an agent finishes its work, the questions its answer raises start the chain here." })];
+}
+function chainTalk(x) {
+  const lead = leadOf(), me = ME && ME.handle;
+  const toWord = (t) => t === me ? "you" : nm(t);
+  const msgs = (x.talk || []).map((m) => h("div", { class: "msg", "data-k": `msg-${m.task}-${m.kind}` }, avatar(m.by, "sm"),
+    h("div", null, h("div", { class: "mh" }, h("b", { text: m.by === me ? "You" : nm(m.by) }), ` to ${toWord(m.to)} · ${ago(m.at) === "now" ? "just now" : ago(m.at) + " ago"}`),
+      h("div", { class: "mt", text: m.text }),
+      m.about ? h("div", { class: "ref" }, "About ", h("a", { class: "lk", href: `#q-${m.about}`, onclick: (e) => { e.preventDefault(); const el = $("q-" + m.about); if (el) el.scrollIntoView({ block: "center", behavior: "smooth" }); } }, `question ${m.about}`)) : null)));
+  const live = (x.live || []).map((l) => h("div", { class: "typing", role: "status" }, chainDot("working"), `${nm(l.who)} is ${l.state === "running" ? "running" : "working on"} question ${l.label}…`));
+  const can = isPerson() && NB.me.member && lead;
+  const box = can ? area({ rows: "2", "data-k": "chain-say", placeholder: "Tell the team… e.g. “Skip 2c for now, try the bigger model first”", "aria-label": `Tell the team. It goes to ${nm(lead)}, who leads.` }) : null;
+  const send = can ? h("button", { class: "btn primary", type: "button", "data-k": "chain-send", onclick: chainPress(async () => {
+    const text = box.value.trim(); if (!text) throw new Error("Write something for the team first.");
+    await api("POST", `/labs/${enc(LAB)}/tasks`, { to: lead, what: text }); box.value = ""; return { said: `Sent to ${nm(lead)}` }; }) }, "Send") : null;
+  return [msgs.length ? h("div", { class: "msgs", "data-k": "talk" }, ...msgs) : h("p", { class: "dim", text: "Nothing said yet. When agents hand work to each other or answer you, it shows here." }),
+    ...live, can ? h("div", { class: "composer" }, avatar(me, "sm"), box, send) : null];
+}
+function chainView() {
+  const x = ui.chainData;
+  const top = h("div", { class: "chtop" }, h("button", { class: "link", type: "button", "data-k": "chain-back", onclick: closeChain }, "Back to the notebook"),
+    h("span", { class: "grow" }),
+    x && !x.error ? h("button", { class: "btn small", type: "button", "data-k": "chain-more", "aria-haspopup": "menu", "aria-label": "More", onclick: (e) => menu(e.currentTarget, [
+      { label: "Lessons", about: String(x.questions.filter((q) => q.lesson).length), run: lessonsSheet },
+      isHead() && isPerson() ? { label: "Change the limits…", run: chainLimitsSheet } : null]) }, "⋯") : null);
+  if (!x) return h("div", { class: "chain", "data-k": "chain" }, top, h("div", { class: "empty", role: "status", text: "Loading…" }));
+  if (x.error) return h("div", { class: "chain", "data-k": "chain" }, top, h("div", { class: "empty", role: "alert", text: x.error }));
+  return h("div", { class: "chain", "data-k": "chain" }, top, chainLeash(x),
+    h("div", { class: "chcols" },
+      h("section", { class: "chq", "aria-label": "The question chain" }, h("h2", { text: "The question chain" }),
+        h("p", { class: "sub", text: "Every answer raises the next questions. The agents rank them and keep going, and a dead end becomes “why did that fail?”." }),
+        ...chainTree(x)),
+      h("section", { class: "chtalk", "aria-label": "Team talk" }, h("h2", { text: "Team talk" }),
+        h("p", { class: "sub", text: "What the agents tell each other and you, as it happens. Each line links to the question it's about." }),
+        ...chainTalk(x))));
 }
 // Stop everything: the notebook's main switch (relay/loop.py). It stops the running runs, holds every agent's task and
 // ends tonight's run. What the hub did is said in full. Resume is the stopped row in Needs you: it restarts nothing by
@@ -2207,6 +2349,12 @@ function brokenCell(id, n, e) {
 const drawn = (id, fn) => { try { return fn(); } catch (e) { return brokenCell(id, null, e); } };
 function draw(opts) {
   if (!NB) return;
+  if (ui.chain) {                               // View › Question chain: its own screen, the notebook's frame around it
+    const next = [shell([chainView()], null)], doomed = [];
+    patch(app, next, false, doomed);
+    if (opts && opts.live && inUse(doomed)) { pendingDraw = true; return; }
+    pendingDraw = false; patch(app, next, true, []); return;
+  }
   const live = !!(opts && opts.live), follow = live && atEnd();     // reading the newest, like a chat: it stays in view as work lands
   const act = document.activeElement, k = act && act.dataset && act.dataset.k;
   const keepFind = act && act.id === "find" ? [act.selectionStart, act.selectionEnd] : null;
@@ -3665,7 +3813,8 @@ function headLine(head, key) {
     onclick: () => { open ? ui.open.delete("head-" + key) : ui.open.add("head-" + key); draw(); } }, (box ? "Cloud machine · " : "") + bits.join(" · ")),
     open ? h("pre", { class: "out wrap dim", text: head.join("\n") }) : null];
 }
-const pilotMark = (c) => c.pilot ? h("span", { class: "pilot", title: "This run tests no idea with a locked test, so its numbers count toward no verdict.", text: "tests no idea yet · Lock one to count it" }) : null;
+const pilotMark = (c) => c.explore ? h("span", { class: "pilot", title: "A run on a question of the chain: it explores, and its numbers count toward no verdict.", text: "exploring · counts toward no verdict" })
+  : c.pilot ? h("span", { class: "pilot", title: "This run tests no idea with a locked test, so its numbers count toward no verdict.", text: "tests no idea yet · Lock one to count it" }) : null;
 function resultsBox(res, key) { return res.length ? h("pre", { class: "out res", "data-k": "res-" + key, text: res.join("\n") }) : null; }
 // ---- code that ran in the notebook's machine, and exactly what it printed
 function runCell(c, n) {
@@ -3676,7 +3825,7 @@ function runCell(c, n) {
   const on = rr && rr.machine === "rebuilt" ? " on a rebuilt machine" : "";
   const o = splitRun(c.stdout), done_ = !failed && o.res.length;
   return cell(c.id, { run: again, n, mark: rr && rr.status === "running" ? star() : failed ? cross(`exit code ${c.exit_code}`) : tick(c.seconds) },
-    c.pilot ? h("div", { class: "checks" }, pilotMark(c)) : null, done_ ? resultsBox(o.res, c.id) : null,
+    c.pilot || c.explore ? h("div", { class: "checks" }, pilotMark(c)) : null, done_ ? resultsBox(o.res, c.id) : null,
     ...codeBox(c.code, c.by, c.id, fromLine(c), done_ ? 6 : 40), ...output(done_ ? o.other : o.rest, c.id),
     ...(failed ? [errorBlock(c.stderr, null, c.id + "e").block] : !c.stdout.trim() ? output(c.stderr, c.id + "e", "errtext") : []),
     gone ? h("div", { class: "checks" }, h("span", null, m("close"), " its machine image is gone, so it didn't run again. A rebuilt machine installs the same package versions, and checks their files where the first run recorded them")) :
@@ -3803,7 +3952,7 @@ function experimentCell(c, n) {
     h("button", { class: "link", type: "button", "data-k": "goto-draft-" + c.id, onclick: () => jump(draftFor.id) }, "See the drafted test")) : null;
   return cell(c.id, { run, n, mark },
     first ? h("div", { class: "box by" }, h("pre", null, ...head.filter(Boolean)), byline(c.by)) : null,
-    c.pilot && !draftFor ? h("div", { class: "checks" }, pilotMark(c)) : null, lockNote,
+    (c.pilot || c.explore) && !draftFor ? h("div", { class: "checks" }, pilotMark(c)) : null, lockNote,
     first ? resultsBox(o.res, c.id) : null, keys, facts, lam ? lam.line : null,
     ...headLine(o.head, c.id) || [],
     ...codeBox(c.code, first ? undefined : c.by, c.id, first ? null : head, first ? 6 : 40),
@@ -8368,7 +8517,8 @@ function viewMenu() {
   const side = (id, label, icon) => ({ label, icon, check: ui.side === id ? true : icon ? undefined : false, run: () => showSide(id) });
   const keys = NB ? NB.cells.flatMap((c) => [`code-${c.id}`, `out-${c.id}`, `res-${c.id}`, `what-${c.id}`]) : [];
   const th = theme(), pick = (v, label) => ({ label, cmd: `Theme: ${label.toLowerCase()}`, check: th === v, run: () => { theme(v); if (NB) draw(); } });
-  return [side("toc", "Table of contents"), side("files", "Files", "folder"), side("find", "Search", "search"), side("runs", "Runs"), "-",
+  return [{ label: "Question chain", check: !!ui.chain, off: !NB, run: () => ui.chain ? closeChain() : openChain() }, "-",
+    side("toc", "Table of contents"), side("files", "Files", "folder"), side("find", "Search", "search"), side("runs", "Runs"), "-",
     { label: "Show all code and output", icon: "code", off: !NB, run: () => { keys.forEach((k) => ui.open.add(k)); draw(); } }, { label: "Fold long code and output", off: !NB, run: () => { keys.forEach((k) => ui.open.delete(k)); draw(); } },
     { label: "Fold ideas that didn't hold", check: foldDetours(), off: !NB, run: () => { try { localStorage.setItem(FOLD_KEY, foldDetours() ? "off" : "on"); } catch {} draw(); } }, "-",
     { head: "Theme" }, pick("system", "System"), pick("light", "Light"), pick("dark", "Dark")];

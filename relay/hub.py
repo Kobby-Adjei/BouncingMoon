@@ -2621,6 +2621,11 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                               nights=nights, cloud=cloud, lab_changed=lab_changed))
     app.state.loop = autopilot.hub.loop = talk.hub.loop = loop     # the head's Approve on a finished task OKs what it handed on
     loop_mod.mount(app, auth, loop)
+    from . import chain as chain_mod                  # the question chain: each answer raises the next questions (chain.py)
+    chain = chain_mod.Chain(SimpleNamespace(store=store, now=_now, SYSTEM=SYSTEM, labs=labs, tasks=tasks, lab_changed=lab_changed,
+                                            nights=nights))
+    app.state.chain = tasks.hub.chain = autopilot.hub.chain = labs.hub.chain = chain
+    chain_mod.mount(app, auth, chain)
     from . import notebook as notebook_mod; notebook_mod.mount(app, auth)    # a lab as cells in order, one read (notebook.py)
     from . import notebook_export
     notebook_export.mount(app, auth, signer, lambda: mail_home())
@@ -2646,7 +2651,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         store=store, auth=auth, files_ok=files_ok, FILES_OFF=FILES_OFF, files=files, origin=origin, here=own_origin,
         now=_now, experiments=experiments, labs=labs, memory=memory, tasks=tasks, provenance=provenance,
         hypotheses=hypotheses, hosted=hosted, research=research, cloud=cloud, signer=signer, papers=papers, talk=talk,
-        chooser=chooser, show=show, narration=narration, fetchok=fetchok, home=lambda: mail_home()))
+        chooser=chooser, show=show, narration=narration, fetchok=fetchok, chain=chain, home=lambda: mail_home()))
     hosted.hub.papers = papers                     # hosted agents answer "does the source say this?" with source_says too
     hypotheses.hub.papers = papers                 # a prior-work answer quotes a paper: the hub opens it the same way
     from . import people

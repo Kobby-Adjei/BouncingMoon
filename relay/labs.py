@@ -2200,6 +2200,9 @@ class Labs:
             hy = getattr(self.hub, "hypotheses", None)
             if hy:
                 lines += hy.for_agent(c, x["id"])
+            ch = getattr(self.hub, "chain", None)
+            if ch:                                    # the question chain, short: what's open and what was learned lately
+                lines += ch.for_agent(c, x["id"])
         if x["problems"]:
             lines.append("Holding the lab up: " + " ".join(p["text"] for p in x["problems"]))
         lines.append("Runs on: " + ("; ".join(machine_line(m) for m in x["runs_on"]) if len(x.get("runs_on") or []) > 1
@@ -2219,6 +2222,8 @@ class Labs:
         lines.append(ARTIFACTS)
         from .narrate import RULE as NARRATE_RULE         # a line before and after each step, for the person watching
         lines.append(NARRATE_RULE)
+        from .chain import RULE as CHAIN_RULE, TALK_RULE  # dig with code; every answer raises the next questions (chain.py)
+        lines.append(CHAIN_RULE + " " + TALK_RULE)
         if x["current"] and x["current"]["signoff"]:
             lines.append(PLAN_SHAPE)
         lines.append("How this lab works: work is done as tasks. Do your own tasks: start_task, then finish_task with the "

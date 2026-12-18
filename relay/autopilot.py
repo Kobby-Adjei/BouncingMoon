@@ -205,3 +205,7 @@ class Autopilot:
         loop = getattr(hub, "loop", None)
         if loop:                                      # what was held for an OK goes now (loop.py)
             loop.release_all(lab_id)
+        chain = getattr(hub, "chain", None)
+        if chain:                                     # the question chain goes on to its next question (chain.py)
+            with hub.store.tx() as c:
+                chain.pick(c, lab_id)

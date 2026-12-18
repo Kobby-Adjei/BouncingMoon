@@ -399,6 +399,8 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
         task_step = {t["id"]: t["step"] for t in rows}
         nr = getattr(hub, "narration", None)
         said_lines = nr.of_lab(c, r["id"]) if nr else {}     # each step's intent and outcome lines (narrate.py)
+        ch = getattr(hub, "chain", None)
+        exploring = ch.task_set(c, r["id"]) if ch and has("questions") else set()
 
     tick("rest")
     # ---- papers someone opened: the sentences worth a look (a source retracted, a source that doesn't say it, a mark)
@@ -462,6 +464,9 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
     tick("order")
     tree = lineage_view(shown, ideas, labels, task_rows, seeds, measured)
     tick("lineage")
+    for x in shown:                                  # a run on a question of the chain is exploring: it counts toward no verdict
+        if x["kind"] in ("run", "experiment") and x.get("task") in exploring and not x.get("idea"):
+            x["explore"] = True
     from . import narrate
     narrate.attach(shown, said_lines, lab)
     if not public:
@@ -889,7 +894,7 @@ def parts(app):
     from types import SimpleNamespace
     s = app.state
     return SimpleNamespace(store=s.store, labs=s.labs, tasks=s.tasks, drafts=getattr(s, "ideas", None), **{k: getattr(s, k, None) for k in (
-        "hypotheses", "provenance", "experiments", "nights", "papers", "cells", "talk", "show", "datachecks", "narration", "fetchok", "imports")})
+        "hypotheses", "provenance", "experiments", "nights", "papers", "cells", "talk", "show", "datachecks", "narration", "fetchok", "imports", "chain")})
 
 
 def mount(app, auth) -> None:

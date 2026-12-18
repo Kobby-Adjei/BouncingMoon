@@ -165,6 +165,9 @@ class FinishIn(BaseModel):
     options: Optional[list] = None
     claims: Optional[list] = None
     finding: Optional[str] = None
+    raises: Optional[list] = None                # the questions this answer raises (chain.py)
+    dead_end: bool = False
+    lesson: Optional[str] = Field(default=None, max_length=600)
 
 
 class SourceIn(BaseModel):
@@ -806,8 +809,11 @@ class Tasks:
     def finish(self, me: str, n: int, result: str, media: list, verdict: Optional[str] = None, stuck: bool = False,
                then: Optional[list] = None, claims: Optional[list] = None, finding: Optional[str] = None, typed: bool = False,
                mode: Optional[str] = None, mode_lab: Optional[str] = None, ask: Optional[str] = None,
-               options: Optional[list] = None, strict: bool = False) -> dict:
-        """`strict` (an agent's finish_task): stuck says what it needs, as a question with answers to tap (STUCK_NEEDS)."""
+               options: Optional[list] = None, strict: bool = False, raises: Optional[list] = None, dead_end: bool = False,
+               lesson: Optional[str] = None) -> dict:
+        """`strict` (an agent's finish_task): stuck says what it needs, as a question with answers to tap (STUCK_NEEDS).
+        raises, dead_end, lesson: the questions its answer raises, whether its approach didn't work, and what it taught
+        (chain.py; an agent closing a question gives its lesson)."""
         then = then or []
         from .talk import ASKS_FOR_ID
         if stuck and ASKS_FOR_ID.search(f"{ask or ''} {result or ''}"):       # stuck for an id the hub has: here it is, not a chore for a person
@@ -838,7 +844,7 @@ class Tasks:
         nudge = self.nudge(me, n, result, typed)
         if nudge:
             raise TaskError(nudge)
-        out = self._finish(me, n, result, media, verdict, stuck, then, claims, finding, typed, mode, mode_lab, need)
+        out = self._finish(me, n, result, media, verdict, stuck, then, claims, finding, typed, mode, mode_lab, need, raises, dead_end, lesson, strict)
         if isinstance(out, _Refused):                 # nothing of the finish was written; the refusal was, in the same transaction
             raise TaskError(out.problems)
         return out
@@ -876,7 +882,8 @@ class Tasks:
                 c.execute("UPDATE lab_tasks SET nudged=? WHERE id=?", (json.dumps(sorted(done)), n))
             return said
 
-    def _finish(self, me, n, result, media, verdict, stuck, then, claims, finding, typed=False, mode=None, mode_lab=None, need=None) -> dict:
+    def _finish(self, me, n, result, media, verdict, stuck, then, claims, finding, typed=False, mode=None, mode_lab=None, need=None,
+                raises=None, dead_end=False, lesson=None, strict=False) -> dict:
         with self.hub.store.tx() as c:
             r = self._mine(c, me, n)
             if "held" in r.keys() and r["held"] and not (r["held"] == "stopped" and r["started"]):
@@ -898,6 +905,10 @@ class Tasks:
                 finding = (finding or "").strip().lower()
                 if finding not in ("supports", "refutes", "inconclusive"):
                     raise TaskError(f"This task tests {tests}: say what it found with finding supports, refutes or inconclusive.")
+            chain = getattr(self.hub, "chain", None)
+            if chain and strict and not stuck and not (lesson or "").strip() and chain.needs_lesson(c, n):
+                raise TaskError("This task answers a question of the chain: add `lesson`, what it teaches in one plain sentence "
+                                "(\"Deep layers need more examples to compare fairly, because they fire less often.\").")
             prov = getattr(self.hub, "provenance", None)
             backed, refusal = [], None
             if prov and not stuck:                     # every claim checked against what was opened, before anything is saved
@@ -951,6 +962,11 @@ class Tasks:
             hy = getattr(self.hub, "hypotheses", None)
             if hy:                                    # after every task it handed on exists, so pending work is seen
                 hy.on_finished(c, self.row(c, n))           # the hypothesis it tested (or checked) is worked out again
+            chain = getattr(self.hub, "chain", None)
+            if chain:                                 # its question takes the answer; what it raised goes under it (chain.py)
+                raised = chain.record(c, self.row(c, n), raises, bool(dead_end), lesson)
+                if raised:
+                    handed.append(raised)
             self._finished(c, self.row(c, n))
             self.hub.lab_changed(c, lab["thread"])
             nxt = [x for x in self.open_of(c, me) if not self.in_mode(c, x, mode, mode_lab)]   # a helper's wake: its own
@@ -1496,6 +1512,10 @@ class Tasks:
 
     def _finished(self, c, r) -> None:
         """A task is over: the lab's lead may need to pull the step together (see hosted.py)."""
+        chain = getattr(self.hub, "chain", None)
+        if chain:                                     # the question chain follows, and on autopilot goes on first (chain.py):
+                                                      # the step isn't wrapped up while the chain has work open
+            chain.after(c, r)
         hook = getattr(self.hub, "on_finished", None)
         if hook and r["kind"] != "signoff":
             hook(c, r)
@@ -1790,7 +1810,7 @@ def mount(app, hub, tasks: Tasks) -> None:
     @app.post("/tasks/{n}/finish")
     def finish(n: int, body: FinishIn, me: dict = Depends(auth)):
         return guard(tasks.finish, who(me)["handle"], n, body.result, [], body.verdict, body.stuck, None, body.claims, body.finding,
-                     ask=body.ask, options=body.options)
+                     ask=body.ask, options=body.options, raises=body.raises, dead_end=body.dead_end, lesson=body.lesson)
 
     @app.post("/tasks/{n}/sources")
     def open_source(n: int, body: SourceIn, me: dict = Depends(auth)):
