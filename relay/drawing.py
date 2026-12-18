@@ -29,12 +29,16 @@ CSP = ("sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; s
 HEADERS = {"Content-Security-Policy": CSP, "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
            "X-Robots-Tag": "noindex, nofollow", "Cache-Control": "private, max-age=3600", "Cross-Origin-Resource-Policy": "same-origin"}
 
-# for agents: when to draw, and a starter that already looks like the app (the page around it gives the styles)
+# for agents. LINE goes in the show tool's description (read on every call); GUIDE, with its starter, comes back only
+# when an agent sends {type: drawing} with no html, so the tokens are paid only by an agent about to draw
+LINE = ("{type: drawing, title, html, run, caption?, height?} (your own sealed HTML, SVG and JS for motion, steps or a "
+        "slider that heatmap, scatter and chart can't show; those cost fewer tokens. First show {type: drawing} with no "
+        "html: the reply is the guide and a starter)")
 GUIDE = (
-    "{type: drawing, title, html, run, caption?, height?} draws what heatmap, scatter and chart can't: motion, a change "
+    "Drawing guide. {type: drawing, title, html, run, caption?, height?} draws what heatmap, scatter and chart can't: motion, a change "
     "step by step, a slider, something to press. Those blocks cost far fewer tokens: use them when they fit. "
     "html is your own fragment (no <html> or <head>): <style>, markup, one <script>. It runs sealed: no network, no "
-    "storage, no files or fonts from elsewhere, so put the run's numbers in a const and name that run in run (ex_… or "
+    "storage, no files or fonts from elsewhere, no moving to another page, so put the run's numbers in a const and name that run in run (ex_… or "
     "code_run:N); a drawing with no measured numbers says sketch: true instead. Up to 200 KB. The page gives you: "
     "ink on paper and colour only for state (var(--ink), --ink2, --line, --fill, --bg; --blue needs the person, "
     "--amber working, --green held up, --red failed; a word with every colour), text 13.5px or larger, the app's "
@@ -44,7 +48,7 @@ GUIDE = (
     "const D={before:0.05,after:0.88}; /* from run ex_… */ const v=document.getElementById('v'); "
     "const dot=bm.el('circle',{r:8,cy:180,fill:'var(--ink)'},v); function draw(p){dot.setAttribute('cx',80+800*p); "
     "say.textContent='match '+(D.before+(D.after-D.before)*p).toFixed(2)} t.oninput=()=>draw(t.value/100); "
-    "play.onclick=()=>bm.play(t,draw,2400); draw(0)</script>")
+    "play.onclick=()=>bm.play(t,draw,2400); draw(0)</script> Now show it again with your html.")
 
 # the page around a drawing: the app's palette and type, the theme, a few defaults that already look right, two helpers,
 # and its height said to the app (a number, and only that)
@@ -65,7 +69,7 @@ PAGE_HEAD = (
     ".say{font-size:14px;color:var(--ink2)}</style>"
     "<script>(function(){var last=0;function size(){var b=document.body;if(!b)return;"
     "var h=Math.ceil(b.getBoundingClientRect().height+parseFloat(getComputedStyle(b).marginTop||0)+parseFloat(getComputedStyle(b).marginBottom||0));"
-    "if(h>0&&Math.abs(h-last)>1){last=h;parent.postMessage(h,'*')}}"
+    "if(Math.abs(h-last)>1){last=h;parent.postMessage(h,'*')}}"
     "var ns='http://www.w3.org/2000/svg';"
     "window.bm={el:function(t,a,p){var svg=/^(svg|g|circle|rect|line|path|text|tspan|polyline|polygon|ellipse|defs|marker|use|linearGradient|radialGradient|stop|clipPath|mask|pattern|symbol|foreignObject|image)$/.test(t)||!!(p&&p.namespaceURI===ns&&p.localName!=='foreignObject');"
     "var e=svg?document.createElementNS(ns,t):document.createElement(t);for(var k in a||{}){if(k==='text')e.textContent=a[k];else e.setAttribute(k,a[k])}"
@@ -73,8 +77,24 @@ PAGE_HEAD = (
     "play:function(s,draw,ms){ms=ms||2400;var t0=null;function go(n){if(t0===null)t0=n;"
     "var p=Math.min(1,(n-t0)/ms);if(s)s.value=(+(s.min||0))+p*((+(s.max||100))-(+(s.min||0)));draw(p);if(p<1)requestAnimationFrame(go)}"
     "requestAnimationFrame(go)}};"
-    "addEventListener('load',function(){size();if(window.ResizeObserver)new ResizeObserver(size).observe(document.body)});"
+    "addEventListener('load',function(){last=-9;size();if(window.ResizeObserver)new ResizeObserver(size).observe(document.body)});"
     "addEventListener('resize',size)})()</script></head><body>")
+
+
+# opened on its own (a new tab, a copied link), a drawing is framed by this page, whose frame-src 'self' holds it in place
+FULL_CSP = ("default-src 'none'; style-src 'unsafe-inline'; frame-src 'self'; base-uri 'none'; form-action 'none'; "
+            "frame-ancestors 'none'")
+FULL_HEADERS = {**HEADERS, "Content-Security-Policy": FULL_CSP}
+
+
+def full_page(title: str, src: str) -> str:
+    t = htmllib.escape(title or "Drawing")
+    return ("<!DOCTYPE html><html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+            f"<title>{t}</title><style>html,body{{margin:0;height:100%;background:#fff;color:#1F2328;font:15px system-ui,sans-serif}}"
+            "@media (prefers-color-scheme:dark){html,body{background:#0F1114;color:#E6E8EB}}"
+            "h1{font-size:15px;font-weight:600;margin:0;padding:12px 16px}"
+            "iframe{display:block;width:100%;height:calc(100% - 46px);border:0}</style></head><body>"
+            f"<h1>{t}</h1><iframe sandbox=allow-scripts referrerpolicy=no-referrer src='{htmllib.escape(src)}' title='{t}'></iframe></body></html>")
 
 
 class DrawingError(Exception):
@@ -99,6 +119,16 @@ NETWORK = (
     (re.compile(r"^\s*import\s+[\w{*$][^;\n]*?\bfrom\s*['\"]", re.M), "import … from"),
     (re.compile(r"\bnew\s+(?:Shared)?Worker\b"), "new Worker"),
     (re.compile(r"\bwindow\.open\s*\("), "window.open("),
+)
+# best effort: code can always build a call these don't match. The frame is the guard: the app's and the shared page's
+# frame-src 'self' stops the frame opening any other address, and a drawing opened on its own is framed by the hub too
+NAVIGATE = (
+    (re.compile(r"\blocation\s*\.\s*(?:href|pathname|search|host|hostname|port|protocol)\s*=(?!=)"), "location.href ="),
+    (re.compile(r"\blocation\s*\.\s*(?:assign|replace)\s*\("), "location.assign / replace"),
+    (re.compile(r"(?<![\w$])(?:(?:window|document|self|top|parent|globalThis)\s*\.\s*)?location\s*=(?!=)"), "location ="),
+    (re.compile(r"\bnavigation\s*\.\s*navigate\b"), "navigation.navigate"),
+    (re.compile(r"\bcreateElement\s*\(\s*['\"`]a['\"`]\s*\)"), "a link made in code"),
+    (re.compile(r"(?<![\w$.])open\s*\(\s*['\"`]"), "open("),
 )
 STORAGE = re.compile(r"\b(localStorage|sessionStorage|indexedDB|document\.cookie|caches\.open)\b")
 BANNED_TAGS = {"iframe": "a frame inside it", "frame": "a frame inside it", "object": "an embedded object",
@@ -182,6 +212,11 @@ def check(v, where: str) -> str:
         if rx.search(plain):
             raise DrawingError(f"{where}: it uses {word}, and a drawing can't reach the network, the hub or other windows. "
                                "Put the run's numbers in the code as a const (const D = {...}) and draw from that.")
+    for rx, word in NAVIGATE:
+        if rx.search(plain):
+            raise DrawingError(f"{where}: it moves to another page ({word}), and a sealed drawing stays where it is: it can't "
+                               "open an address. Change what it shows in place (a step, a slider), and name any address in the "
+                               "caption or your task's result.")
     m = STORAGE.search(plain)
     if m:
         raise DrawingError(f"{where}: it uses {m.group(1)}, and a sealed drawing has no storage or cookies (it would stop "

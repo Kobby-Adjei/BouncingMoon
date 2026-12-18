@@ -26,7 +26,7 @@ import re
 from typing import Optional
 from urllib.parse import urlsplit
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from . import drawing as DRAWING
@@ -78,7 +78,7 @@ DESCRIPTION = (
     "{type: scatter, title?, x_label?, y_label?, name?, name2?, points: [{label?, x, y, x2?, y2?}], "
     "before?: {label?, points}, after_label?, caption?} (x2, y2: the same point in a second set, joined by a line; "
     "before: the points before a change, behind a Before/After switch); "
-    + DRAWING.GUIDE + " "
+    + DRAWING.LINE + "; "
     "Text fields are plain text, no HTML (a drawing's html is the one exception). With choices, blocking true stops you until they press one, like ask_person.")
 ARGS = {"type": "object", "properties": {
     "task": {"type": "integer", "description": "Your open task this is on"},
@@ -293,6 +293,8 @@ def scatter(b: dict, where: str) -> dict:
 
 def drawing(b: dict, where: str) -> dict:
     """An agent's own HTML, SVG and JS, run sealed (drawing.py). Stored as a lab file when shown; until then `html` rides along."""
+    if b.get("html") is None:                     # asking how: the guide and its starter, paid for only by who draws
+        raise ShowError(DRAWING.GUIDE)
     _keys(b, where, {"type", "title", "html", "caption", "run", "sketch", "height"}, {"title", "html"})
     try:
         code = DRAWING.check(b["html"], f"{where}.html")
@@ -703,7 +705,7 @@ def mount(app, hub, show: Show) -> None:
     from fastapi import Response
 
     @app.get("/m/{token}/drawing", include_in_schema=False)
-    def drawing_page(token: str, theme: Optional[str] = None, view: Optional[str] = None):
+    def drawing_page(token: str, request: Request, theme: Optional[str] = None, view: Optional[str] = None):
         """A drawing's sealed page, by a signed link (the frame can't send a key): its own origin, nothing in or out
         (drawing.CSP). view=code: its code as plain text; view=file: the code as a download."""
         files = getattr(show.hub, "files", None)
@@ -724,6 +726,15 @@ def mount(app, hub, show: Show) -> None:
             name = (r["name"] or "drawing.html").replace('"', "")
             return Response(code, media_type="text/plain; charset=utf-8", headers={**DRAWING.HEADERS, "Content-Disposition":
                             f'{"attachment" if view == "file" else "inline"}; filename="{name}"'})
+        if request.headers.get("sec-fetch-dest") == "document" or view == "full":
+            # opened on its own (a new tab, a copied link): framed by a page of the hub's, whose frame-src 'self' holds it
+            # where it is, as the app and the shared page do. Only a frame gets the drawing itself
+            with show.hub.store.ro() as c:
+                t = c.execute("SELECT blocks FROM task_shows WHERE task=(SELECT task FROM show_drawings WHERE file=?)"
+                              " ORDER BY id DESC", (r["id"],)).fetchall()
+            title = next((b.get("title") for x in t for b in json.loads(x["blocks"]) if b.get("file") == r["id"]), None)
+            src = f"/m/{token}/drawing" + (f"?theme={theme}" if theme in ("light", "dark") else "")
+            return Response(DRAWING.full_page(title or r["name"], src), media_type="text/html; charset=utf-8", headers=DRAWING.FULL_HEADERS)
         return Response(DRAWING.page(code, theme), media_type="text/html; charset=utf-8", headers=DRAWING.HEADERS)
 
     @app.post("/shows/{sid}/choose")

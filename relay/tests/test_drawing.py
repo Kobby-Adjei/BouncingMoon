@@ -60,6 +60,7 @@ def test_a_drawing_validates_and_what_couldnt_work_sealed_is_refused_with_how_to
         "<style>.a{fill:url(#grad)}</style><svg><defs><linearGradient id=grad></linearGradient></defs></svg>",
         "<img src='data:image/png;base64,iVBORw0KGgo=' alt='x'><script>const prefetch = 1; node.parent.x = 2;</script>",
         "<a href='#step2'>Step 2</a><script>document.createElementNS('http://www.w3.org/2000/svg', 'g')</script>",
+        "<script>if (location.hash === '#b') step = 2; location.hash = '#a'; const here = location.href;</script>",
     ]
     for html in fine:
         assert S.validate([drawing(html=html)])[0]["html"] == html
@@ -81,6 +82,13 @@ def test_a_drawing_validates_and_what_couldnt_work_sealed_is_refused_with_how_to
         ("<script>import('./x.js')</script>", "import("),
         ("<script>navigator.sendBeacon('/x', 'y')</script>", "sendBeacon"),
         ("<script>window.open('x')</script>", "window.open("),
+        # moving to another page (best effort: the frame-src of the page around it is the guard)
+        ("<script>location.href = atob('aHR0cA==')</script>", "it moves to another page (location.href =)"),
+        ("<script>window.location = u</script>", "(location =)"),
+        ("<script>location.assign(u)</script>", "(location.assign / replace)"),
+        ("<script>document.location.replace(u)</script>", "(location.assign / replace)"),
+        ("<script>navigation.navigate(u)</script>", "(navigation.navigate)"),
+        ("<script>const a = document.createElement('a'); a.href = u; a.click()</script>", "(a link made in code)"),
         ("<script>localStorage.setItem('a', 1)</script>", "no storage or cookies"),
         ("<script>console.log(document.cookie)</script>", "document.cookie"),
         ("<script>let a = 1;", "a <script> isn't closed"),
@@ -136,6 +144,15 @@ def test_a_drawing_is_kept_as_a_lab_file_and_served_sealed_by_a_signed_link(hub)
     assert code.text == LINE_UP and code.headers["content-type"].startswith("text/plain") and "sandbox" in code.headers["content-security-policy"]
     down = c.get(b["src"] + "?view=file")
     assert down.text == LINE_UP and down.headers["content-disposition"] == f'attachment; filename="{b["name"]}"'
+    # opened on its own (a tab, a copied link) it is framed by a page of the hub's, never run unframed
+    for full in (c.get(b["src"], headers={"Sec-Fetch-Dest": "document"}), c.get(b["src"] + "?view=full&theme=dark")):
+        assert full.status_code == 200 and LINE_UP not in full.text
+        fcsp = full.headers["content-security-policy"]
+        assert "frame-src 'self'" in fcsp and "script-src" not in fcsp and "default-src 'none'" in fcsp
+        assert "<iframe sandbox=allow-scripts referrerpolicy=no-referrer src='" + b["src"] in full.text
+        assert "<h1>Lining up layer 6: model B&#x27;s parts slide into model A&#x27;s order</h1>" in full.text
+    assert "drawing?theme=dark'" in full.text
+    assert LINE_UP in c.get(b["src"], headers={"Sec-Fetch-Dest": "iframe"}).text
     # only a drawing, only by a good signature
     tok = b["src"].split("/")[2]
     assert c.get(b["src"].replace(tok, tok[:-3] + ("AAA" if not tok.endswith("AAA") else "BBB"))).status_code == 404
@@ -179,10 +196,17 @@ def test_agents_are_told_when_to_draw_and_get_a_starter(hub):
     app, c, t, lab = hub
     tools = c.post("/mcp", headers=H(t["codex"]), json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).json()["result"]["tools"]
     d = next(x for x in tools if x["name"] == "show")["description"]
-    assert "{type: drawing, title, html, run, caption?, height?}" in d and "cost far fewer tokens" in d
-    assert "Starter: <div class=bar><button id=play>Play</button>" in d and "bm.play(t,draw,2400)" in d
+    # one line in the description (read on every call); the guide and starter only when an agent is about to draw
+    assert D.LINE in d and "Starter:" not in d and "bm.play" not in d and len(D.LINE) < 320
+    n = give(c, t, lab)
+    mcp(c, t["codex"], "start_task", {"task": n})
+    text, bad = mcp(c, t["codex"], "show", {"task": n, "blocks": [{"type": "drawing"}]})
+    assert bad and text == D.GUIDE and "cost far fewer tokens" in text and "Starter: <div class=bar><button id=play>Play</button>" in text
+    assert "bm.play(t,draw,2400)" in text and text.endswith("Now show it again with your html.")
+    assert not cell(c, t, lab, n).get("shows")                                      # asking showed nothing
     text, _ = mcp(c, t["codex"], "lab", {"lab": lab["id"]})
     assert "write a drawing: your own HTML, SVG and JS, run sealed, with the run's numbers in it and that run named" in text
     from relay import connector
     assert "a drawing you write when it moves or needs a slider" in connector.INSTRUCTIONS
-    assert S.validate([drawing(html=D.GUIDE.split("Starter: ", 1)[1])])          # the starter itself passes the checks
+    starter = D.GUIDE.split("Starter: ", 1)[1].rsplit(" Now show it again", 1)[0]
+    assert S.validate([drawing(html=starter)])                                       # the starter itself passes the checks

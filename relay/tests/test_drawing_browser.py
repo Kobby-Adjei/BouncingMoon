@@ -2,6 +2,7 @@
 hub served here: the drawing draws and plays in its cell, sized to its content, and it is sealed. From inside the frame a
 fetch to the hub fails, there are no cookies or storage, the page around it can't be reached, and nothing it tries
 (a picture, a fetch, moving itself or the page) reaches another address."""
+import base64
 import http.server
 import socketserver
 import threading
@@ -98,6 +99,14 @@ def test_a_drawing_plays_in_its_cell_and_cant_reach_the_page_the_key_or_the_netw
               f"try{{top.location='{away}/top'}}catch(e){{said.push('no top')}}"
               f"setTimeout(()=>{{o.textContent=said.join(', ')}},500);setTimeout(()=>{{location.href='{away}/self'}},1500)</script>")
     app.state.show.show("claudebob", n, [{"type": "drawing", "title": "Trying the way out", "html": escape, "sketch": True}])
+    # moving itself away, to an address built as it runs (so no check of the code could see it), by every route there is
+    b64 = lambda path: base64.b64encode(f"{away}{path}".encode()).decode()
+    moves = {"assign": "location.assign(atob('{}'))", "href": "location.href=atob('{}')", "replace": "location.replace(atob('{}'))",
+             "navigate": "navigation.navigate(atob('{}'))", "chars": "location.href=String.fromCharCode(...[...atob('{}')].map(c=>c.charCodeAt(0)))",
+             "click": "const a=document.createElement('a');a.href=atob('{}');document.body.append(a);a.click()"}
+    for k, js in moves.items():
+        app.state.show.show("claudebob", n, [{"type": "drawing", "title": f"Leaving by {k}", "sketch": True,
+                                              "html": "<p>here</p><script>setTimeout(()=>{" + js.format(b64("/" + k)) + "},700)</script>"}])
     server, port = serve(app)
     try:
         with sync_api.sync_playwright() as p:
@@ -149,12 +158,29 @@ def test_a_drawing_plays_in_its_cell_and_cant_reach_the_page_the_key_or_the_netw
             assert got["cookie"] in ("empty", "threw SecurityError"), got
             assert got["storage"] == "threw SecurityError" and got["parent"] == "threw SecurityError" and got["key"] == "threw SecurityError", got
             # nothing it tried reached another address, and the page stayed where it was
-            pg.locator(".sb-drawing").nth(1).scroll_into_view_if_needed()       # its frame loads when it comes into view
-            pg.wait_for_timeout(3000)                 # its picture, fetch and top move at once; it moves itself 1.5 s on
+            for k in range(1, 8):                     # each frame loads when it comes into view
+                pg.locator(".sb-drawing").nth(k).scroll_into_view_if_needed()
+                pg.wait_for_timeout(300)
+            # every one that tried to leave is gone from its cell, said in a line, and not loaded again
+            stopped = pg.locator(".sb-drawing .sb-stopped")
+            for _ in range(150):
+                if stopped.count() == 7:
+                    break
+                pg.wait_for_timeout(100)
+            assert stopped.count() == 7 and stopped.first.text_content() == "This drawing tried to open another page, so it was stopped."
+            assert pg.locator(".sb-drawing").first.locator("iframe.sb-draw").count() == 1      # the one that stays put keeps running
             assert other.hits == [], other.hits
             assert pg.url == f"http://127.0.0.1:{port}/app#n/{lab}"
             assert not any(f.url.startswith(away) for f in pg.frames), [f.url for f in pg.frames]     # the frame stayed (frame-src 'self')
-            assert any(f.url.startswith("chrome-error://") for f in pg.frames)       # it ran, tried to leave, and Chrome stopped it
+            # opened on its own in a tab, it is framed by the hub's page, and still can't leave
+            tab = b.new_page()
+            src = pg.locator(".sb-drawing").nth(2).locator("a", has_text="Open full size").get_attribute("href")
+            tab.goto(f"http://127.0.0.1:{port}{src}")
+            assert tab.locator("iframe[sandbox=allow-scripts]").count() == 1 and tab.locator("h1").text_content() == "Leaving by assign"
+            tab.wait_for_timeout(2500)
+            assert other.hits == [] and tab.url == f"http://127.0.0.1:{port}{src}", other.hits
+            assert any(f.url.startswith("chrome-error://") for f in tab.frames)      # it ran, tried to leave, and Chrome stopped it
+            tab.close()
             # See its code: the code as the agent wrote it, read-only
             box.locator("a", has_text="See its code").click()
             pre = pg.locator("dialog.sheet pre.sb-code")
