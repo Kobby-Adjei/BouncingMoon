@@ -2,7 +2,9 @@
 
 Instead of a long paragraph, an agent shows what it means: a decision as 2 to 4 buttons (choices), a plan as a
 checklist, results as a metric, a table or a chart, two options side by side (compare), a note or a warning (callout),
-and a link to a cell, a run, a paper, a file or an http(s) page.
+and a link to a cell, a run, a paper, a file or an http(s) page. Pictures too: one a run saved (picture: a PNG, JPEG,
+GIF or WebP that is already one of the lab's files, by its id or name; never a URL), a grid of numbers (heatmap) or
+points on a plane (scatter), which the app draws from the numbers.
 
 What an agent sends is data, never markup: every block is checked against a strict shape with size limits, text is plain
 (no HTML; the app and the shared page escape it anyway), a link is http(s) or one of the lab's own ids, and nothing the
@@ -33,19 +35,22 @@ CREATE TABLE IF NOT EXISTS task_shows(
 CREATE INDEX IF NOT EXISTS task_shows_by_task ON task_shows(task, id);
 CREATE INDEX IF NOT EXISTS task_shows_by_lab ON task_shows(lab);
 """
-TYPES = ("choices", "checklist", "table", "compare", "metric", "chart", "callout", "link")
+TYPES = ("choices", "checklist", "table", "compare", "metric", "chart", "callout", "link", "picture", "heatmap", "scatter")
 INTERACTIVE = ("choices",)               # what the shared page leaves out
 ACTIONS = ("approve_run", "lock_idea", "run_overnight", "open_cell")
 ACTION_WORDS = {"approve_run": "approves the run", "lock_idea": "locks the idea", "run_overnight": "opens Run overnight",
                 "open_cell": "opens the cell"}
 BLOCKS_MAX = 6                           # blocks in one show
-JSON_MAX = 16_000                        # bytes of one show, as stored
+JSON_MAX = 48_000                        # bytes of one show, as stored (a 64x64 heatmap fits)
 SHOWS_MAX = 12                           # shows on one task
 TITLE_MAX, TEXT_MAX, CELL_MAX, LABEL_MAX = 120, 600, 120, 60
 OPTIONS = (2, 4)
 ITEMS_MAX, COLS_MAX, ROWS_MAX, SIDE_MAX = 12, 6, 20, 8
 SERIES_MAX, POINTS_MAX = 4, 200
 CHART_KINDS = ("strip", "bar", "line")
+HEAT_SIDE, HEAT_CELLS = 64, 4096         # rows or columns of one heatmap grid; numbers in all its grids
+SCATTER_MAX = 200                        # points in one view of a scatter
+PICTURE_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp")
 
 # what agents read: the tool's description and its arguments (the same for MCP and for agents BouncingMoon runs)
 DESCRIPTION = (
@@ -61,13 +66,18 @@ DESCRIPTION = (
     "{type: chart, kind: strip|bar|line, title?, x_label?, y_label?, series: [{name?, points: [[x, y], ...] or [y, ...]}]}; "
     "{type: callout, tone: note|warning, text} (a warning needs a choices block with exactly two options: the recommendation "
     "first with primary: true, then the alternative. Use a note if the person has nothing to do); "
-    "{type: link, label, to: {kind: cell|run|paper|file, id} or {kind: url, url: https://…}}. "
+    "{type: link, label, to: {kind: cell|run|paper|file, id} or {kind: url, url: https://…}}; "
+    "{type: picture, file, title, caption?} (a PNG or JPEG a run saved, now a lab file: its id m_… or its name); "
+    "{type: heatmap, title?, rows: [labels], columns?: [labels], x_label?, name?, values: [[n, ...] one list per row], "
+    "pair?: {name, values}, caption?} (up to 64x64; pair draws a second grid of the same shape beside it); "
+    "{type: scatter, title?, x_label?, y_label?, name?, name2?, points: [{label?, x, y, x2?, y2?}], "
+    "before?: {label?, points}, after_label?, caption?} (x2, y2: the same point in a second set, joined by a line; "
+    "before: the points before a change, behind a Before/After switch). "
     "Plain text only, no HTML. With choices, blocking true stops you until they press one, like ask_person.")
 ARGS = {"type": "object", "properties": {
     "task": {"type": "integer", "description": "Your open task this is on"},
     "blocks": {"type": "array", "minItems": 1, "maxItems": 6,
-               "items": {"type": "object", "properties": {"type": {"type": "string", "enum": ["choices", "checklist", "table", "compare",
-                                                                                              "metric", "chart", "callout", "link"]}},
+               "items": {"type": "object", "properties": {"type": {"type": "string", "enum": list(TYPES)}},
                          "required": ["type"]},
                "description": "The blocks, as described above"},
     "blocking": {"type": "boolean", "description": "With choices: true to stop until the person presses one (default false)"}},
@@ -80,6 +90,7 @@ CELL_ID = re.compile(r"^[A-Za-z0-9_:.-]{1,64}$")
 PAPER_ID = re.compile(r"^(arxiv:\d{4}\.\d{4,5}(v\d{1,3})?|doi:10\.\d{4,9}/[^\s<>\"']{1,200})$", re.I)
 TAG = re.compile(r"<\s*/?\s*[A-Za-z!?]")          # something that reads as markup
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+FILE_NAME = re.compile(r"^[^\x00-\x1f<>\\\"|?*:]{1,160}$")     # a lab file's name (out/layer6.png); never a URL
 
 
 class ShowError(Exception):
@@ -180,6 +191,95 @@ def action(v, where: str) -> dict:
     return {"kind": kind, **({"ref": ref} if need else {})}
 
 
+def _grid(v, where: str, shape: Optional[tuple] = None) -> list:
+    """A heatmap's numbers: one list per row, every row as long; null leaves a square empty. Kept to 4 significant digits."""
+    rows = _list(v, where, 1, HEAT_SIDE)
+    width = None
+    out = []
+    for j, r in enumerate(rows):
+        if not isinstance(r, list) or not 1 <= len(r) <= HEAT_SIDE:
+            raise ShowError(f"{where}[{j}]: a list of 1 to {HEAT_SIDE} numbers (one row).")
+        if width is None:
+            width = len(r)
+        elif len(r) != width:
+            raise ShowError(f"{where}[{j}]: every row as long as the first ({width} numbers).")
+        out.append([None if x is None else float(f"{_num(x, f'{where}[{j}][{k}]'):.4g}") for k, x in enumerate(r)])
+    if shape and (len(out), width) != shape:
+        raise ShowError(f"{where}: the same shape as values ({shape[0]} rows of {shape[1]}).")
+    if all(x is None for r in out for x in r):
+        raise ShowError(f"{where}: at least one number.")
+    return out
+
+
+def heatmap(b: dict, where: str) -> dict:
+    _keys(b, where, {"type", "title", "rows", "columns", "x_label", "name", "values", "pair", "caption"}, {"rows", "values"})
+    labels = [_text(x, f"{where}.rows[{j}]", 40) for j, x in enumerate(_list(b["rows"], f"{where}.rows", 1, HEAT_SIDE))]
+    values = _grid(b["values"], f"{where}.values")
+    if len(values) != len(labels):
+        raise ShowError(f"{where}.values: one list per row label ({len(labels)}).")
+    width = len(values[0])
+    cols = None
+    if b.get("columns") is not None:
+        cols = [_text(x, f"{where}.columns[{j}]", 40) for j, x in enumerate(_list(b["columns"], f"{where}.columns", width, width))]
+    pair = None
+    if b.get("pair") is not None:
+        p = b["pair"]
+        if not isinstance(p, dict):
+            raise ShowError(f"{where}.pair: {{name, values}}.")
+        _keys(p, f"{where}.pair", {"name", "values"}, {"values"})
+        pair = {"name": _text(p.get("name"), f"{where}.pair.name", TITLE_MAX, required=False),
+                "values": _grid(p["values"], f"{where}.pair.values", (len(values), width))}
+    if len(values) * width * (2 if pair else 1) > HEAT_CELLS:
+        raise ShowError(f"{where}: at most {HEAT_CELLS} squares in all (64 x 64, or two grids of 64 x 32).")
+    return {"type": "heatmap", "title": _text(b.get("title"), f"{where}.title", TITLE_MAX, required=False), "rows": labels,
+            "columns": cols, "x_label": _text(b.get("x_label"), f"{where}.x_label", LABEL_MAX, required=False),
+            "name": _text(b.get("name"), f"{where}.name", TITLE_MAX, required=False), "values": values, "pair": pair,
+            "caption": _text(b.get("caption"), f"{where}.caption", TEXT_MAX, required=False)}
+
+
+def _points(v, where: str, paired: Optional[bool] = None) -> list:
+    """A scatter's points: {label?, x, y}, and x2, y2 for where the same point sits in the second set (both or neither)."""
+    out = []
+    for k, p in enumerate(_list(v, where, 1, SCATTER_MAX)):
+        w = f"{where}[{k}]"
+        if not isinstance(p, dict):
+            raise ShowError(f"{w}: {{label, x, y}} (and x2, y2 for its pair).")
+        _keys(p, w, {"label", "x", "y", "x2", "y2"}, {"x", "y"})
+        two = p.get("x2") is not None or p.get("y2") is not None
+        if paired is None:
+            paired = two
+        if two != paired:
+            raise ShowError(f"{w}: x2 and y2 on every point or on none.")
+        x = {"label": _text(p.get("label"), f"{w}.label", 40, required=False), "x": _num(p["x"], f"{w}.x"), "y": _num(p["y"], f"{w}.y")}
+        if two:
+            x.update(x2=_num(p.get("x2"), f"{w}.x2"), y2=_num(p.get("y2"), f"{w}.y2"))
+        out.append(x)
+    return out
+
+
+def scatter(b: dict, where: str) -> dict:
+    _keys(b, where, {"type", "title", "x_label", "y_label", "name", "name2", "points", "before", "after_label", "caption"}, {"points"})
+    pts = _points(b["points"], f"{where}.points")
+    paired = "x2" in pts[0]
+    before = None
+    if b.get("before") is not None:
+        x = b["before"]
+        if not isinstance(x, dict):
+            raise ShowError(f"{where}.before: {{label, points}}.")
+        _keys(x, f"{where}.before", {"label", "points"}, {"points"})
+        before = {"label": _text(x.get("label"), f"{where}.before.label", 30, required=False) or "Before",
+                  "points": _points(x["points"], f"{where}.before.points", paired)}
+    if b.get("name2") is not None and not paired:
+        raise ShowError(f"{where}.name2: names the second set (x2, y2); give the points x2 and y2, or leave it out.")
+    return {"type": "scatter", "title": _text(b.get("title"), f"{where}.title", TITLE_MAX, required=False),
+            "x_label": _text(b.get("x_label"), f"{where}.x_label", LABEL_MAX, required=False),
+            "y_label": _text(b.get("y_label"), f"{where}.y_label", LABEL_MAX, required=False),
+            "name": _text(b.get("name"), f"{where}.name", LABEL_MAX, required=False),
+            "name2": _text(b.get("name2"), f"{where}.name2", LABEL_MAX, required=False), "points": pts, "before": before,
+            "after_label": (_text(b.get("after_label"), f"{where}.after_label", 30, required=False) or "After") if before else None,
+            "caption": _text(b.get("caption"), f"{where}.caption", TEXT_MAX, required=False)}
+
+
 def block(b, i: int) -> dict:
     where = f"blocks[{i}]"
     if not isinstance(b, dict) or b.get("type") not in TYPES:
@@ -254,7 +354,7 @@ def block(b, i: int) -> dict:
     if t == "chart":
         _keys(b, where, {"type", "kind", "title", "x_label", "y_label", "series"}, {"kind", "series"})
         if b["kind"] not in CHART_KINDS:
-            raise ShowError(f"{where}.kind: strip, bar or line.")
+            raise ShowError(f"{where}.kind: strip, bar or line (a grid of numbers is type heatmap; points on a plane, type scatter).")
         series, total = [], 0
         for j, s in enumerate(_list(b["series"], f"{where}.series", 1, SERIES_MAX)):
             w = f"{where}.series[{j}]"
@@ -280,6 +380,17 @@ def block(b, i: int) -> dict:
         return {"type": t, "kind": b["kind"], "title": _text(b.get("title"), f"{where}.title", TITLE_MAX, required=False),
                 "x_label": _text(b.get("x_label"), f"{where}.x_label", LABEL_MAX, required=False),
                 "y_label": _text(b.get("y_label"), f"{where}.y_label", LABEL_MAX, required=False), "series": series}
+    if t == "picture":
+        _keys(b, where, {"type", "file", "title", "caption"}, {"file", "title"})
+        f = b["file"].strip() if isinstance(b["file"], str) else ""
+        if not (FILE_ID.match(f) or (FILE_NAME.match(f) and not f.startswith("/") and ".." not in f.split("/"))):
+            raise ShowError(f"{where}.file: one of the lab's files, by its id (m_…) or its name (layer6.png); never a URL.")
+        return {"type": t, "file": f, "title": _text(b["title"], f"{where}.title", TITLE_MAX),
+                "caption": _text(b.get("caption"), f"{where}.caption", TEXT_MAX, required=False)}
+    if t == "heatmap":
+        return heatmap(b, where)
+    if t == "scatter":
+        return scatter(b, where)
     if t == "callout":
         _keys(b, where, {"type", "tone", "text"}, {"text"})
         tone = b.get("tone") or "note"
@@ -351,6 +462,9 @@ class Show:
                     if a.get("kind") == "lock_idea" and not (c.execute("SELECT 1 FROM sqlite_master WHERE name='idea_drafts'").fetchone() and c.execute(
                             "SELECT 1 FROM idea_drafts WHERE id=? AND lab=?", (a["ref"], lab["id"])).fetchone()):
                         raise ShowError(f"No drafted idea {a['ref']} in this lab.")
+            for b in out:                        # a picture is one of this lab's own files, and an image
+                if b["type"] == "picture":
+                    b.update(self.picture(c, lab, b["file"]))
         ask, to, said = None, None, "Shown on your task's cell."
         choice = next((b for b in out if b["type"] == "choices"), None)
         if choice:
@@ -368,6 +482,30 @@ class Show:
             c.execute("UPDATE lab_tasks SET touched=? WHERE id=?", (hub.now(), int(n)))
             hub.lab_changed(c, lab["thread"])
         return {"show": sid, "ask": ask, "to": to, "blocking": bool(choice and x["blocking"]), "said": said}
+
+    def picture(self, c, lab, ref: str) -> dict:
+        """A picture block's file: one of this lab's files (by id, or the newest by that name), not removed, whose bytes
+        are a PNG, JPEG, GIF or WebP. What the app needs to draw it: its id and name, the run that made it, and when."""
+        from .files import sniff
+        q = ("SELECT f.file, f.run, f.at, m.name, m.status, m.artifact, m.revoked FROM lab_files f JOIN media m ON m.id=f.file"
+             " WHERE f.lab=? AND {} ORDER BY f.at DESC, f.id DESC LIMIT 1")
+        if FILE_ID.match(ref):
+            r = c.execute(q.format("f.file=?"), (lab["id"], ref)).fetchone()
+        else:
+            r = None
+            for name in dict.fromkeys((ref, ref.rsplit("/", 1)[-1])):       # out/layer6.png: a run keeps layer6.png
+                r = r or c.execute(q.format("m.name=? AND m.revoked IS NULL"), (lab["id"], name)).fetchone()
+        if not r or r["revoked"]:
+            raise ShowError(f"picture: no file {ref[:80]!r} in this lab. Save it under out/ in a run (it becomes a lab "
+                            "file when the run ends), then show it by its name or id (lab_files lists them).")
+        if r["status"] == "failed":
+            raise ShowError(f"picture: the hub couldn't read {r['name'] or r['file']}. Save it as PNG or JPEG.")
+        path = self.hub.files.blob(r["artifact"]) if getattr(self.hub, "files", None) else None
+        mime = sniff(path)["mime"] if path else None
+        if mime not in PICTURE_TYPES:
+            raise ShowError(f"picture: {r['name'] or r['file']} isn't a picture the app can draw (PNG, JPEG, GIF or WebP). "
+                            "Save the figure as PNG (matplotlib: savefig('out/name.png')).")
+        return {"file": r["file"], "name": r["name"] or r["file"], "run": r["run"], "at": r["at"]}
 
     # ------------------------------------------------------------ reading: on the task's cell
     def for_tasks(self, c, ids, public_only: bool = False) -> dict:
@@ -410,6 +548,13 @@ class Show:
                 lines.append(f"{b['label']}: {b['value']}{b['unit'] or ''}" + (f" ({b['delta']:+g} {b['delta_label'] or ''})".rstrip() if b["delta"] is not None else ""))
             elif t == "chart":
                 lines.append(f"Chart ({b['kind']}): {b['title'] or ', '.join(s['name'] or 'series' for s in b['series'])}")
+            elif t == "picture":
+                lines.append(f"Picture: {b['title']} (the lab's file {b.get('name') or b['file']})")
+            elif t == "heatmap":
+                lines.append(f"Heatmap: {b['title'] or 'grid'}, {len(b['rows'])} rows x {len(b['values'][0])} columns" + (" (two grids)" if b["pair"] else ""))
+            elif t == "scatter":
+                lines.append(f"Scatter: {b['title'] or 'points'}, {len(b['points'])} points" + (" (paired)" if "x2" in b["points"][0] else "")
+                             + (f", with a {b['before']['label']} view" if b["before"] else ""))
             elif t == "callout":
                 lines.append(("Warning: " if b["tone"] == "warning" else "Note: ") + b["text"])
             else:

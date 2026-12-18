@@ -3104,11 +3104,21 @@ function mdFigure(alt, src, files) {
   const f = /^https?:/i.test(src) ? null : (files || ui.data || []).filter((x) => x.name === name || x.name === src).sort((a, b) => (b.time || 0) - (a.time || 0))[0];
   if (!f) return h("figure", { class: "rdfig missing" }, h("p", { class: "dim", text: `Chart not in this notebook's files: ${name}` }), cap);
   const img = h("img", { alt: alt || name });
-  const got = figUrls.get(f.id);
-  if (got) img.src = got;
-  else fetch(`/files/${enc(f.id)}/original`, { headers: { Authorization: "Bearer " + KEY }, cache: "no-store" })
-    .then((r) => r.ok ? r.blob() : null).then((b) => { if (b && /^image\//.test(b.type)) { const u = URL.createObjectURL(b); figUrls.set(f.id, u); img.src = u; } }).catch(() => {});
+  fileImage(f.id, img);
   return h("figure", { class: "rdfig" }, img, cap);
+}
+// a picture that is one of the notebook's files, into an <img>: fetched once with the key, kept as a blob URL. A file the hub is
+// still reading (409) is asked for again a few times; `done` gets the URL, or null when it can't be had
+function fileImage(id, img, done) {
+  const got = figUrls.get(id);
+  if (got) { img.src = got; if (done) done(got); return; }
+  let tries = 0;
+  const go = () => fetch(`/files/${enc(id)}/original`, { headers: { Authorization: "Bearer " + KEY }, cache: "no-store" })
+    .then((r) => { if (r.status === 409 && tries++ < 20) { setTimeout(go, 3000); return undefined; } return r.ok ? r.blob() : null; })
+    .then((b) => { if (b === undefined) return;
+      if (b && /^image\//.test(b.type)) { const u = URL.createObjectURL(b); figUrls.set(id, u); img.src = u; if (done) done(u); } else if (done) done(null); })
+    .catch(() => { if (done) done(null); });
+  go();
 }
 function reportShareSheet(f) {
   const companion = reportHtmlFile(f), body = h("div", { class: "stack" });
@@ -5227,6 +5237,9 @@ function showBlock(c, x, b, i) {
       d != null ? h("span", { class: "sb-delta " + good, text: `${d > 0 ? "+" : d < 0 ? "−" : "±"}${shownum(Math.abs(d))}${b.delta_label ? " " + b.delta_label : ""}` }) : null);
   }
   if (b.type === "chart") return h("div", { class: "sb sb-chartbox" }, showChart(b));
+  if (b.type === "picture") return showPicture(b);
+  if (b.type === "heatmap") return showHeatmap(b);
+  if (b.type === "scatter") return showScatter(b, `${x.id}:${i}`);
   if (b.type === "callout") return h("div", { class: "sb sb-callout " + b.tone, role: b.tone === "warning" ? "note" : null },
     h("b", { text: b.tone === "warning" ? "Warning " : "Note " }), h("span", { text: b.text }));
   if (b.type === "link") return h("p", { class: "sb sb-link" }, showLink(b));
@@ -5307,6 +5320,150 @@ function showChart(b) {
     s("g", { "font-size": "11", style: FILL_INK, "text-anchor": "middle" }, ...xl, b.x_label ? s("text", { x: X0 + W / 2, y: Y0 + H + 34, text: short(b.x_label, 50) }) : null),
     b.y_label ? s("text", { x: 14, y: Y0 + H / 2, "font-size": "11", style: FILL_INK, "text-anchor": "middle", transform: `rotate(-90 14 ${Y0 + H / 2})`, text: short(b.y_label, 28) }) : null,
     ...marks);
+}
+// pictures an agent shows when asked how something looks: a run's own picture (one of the notebook's files), or a grid or a
+// plane of points the app draws from numbers. Ink on paper: one grey ramp, shapes instead of colours; a hover says the value
+const sbHead = (title, ...right) => h("div", { class: "sb-fhead" }, h("p", { class: "sb-title", text: title || "" }), right.length ? h("div", { class: "sb-fright" }, ...right) : null);
+function sbTips(box) {                         // one tooltip per block: the hovered mark's data-tip, beside it
+  const tip = h("div", { class: "sb-tip", role: "status", "aria-live": "off", hidden: true });
+  let on = null;
+  const hide = () => { tip.hidden = true; if (on) on.classList.remove("on"); on = null; box.dispatchEvent(new CustomEvent("sbhover", { detail: null })); };
+  box.addEventListener("pointermove", (e) => {
+    const t = e.target.closest && e.target.closest("[data-tip]");
+    if (!t || !box.contains(t)) return hide();
+    if (t === on) return;
+    if (on) on.classList.remove("on");
+    on = t; t.classList.add("on");
+    tip.textContent = t.getAttribute("data-tip"); tip.hidden = false;
+    const r = t.getBoundingClientRect(), bx = box.getBoundingClientRect();
+    let left = r.right - bx.left + 8; const top = Math.max(0, r.top - bx.top - tip.offsetHeight - 6);
+    if (left + tip.offsetWidth > bx.width) left = Math.max(0, r.left - bx.left - tip.offsetWidth - 8);
+    tip.style.left = left + "px"; tip.style.top = top + "px";
+    box.dispatchEvent(new CustomEvent("sbhover", { detail: t }));
+  });
+  box.addEventListener("pointerleave", hide);
+  box.append(tip);
+  return box;
+}
+function showPicture(b) {
+  const frame = h("div", { class: "sb-picframe" });
+  const img = h("img", { class: "sb-img", alt: b.caption ? `${b.title}. ${b.caption}` : b.title, "data-k": "picture-" + b.file });
+  const open = h("a", { href: "#", target: "_blank", rel: "noopener", "aria-disabled": "true", onclick: (e) => { if (!figUrls.get(b.file)) e.preventDefault(); } }, "Open full size");
+  const down = h("a", { href: "#", download: b.name || "picture", "aria-disabled": "true", onclick: (e) => { if (!figUrls.get(b.file)) e.preventDefault(); } }, "Download");
+  frame.append(img);
+  fileImage(b.file, img, (u) => {
+    if (!u) return fill(frame, h("p", { class: "dim", text: `Couldn't load ${b.name || "the picture"}. It may have been removed.` }));
+    open.href = u; down.href = u; open.removeAttribute("aria-disabled"); down.removeAttribute("aria-disabled");
+  });
+  const when = b.at ? (ago(b.at) === "now" ? "made just now" : `made ${ago(b.at)} ago`) : null;
+  const rc = b.run && NB && (NB.cells || []).find((k) => k.id === b.run && k.title), rl = rc ? rc.title : NB && NB.labels && NB.labels[b.run];
+  const from = b.run ? ["From the run ", runLink(b.run, rl ? `“${rl}”` : undefined), ` · its file ${b.name}`]
+    : [`The notebook's file ${b.name}`];
+  return h("div", { class: "sb sb-fig sb-wide sb-picture" }, sbHead(b.title, h("span", { class: "sb-acts" }, open, down)), frame,
+    b.caption ? h("p", { class: "sb-cap sb-say", text: b.caption }) : null,
+    h("p", { class: "sb-cap" }, ...from, when ? ` · ${when}` : null));
+}
+// quiet to strong: --heat-lo to --heat-hi (#F3F4F6 to the ink #1F2328 on paper; in the dark, the ink is light)
+const heatFill = (t) => `fill:color-mix(in srgb,var(--heat-hi) ${Math.round(Math.max(0, Math.min(1, t)) * 100)}%,var(--heat-lo))`;
+function showHeatmap(b) {
+  const grids = [{ name: b.name, values: b.values }, ...(b.pair ? [{ name: b.pair.name, values: b.pair.values }] : [])];
+  const all = grids.flatMap((g) => g.values.flat()).filter((v) => v != null);
+  const lo = Math.min(...all), hi = Math.max(...all), span = hi - lo || 1;
+  const R = b.rows.length, C = b.values[0].length, two = grids.length > 1;
+  const cw = Math.max(5, Math.min(22, Math.floor((two ? 370 : 760) / C))), ch = Math.max(5, Math.min(22, Math.floor(420 / R)));   // a square's width, height
+  const lw = Math.min(150, 12 + Math.max(...b.rows.map((t) => t.length)) * 7.4);   // the row labels' room, at 13.5px
+  const rowStep = Math.ceil(15 / ch);                                              // a label every n rows when squares are small
+  const colName = (j) => b.columns ? b.columns[j] : `column ${j + 1}`;
+  const colStep = b.columns ? Math.max(1, Math.ceil((Math.max(...b.columns.map((t) => t.length)) * 7.4 + 6) / cw)) : 0;
+  const W = lw + C * cw + 4, Hh = R * ch + (b.columns ? 22 : 0) + (b.x_label ? 22 : 0) + 4;
+  const val = (g, r, j) => g.values[r][j];
+  const nm2 = (g, k) => short(g.name || (k ? "second" : "first"), 40);
+  const tipOf = (r, j) => `${colName(j)} · “${b.rows[r]}” · ` + (two ? grids.map((g, k) => `${nm2(g, k)} ${val(g, r, j) == null ? "–" : shownum(val(g, r, j))}`).join(" · ")
+    : (val(grids[0], r, j) == null ? "no value" : shownum(val(grids[0], r, j))));
+  const marks = [];
+  const svgOf = (g, k) => {
+    const sq = [];
+    for (let r = 0; r < R; r++) for (let j = 0; j < C; j++) {
+      const v = g.values[r][j];
+      sq.push(s("rect", { x: (lw + j * cw).toFixed(1), y: (r * ch).toFixed(1), width: Math.max(1, cw - (cw > 8 ? 2 : 1)), height: Math.max(1, ch - (ch > 8 ? 2 : 1)),
+        style: v == null ? "fill:none;stroke:var(--line2)" : heatFill((v - lo) / span), "data-r": r, "data-c": j, "data-tip": tipOf(r, j) }));
+    }
+    const mark = s("rect", { class: "sb-hmark", width: cw, height: ch, x: -99, y: -99, rx: 1 }); marks.push(mark);
+    return s("svg", { class: "sb-heat", viewBox: `0 0 ${W} ${Hh}`, width: W, height: Hh, "aria-hidden": "true" },
+      s("g", { "font-size": "13.5", style: FILL_INK, "text-anchor": "end" }, ...b.rows.map((t, r) => r % rowStep ? null : s("text", { x: lw - 8, y: (r * ch + ch / 2 + 4.5).toFixed(1), text: short(t, 18) }))),
+      s("g", null, ...sq),
+      b.columns ? s("g", { "font-size": "13.5", style: FILL_INK, "text-anchor": "middle" }, ...b.columns.map((t, j) => j % colStep ? null : s("text", { x: (lw + j * cw + cw / 2).toFixed(1), y: R * ch + 16, text: t }))) : null,
+      b.x_label ? s("text", { x: lw, y: R * ch + (b.columns ? 22 : 0) + 18, "font-size": "13.5", style: "fill:var(--ink2)", text: b.x_label + " →" }) : null, mark);
+  };
+  const say = `${b.title ? b.title + ". " : ""}A grid of ${R} rows by ${C} columns${two ? `, twice: ${grids.map((g, k) => nm2(g, k)).join(" and ")}` : ""}. Values from ${shownum(lo)} (quiet) to ${shownum(hi)} (strong).`;
+  const table = R * C <= 300 ? h("table", { class: "vh" }, h("caption", { text: b.title || "Heatmap values" }),
+    h("tr", null, h("th", { text: "row" }), ...Array.from({ length: C }, (_, j) => h("th", { text: colName(j) }))),
+    ...b.rows.map((t, r) => h("tr", null, h("th", { text: t }), ...Array.from({ length: C }, (_, j) => h("td", { text: grids.map((g) => val(g, r, j) == null ? "–" : shownum(val(g, r, j))).join(" / ") }))))) : null;
+  const box = h("div", { class: "sb sb-fig sb-wide sb-heatbox", role: "figure", "aria-label": say },
+    sbHead(b.title, h("span", { class: "sb-legend", "aria-hidden": "true" }, h("span", { text: "quiet" }), h("span", { class: "sb-ramp", title: `${shownum(lo)} to ${shownum(hi)}` }), h("span", { text: "strong" }))),
+    h("div", { class: "sb-heatgrid" + (two ? " two" : "") }, ...grids.map((g, k) => h("div", { class: "sb-heatone" },
+      g.name || two ? h("p", { class: "sb-sub", text: g.name || "" }) : null, svgOf(g, k)))),
+    b.caption ? h("p", { class: "sb-cap", text: b.caption }) : null, table);
+  box.addEventListener("sbhover", (e) => { const t = e.detail;               // the same square, outlined in both grids
+    for (const m of marks) { if (!t || t.dataset.r == null) { m.setAttribute("x", -99); continue; }
+      m.setAttribute("x", lw + +t.dataset.c * cw - 0.5); m.setAttribute("y", +t.dataset.r * ch - 0.5); } });
+  return sbTips(box);
+}
+const scatterView = new Map();                 // which view of a scatter is showing, kept when the cell is drawn again
+function showScatter(b, key) {
+  const views = b.before ? [{ label: b.before.label, points: b.before.points }, { label: b.after_label || "After", points: b.points }] : [{ points: b.points }];
+  const paired = "x2" in b.points[0];
+  const xs = views.flatMap((v) => v.points.flatMap((p) => paired ? [p.x, p.x2] : [p.x])), ys = views.flatMap((v) => v.points.flatMap((p) => paired ? [p.y, p.y2] : [p.y]));
+  const ax = ticks(Math.min(...xs), Math.max(...xs), 6), ay = ticks(Math.min(...ys), Math.max(...ys), 5);
+  const X0 = 64, Y0 = 16, W = 900, H = 300, VW = X0 + W + 24, VH = Y0 + H + (b.x_label ? 52 : 34);
+  const px = (v) => X0 + (v - ax.min) / (ax.max - ax.min) * W, py = (v) => Y0 + H - (v - ay.min) / (ay.max - ay.min) * H;
+  const A = short(b.name || "first", 30), B = short(b.name2 || "second", 30);
+  const at = (x, y) => `(${shownum(x)}, ${shownum(y)})`;
+  const tipOf = (p) => (p.label ? `“${p.label}” · ` : "") + (paired ? `${A} ${at(p.x, p.y)} · ${B} ${at(p.x2, p.y2)}` : at(p.x, p.y));
+  const marks = s("g");
+  const draw = (v) => {
+    const g = [], dot = (x, y) => [x - 6, y - 6, x + 6, y + 6];      // the marks themselves: a label never covers one
+    const placed = v.points.flatMap((p) => paired ? [dot(px(p.x), py(p.y)), dot(px(p.x2), py(p.y2))] : [dot(px(p.x), py(p.y))]);
+    const free = (x, y, w) => !placed.some((q) => x < q[2] && x + w > q[0] && y - 11 < q[3] && y + 3 > q[1]);
+    for (const p of v.points) {
+      const ax_ = px(p.x), ay_ = py(p.y);
+      if (paired) g.push(s("line", { x1: ax_.toFixed(1), y1: ay_.toFixed(1), x2: px(p.x2).toFixed(1), y2: py(p.y2).toFixed(1), style: "stroke:var(--ink2)", "stroke-width": "1.3" }));
+      g.push(s("circle", { cx: ax_.toFixed(1), cy: ay_.toFixed(1), r: "4", style: FILL_INK }));
+      if (paired) g.push(s("circle", { cx: px(p.x2).toFixed(1), cy: py(p.y2).toFixed(1), r: "4.5", style: "fill:var(--bg);stroke:var(--ink)", "stroke-width": "1.6" }));
+    }
+    const labels = v.points.length <= 60 ? v.points.map((p) => { if (!p.label) return null;
+      const w = p.label.length * 7.4 + 2, x0 = px(p.x), y0 = py(p.y);
+      const spots = [[x0 + 8, y0 - 7, "start"], [x0 + 9, y0 + 5, "start"], [x0 - 9, y0 + 5, "end"], [x0 + 8, y0 + 17, "start"], [x0 - 8, y0 - 7, "end"],
+        [x0 - 8, y0 + 17, "end"], [x0, y0 - 11, "middle"], [x0, y0 + 21, "middle"]];
+      for (const [x, y, anc] of spots) { const L = anc === "end" ? x - w : anc === "middle" ? x - w / 2 : x;
+        if (L < X0 - 40 || L + w > VW || y < 12 || y > Y0 + H + 4 || !free(L, y, w)) continue;
+        placed.push([L, y - 11, L + w, y + 3]); return s("text", { x: x.toFixed(1), y: y.toFixed(1), "text-anchor": anc, text: p.label }); }
+      return null; }) : [];
+    const hits = v.points.map((p) => s("g", { class: "sb-hit", "data-tip": tipOf(p) },
+      s("circle", { cx: px(p.x).toFixed(1), cy: py(p.y).toFixed(1), r: "9" }), paired ? s("circle", { cx: px(p.x2).toFixed(1), cy: py(p.y2).toFixed(1), r: "9" }) : null));
+    fill(marks, s("g", null, ...g), s("g", { "font-size": "13.5", style: FILL_INK }, ...labels), s("g", null, ...hits));
+  };
+  const svg = s("svg", { class: "sb-scatter", viewBox: `0 0 ${VW} ${VH}`, "aria-hidden": "true" },
+    s("g", { style: "stroke:var(--line2)", "stroke-width": "1" }, ...ay.list.map((v) => s("line", { x1: X0, x2: X0 + W, y1: py(v).toFixed(1), y2: py(v).toFixed(1) }))),
+    s("g", { "font-size": "13.5", style: "fill:var(--ink2)", "text-anchor": "end" }, ...ay.list.map((v) => s("text", { x: X0 - 8, y: (py(v) + 4.5).toFixed(1), text: ay.fmt(v) }))),
+    s("g", { "font-size": "13.5", style: "fill:var(--ink2)", "text-anchor": "middle" }, ...ax.list.map((v) => s("text", { x: px(v).toFixed(1), y: Y0 + H + 20, text: ax.fmt(v) })),
+      b.x_label ? s("text", { x: X0 + W / 2, y: Y0 + H + 44, style: FILL_INK, text: b.x_label }) : null),
+    b.y_label ? s("text", { x: 14, y: Y0 + H / 2, "font-size": "13.5", style: FILL_INK, "text-anchor": "middle", transform: `rotate(-90 14 ${Y0 + H / 2})`, text: short(b.y_label, 40) }) : null,
+    marks);
+  let cur = Math.min(views.length - 1, scatterView.has(key) ? scatterView.get(key) : views.length - 1);
+  const tableOf = (v) => h("table", { class: "vh" }, h("caption", { text: `${b.title || "Points"}${v.label ? ", " + v.label : ""}` }),
+    h("tr", null, h("th", { text: "point" }), h("th", { text: paired ? `${A} x, y` : "x, y" }), paired ? h("th", { text: `${B} x, y` }) : null),
+    ...v.points.map((p, i) => h("tr", null, h("th", { text: p.label || String(i + 1) }), h("td", { text: at(p.x, p.y) }), paired ? h("td", { text: at(p.x2, p.y2) }) : null)));
+  const sr = h("div");
+  const legend = h("span", { class: "sb-legend" },
+    b.name || paired ? h("span", null, pic(12, 12, s("circle", { cx: 6, cy: 6, r: 4, style: FILL_INK })), b.name || "first") : null,
+    paired ? h("span", null, pic(12, 12, s("circle", { cx: 6, cy: 6, r: 4, style: "fill:var(--bg);stroke:var(--ink)", "stroke-width": "1.6" })), b.name2 || "second") : null);
+  const tabs = views.length > 1 ? h("span", { class: "sb-switch", role: "group", "aria-label": "Which points" }, ...views.map((v, k) => h("button", { type: "button", "data-k": "scatter-view-" + k,
+    "aria-pressed": String(k === cur), onclick: (e) => { cur = k; scatterView.set(key, k); for (const x of e.currentTarget.parentNode.children) x.setAttribute("aria-pressed", String(x === e.currentTarget)); draw(views[k]); fill(sr, tableOf(views[k])); } }, v.label))) : null;
+  draw(views[cur]); fill(sr, tableOf(views[cur]));
+  const say = `${b.title ? b.title + ". " : ""}${b.points.length} points${paired ? `, each in ${A} (filled dot) and ${B} (ring), joined by a line` : ""}${views.length > 1 ? `; a switch shows ${views[0].label} or ${views[1].label}` : ""}.`;
+  return sbTips(h("div", { class: "sb sb-fig sb-wide sb-scatterbox", role: "figure", "aria-label": say },
+    sbHead(b.title, legend, tabs), h("div", { class: "sb-plane" }, svg), b.caption ? h("p", { class: "sb-cap", text: b.caption }) : null, sr));
 }
 function talkBlock(c) {
   const can = mayReply(c), items = c.thread || [];
