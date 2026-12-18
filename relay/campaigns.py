@@ -422,8 +422,14 @@ class Campaigns:
         if not h:
             return True
         if h["decided_by"]:
+            gone = [r["id"] for r in c.execute("SELECT id FROM lab_tasks WHERE hypothesis=? AND purpose='night' AND status IN ('waiting','working')",
+                                               (hid,))]
             c.execute("UPDATE lab_tasks SET status='dropped', stop_requested=1, touched=? WHERE hypothesis=? AND purpose='night'"
                       " AND status IN ('waiting','working')", (self.hub.now(), hid))
+            talk = getattr(self.hub, "talk", None)
+            for n in gone:                        # what they asked the person closes with why, never silently (talk.close_asks)
+                if talk is not None:
+                    talk.close_asks(c, n)
             return True
         open_ = [r["id"] for r in c.execute("SELECT id FROM lab_tasks t WHERE (t.hypothesis=? OR t.checks IN (SELECT id FROM lab_tasks"
                                             " WHERE hypothesis=?)) AND t.status IN ('waiting','working')", (hid, hid))]

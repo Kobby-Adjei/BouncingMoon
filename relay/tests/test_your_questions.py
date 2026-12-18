@@ -124,3 +124,15 @@ def test_your_questions_are_one_notebooks_and_respect_a_blind_step(hub):
     give(c, t, lab, what="Is this in the first notebook?")
     assert [x["text"] for x in qs(c, t, lab)["items"]] == ["Is this in the first notebook?"]
     assert [x["text"] for x in qs(c, t, other)["items"]] == ["Is this in the other notebook?"]
+
+
+def test_a_question_whose_task_was_given_on_is_answered_where_the_work_went(hub):
+    app, c, t, lab = hub
+    n = give(c, t, lab, what="Why did the run stop?")
+    r = c.post(f"/tasks/{n}/reply", headers=H(t["kobby"]), json={"text": "Have a look at this instead.", "to": "doubter"})
+    assert r.status_code == 200, r.text
+    m = r.json()["task"]
+    c.post(f"/tasks/{m}/start", headers=H(t["doubter"]))
+    c.post(f"/tasks/{m}/finish", headers=H(t["doubter"]), json={"result": "It ran out of memory."})
+    x = next(x for x in qs(c, t, lab)["items"] if x["text"] == "Why did the run stop?")
+    assert x["state"] in ("new", "answered") and x["answer"]["text"] == "It ran out of memory." and x["cell"] == f"t{m}"

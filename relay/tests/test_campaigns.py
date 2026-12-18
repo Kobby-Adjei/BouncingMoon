@@ -178,9 +178,14 @@ def test_a_heads_decision_settles_the_round_and_the_labs_own_checker_isnt_the_ri
         app.state.tasks.give(cx, "kobby", labx["id"], "claude-2", "Check it.", tests[a["id"]])
     app.state.nights.tick()
     assert any(t["checks"] == tests[a["id"]] for t in open_tasks(app, labx["id"], "gpt"))   # the rival is still given
+    with app.state.store.tx() as cx:                                                # its test asked kobby something, still open
+        q = cx.execute("INSERT INTO task_notes(task,lab,by,kind,text,at,blocking,ask_for) VALUES (?,?,?,?,?,?,?,?)",
+                       (tests[b["id"]], labx["id"], "claude", "ask", "Which seed?", 1.0, 1, "kobby")).lastrowid
     c.post(f"/hypotheses/{b['id']}/decide", headers=H(kobby), json={"status": "falsified", "reason": "Known artifact."})
-    with app.state.store.ro() as cx:
+    with app.state.store.tx() as cx:
         assert app.state.nights._settled(cx, b["id"])                               # the head decided: settled, its test taken back
+        r = cx.execute("SELECT closed, effect FROM task_notes WHERE id=?", (q,)).fetchone()
+        assert r["closed"] and r["effect"]                                          # its question closed with why, never silently
 
 
 def test_the_duplicate_check_reads_word_order():

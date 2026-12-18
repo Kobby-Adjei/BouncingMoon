@@ -86,11 +86,19 @@ class Questions:
             runs = []
             if c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
                 runs += [(x["task"], x["created"], x["id"]) for x in c.execute(
-                    "SELECT id, task, created FROM experiments WHERE thread=? AND task IS NOT NULL", (lab["thread"],))]
+                    "SELECT id, task, created FROM experiments WHERE thread=? AND task IN (SELECT id FROM lab_tasks WHERE lab=?)", (lab["thread"], lid))]
             if c.execute("SELECT 1 FROM sqlite_master WHERE name='code_runs'").fetchone():
                 runs += [(x["task"], x["created"], f"code_run:{x['id']}") for x in c.execute(
                     "SELECT id, task, created FROM code_runs WHERE lab=? AND task IS NOT NULL", (lid,))]
             out, kept = [], {}
+
+            def follow(t):                             # taken back and given on (tasks.move): the work's answer is where it went
+                for _ in range(10):
+                    m = t["moved_to"] if "moved_to" in t.keys() else None
+                    if t["status"] != "dropped" or not m or m not in tasks or m in hidden:
+                        break
+                    t = tasks[m]
+                return t
 
             def put(item):
                 out.append(item)
@@ -107,21 +115,23 @@ class Questions:
                     k = (" ".join(r["text"].split()), round(r["at"], 3))
                     if k in kept:
                         out.remove(kept[k])
-                    x = self.one(t, rows, r["at"], r["id"], chain, runs, seen.get(f"n{r['id']}", since), now)
+                    w = follow(t)
+                    x = self.one(w, rows if w is t else said.get(w["id"], []), r["at"], r["id"], chain, runs, seen.get(f"n{r['id']}", since), now)
                     x.update(key=f"n{r['id']}", kind="note", text=clip(r["text"], TEXT_MAX), at=r["at"], read=r["delivered"],
                              on=clip(t["what"], 140))
                     kept[k] = x
                     put(x)
             # (b) tasks the person gave from the Ask box, in their own words
             for t in tasks.values():
-                if t["giver"] != me or t["id"] in hidden or t["kind"] == "signoff" or t["status"] == "dropped" and not t["result"]:
+                if t["giver"] != me or t["id"] in hidden or t["kind"] == "signoff" or t["status"] == "dropped" and not t["result"] and follow(t) is t:
                     continue
                 if ("purpose" in t.keys() and t["purpose"]) or ("run" in t.keys() and t["run"]) or not self.asking(t["what"], None):
                     continue
                 rows = said.get(t["id"], [])
                 if any(r["kind"] == "note" and r["by"] == me and (r["effect"] or "").startswith("from ") for r in rows):
                     continue                           # given on with a note from another task: the note is the question
-                x = self.one(t, rows, t["created"], None, chain, runs, seen.get(f"t{t['id']}", since), now)
+                w = follow(t)
+                x = self.one(w, rows if w is t else said.get(w["id"], []), t["created"], None, chain, runs, seen.get(f"t{t['id']}", since), now)
                 x.update(key=f"t{t['id']}", kind="given", text=clip(t["what"], TEXT_MAX), at=t["created"], read=t["started"], on=None)
                 put(x)
             # an agent's question to the person that it went ahead without: kept here too, to answer or change

@@ -1719,7 +1719,7 @@ function questionsSheet(key) {
       no ? `on cell [${no}]` : null].filter(Boolean).join(" · ");
     const line = x.kind === "agent_ask" && x.state === "went_ahead" ? `${nm(x.owner)} went ahead: ${x.went_ahead}` : x.said || (ans ? ans.text : "");
     return h("button", { class: "yq-item" + (x.key === pick ? " on" : ""), type: "button", "data-k": "yq-" + x.key, "aria-current": x.key === pick ? "true" : null,
-      onclick: () => { pick = x.key; openEarlier = false; bodyEl.classList.add("one"); paint(true); } },
+      onclick: () => { pick = x.key; openEarlier = false; bodyEl.classList.add("one"); paint(true); if (getComputedStyle(list).display === "none") back.focus({ preventScroll: true }); } },
       h("span", { class: "yq-q", text: `“${x.text}”` }), qsState(x, fresh.has(x.key)),
       line ? h("span", { class: "yq-a", text: line.replace(/\n\s*(?:[-*•]|\d+[.)])\s+/g, " ").replace(/\s+/g, " ") }) : null, h("span", { class: "yq-m", text: meta }));
   }
@@ -3620,7 +3620,7 @@ function needWords(c, held) {
   const q = openAsks(c).slice(-1)[0];
   if (c.closing_ask && !q) return ["Needs you", `${nm(c.by)} ${(c.closing_ask.choices || []).length ? "asks you to choose" : "proposes"}: ${c.closing_ask.text.replace(/^Needs from you:\s*/i, "")}`];
   if (q && held && q.to === ME.handle) return ["Needs you", `${nm(c.by)} asks you: “${q.text}”`];    // the question stays here; its buttons are above
-  if (q) return q.to === ME.handle ? ["Needs you", q.blocking ? "your answer, below. It waits for it." : "your answer, below. It carries on meanwhile."] : ["Waiting", `on ${nm(q.to)}'s answer.`];
+  if (q) return q.to === ME.handle ? ["Needs you", q.went_ahead ? "your answer, below. It went ahead without it." : "your answer, below. It waits for it."] : ["Waiting", `on ${nm(q.to)}'s answer.`];
   return ["Needs you", c.narration.outcome || ""];
 }
 function sayBlock(c, side, held) {
@@ -5668,7 +5668,7 @@ function replyPlan(c, to, text) {
   if (other) return c.status === "done" ? [`Give to ${other}`, `${other} does it again, with your note. ${w}'s work stays.`]
     : [`Give to ${other}`, `${other} gets this task, with your note. It's taken back from ${w}.`];
   if (q.length) return ["Answer", c.status === "done" ? `${w} asked: your answer goes back to it with the task, if it can still take it up.`
-    : `${w} asked: it gets your answer ${q[q.length - 1].blocking ? "and carries on" : "with its next step"}.`];
+    : `${w} asked: it gets your answer ${q[q.length - 1].went_ahead ? "as a correction, and redoes what depended on it" : "and carries on"}.`];
   if (c.status === "waiting") return ["Add to the task", `${w} reads it with the task when it starts.`];
   if (c.status === "working") return ["Send", who(c.by).person ? `${w} sees it on the task.` : c.reach === "asks" ? `${w} reads it the next time it checks BouncingMoon.` : `${w} reads it on its next step, while it works.`];
   if (c.status === "stuck") return /\?\s*$/.test(text || "") ? ["Ask", `It goes back to ${w} with your question.`] : ["Try again", `${w} tries again, with your note.`];
@@ -5680,7 +5680,7 @@ function threadItem(c, x, can) {
     const mine = can && x.open && asksLive(c);
     return h("li", { class: "tmsg ask" + (x.open ? " open" : "") },
       h("div", { class: "thead" }, h("b", { text: `${nm(x.by)} asks ${x.to === ME.handle ? "you" : nm(x.to)}` }), t,
-        x.open ? h("span", { class: x.to === ME.handle ? "need" : "dim", text: x.went_ahead ? "went ahead without the answer" : x.blocking ? "waits for the answer" : "carries on meanwhile" })
+        x.open ? h("span", { class: x.to === ME.handle ? "need" : "dim", text: x.went_ahead ? "went ahead without the answer" : "waits for the answer" })
           : !x.answer ? h("span", { class: "dim", text: x.effect && /^closed without an answer/.test(x.effect) ? x.effect.replace(/^closed without an answer: /, "closed without an answer, ") : "closed without an answer" }) : null),
       h("p", { class: "ttext" }, ...tidy(x.text)),
       x.went_ahead ? h("p", { class: "tmeta", "data-k": "went-" + x.id, text: `${nm(x.by)} went ahead without ${x.to === ME.handle ? "your" : nm(x.to) + "'s"} answer: ${x.went_ahead}` }) : null,
