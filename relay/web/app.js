@@ -88,6 +88,13 @@ const IC = {
   need: () => i16(s("circle", { cx: "8", cy: "8", r: "3.6", fill: "currentColor", stroke: "none" })),      // blue: needs you
   wait: () => i16(s("circle", { cx: "8", cy: "8", r: "4" })),                                                // grey: waits
   work: () => i16(s("circle", { cx: "8", cy: "8", r: "5", "stroke-dasharray": "2.2 2.4" })),                 // amber: working now
+  // the report's reader: listen (headphones), a note (a speech bubble with +), versions (a clock turning back), back, send, a link
+  listen: () => i16(s("path", { d: "M2.8 10V8a5.2 5.2 0 0 1 10.4 0v2" }), s("rect", { x: "2.2", y: "9.4", width: "2.8", height: "4.4", rx: "1" }), s("rect", { x: "11", y: "9.4", width: "2.8", height: "4.4", rx: "1" })),
+  note: p16("M2.5 3h11v7.6H7l-3 2.6v-2.6H2.5z", "M8 4.9v3.8M6.1 6.8h3.8"),
+  history: p16("M2.8 8a5.2 5.2 0 1 0 1.5-3.7", "M2.5 2.6v2.6h2.6M8 5.2V8l2 1.4"),
+  chevL: p16("M10 3.5L5.5 8l4.5 4.5"),
+  send: p16("M2.5 8h9M8 4.2L11.8 8 8 11.8"),
+  link: p16("M6.8 9.2a2.6 2.6 0 0 0 3.7 0l2-2a2.6 2.6 0 0 0-3.7-3.7l-.8.8", "M9.2 6.8a2.6 2.6 0 0 0-3.7 0l-2 2a2.6 2.6 0 0 0 3.7 3.7l.8-.8"),
 };
 
 // ---- the theme: the system's by default, or the one picked in View › Theme (theme.js applies it before the first paint)
@@ -260,7 +267,7 @@ let toastEl = null, toastTimer = null;
 function toast(text, act) {
   if (!act) act = limitAct(text);
   if (!toastEl) toastEl = h("div", { class: "toast", role: "status", "aria-live": "polite" });
-  const host = [...document.querySelectorAll("dialog[open]")].pop() || document.body;   // a sheet hides what is outside it
+  const host = [...document.querySelectorAll("dialog[open]")].pop() || document.querySelector("body > .reader") || document.body;   // a sheet (or the report's reader) hides what is outside it
   if (toastEl.parentNode !== host) host.append(toastEl);
   fill(toastEl, h("span", { text }), act ? h("button", { class: "tact", type: "button", "data-k": "toast-act", onclick: () => { toastEl.hidden = true; act.run(); } }, act.label) : null);
   toastEl.hidden = false;
@@ -426,7 +433,7 @@ const liveSheets = new Set();
 function sheet({ title, body, yes, run, validate, no = "Cancel", wide = false, full = false, danger = false, busy, onDraw, pinned = false }) {
   return new Promise((done) => {
     const err = h("p", { class: "err", role: "alert" });
-    const go = yes ? h("button", { class: "btn primary" + (danger ? " danger" : ""), type: "submit" }, yes) : null;
+    const go = yes ? h("button", { class: "btn primary" + (danger ? " danger" : ""), type: "submit" }, yes) : null, saves = yes === "Save";
     const titleId = `sheet-title-${++uid}`;
     const d = h("dialog", { class: "sheet" + (full ? " full" : wide ? " wide" : "") + (pinned ? " pinned" : ""), "aria-labelledby": titleId });
     let result = null, sending = false;        // sending: Escape, ✕ and Cancel wait (closing then would look like a cancel, and isn't)
@@ -435,10 +442,12 @@ function sheet({ title, body, yes, run, validate, no = "Cancel", wide = false, f
       if (go.disabled) return;
       err.textContent = "";
       if (validate && !validate()) return;
-      go.disabled = true; sending = true; if (busy) go.textContent = busy;
+      go.disabled = true; sending = true; if (saves) go.classList.add("saving"); if (busy) fill(go, saves ? h("span", { class: "savespin", "aria-hidden": "true" }) : null, busy);
       const free = setTimeout(() => { sending = false; }, 20000);        // a request that hangs never traps you in the sheet
-      try { result = run ? ((await run()) ?? true) : true; sending = false; clearTimeout(free); if (run && LAB) await refresh(true); d.close(); }      // what it did is in the notebook when the sheet closes: its caller reads nothing again
-      catch (x) { sending = false; clearTimeout(free); err.textContent = x.message || "That didn't work."; err.classList.toggle("ok", !!x.keep); go.disabled = false; go.textContent = x.keep ? "Confirm" : yes; }
+      try { result = run ? ((await run()) ?? true) : true;
+        if (saves && !stillMotion()) { go.classList.replace("saving", "saved"); fill(go, IC.check(), "Saved"); await sleep(450); }     // a Save answers: a tick, then the sheet goes
+        sending = false; clearTimeout(free); if (run && LAB) await refresh(true); d.close(); }      // what it did is in the notebook when the sheet closes: its caller reads nothing again
+      catch (x) { sending = false; clearTimeout(free); err.textContent = x.message || "That didn't work."; err.classList.toggle("ok", !!x.keep); go.disabled = false; go.classList.remove("saving"); go.textContent = x.keep ? "Confirm" : yes; }
     } } : null,
       h("div", { class: "shead" }, h("h2", { id: titleId, text: title }),
         h("button", { class: "x", type: "button", "aria-label": "Close", title: "Close", onclick: () => { if (!sending) d.close(); } }, IC.x())),
@@ -1325,17 +1334,25 @@ async function route() {
     ui.viewer = parts[2] === "proof" && parts[3] ? { kind: "proof", id: decodeURIComponent(parts[3]) }
       : parts[2] === "paper" && parts[3] ? { kind: "paper", id: decodeURIComponent(parts[3]) }
       : parts[2] === "compare" && parts[3] && parts[4] ? { kind: "compare", id: `${decodeURIComponent(parts[3])}|${decodeURIComponent(parts[4])}`, a: decodeURIComponent(parts[3]), b: decodeURIComponent(parts[4]) } : null;
+    // a link to words in the report (Copy link in its reader): the notebook, then the report open at them
+    const rpLink = parts[2] === "report" && parts[3] ? { id: decodeURIComponent(parts[3]), at: parts[4] ? safeDecode(parts.slice(4).join("/")) : null } : null;
     const chainNow = parts[2] === "chain";
     if (chainNow !== !!ui.chain) { ui.chain = chainNow; ui.chainData = null; ui.chainJson = ""; }
     if (chainNow) loadChain(id);
-    if (LAB === id && NB) { draw(); goTarget(); return showViewer(); }
-    return openNotebook(id).then(goTarget);
+    if (LAB === id && NB) { draw(); goTarget(); if (rpLink) openReportAt(rpLink); return showViewer(); }
+    return openNotebook(id).then(goTarget).then(() => { if (rpLink && LAB === id) openReportAt(rpLink); });
   }
   // no notebook named: the one last open, else the newest, else a blank one
   try { LABS = await api("GET", "/labs"); } catch (x) { if (x.status === 401) return; LABS = []; }
   const last = store.last();
   const pick = LABS.find((l) => l.id === last) || LABS[0];
   go(pick ? `n/${pick.id}` : "new", true);
+}
+const safeDecode = (x) => { try { return decodeURIComponent(x); } catch { return x; } };
+function openReportAt({ id, at }) {
+  if (document.querySelector("body > .reader")) return;
+  const f = (ui.data || []).find((x) => x.id === id) || { id, name: "report.md" };
+  openReport(f, false, { at });
 }
 async function openNotebook(id) {
   stopLive();
@@ -2697,7 +2714,7 @@ function draw(opts) {
   holdAnchor(anchor);
   keepSeen();
   pressing();
-  requestAnimationFrame(() => { if (follow) toEnd(); countNew(); ui.spot = workSpot(); placeNow(); needInSight(); measureAsk(); markQuotes(); });
+  requestAnimationFrame(() => { if (follow) toEnd(); countNew(); ui.spot = workSpot(); placeNow(); needInSight(); measureAsk(); markQuotes(); moments(); });
   for (const fn of liveSheets) try { fn(); } catch {}
   if (document.activeElement === act && act !== document.body) return;          // the focus never left: nothing to give back
   if (keepFind) { const f = $("find"); if (f) { f.focus(); f.setSelectionRange(...keepFind); } }
@@ -2838,6 +2855,7 @@ function patch(parent, kids, apply, doomed) {
     if (!o) return nw;
     pool.delete(key);
     if (o === nw || o.isEqualNode(nw)) return o;
+    if (momentPlaying.has(o)) return o;               // a result moving as it arrives stays until it's done (then it is drawn again)
     if (walkable(o) && walkable(nw) && o.tagName === nw.tagName) {
       patch(o, [...nw.childNodes], apply, doomed);
       if (apply) { for (const a of [...o.attributes]) if (!nw.hasAttribute(a.name)) o.removeAttribute(a.name); for (const a of [...nw.attributes]) if (o.getAttribute(a.name) !== a.value) o.setAttribute(a.name, a.value); }
@@ -2852,13 +2870,14 @@ function patch(parent, kids, apply, doomed) {
   for (const o of old) if (!stay.has(o)) o.remove();        // what goes, first: then nothing that stays has to move
   out.forEach((nd, i) => { if (parent.childNodes[i] !== nd) parent.insertBefore(nd, parent.childNodes[i] || null); });
 }
-// is the reader using something a redraw would take away: a selection in it, a field being typed in, a menu opened from it?
+// is the reader using something a redraw would take away: a selection in it, a field being typed in, a menu opened from it,
+// a result moving as it arrives?
 function inUse(doomed) {
   if (!doomed.length) return false;
   const sel = getSelection(), held = sel && sel.rangeCount && !sel.isCollapsed ? [sel.anchorNode, sel.focusNode] : [];
   const act = document.activeElement, typing = act && act !== document.body && (act.isContentEditable || /^(INPUT|TEXTAREA)$/.test(act.tagName) || act.tagName === "IFRAME") ? act : null;     // an iframe: a drawing in use
   const menuFrom = openMenu && openMenu.btn;
-  return doomed.some((o) => held.some((x) => x && o.contains(x)) || (typing && o.contains(typing)) || (menuFrom && o.contains(menuFrom)));
+  return doomed.some((o) => held.some((x) => x && o.contains(x)) || (typing && o.contains(typing)) || (menuFrom && o.contains(menuFrom)) || [...momentPlaying].some((m) => o.contains(m)));
 }
 // a live update that waited: try again once the selection is let go, the field is left or the menu closes
 function retryDraw() { if (!pendingDraw) return; clearTimeout(retryTimer); retryTimer = setTimeout(() => { if (pendingDraw && NB) draw({ live: true }); }, 250); }
@@ -3490,13 +3509,38 @@ function rpAsking(st) {
   return h("p", { class: "rpasking", "data-k": "report-asking" }, h("span", { class: `yq-dot ${tone}`, "aria-hidden": "true" }), words, " · ",
     h("button", { class: "link", type: "button", "data-k": "report-asking-go", onclick: () => jump(`t${a.task}`) }, "Go to the task"));
 }
-// Listen: the report read aloud with your own ElevenLabs key (Keys); without one, the button says so and opens Keys
-function listenButton(f, st, cls = "btn", k = "report-listen") {
-  const l = st && st.listen, ready = l && l.status === "ready", keyless = l && !l.key && !ready && l.status !== "making";
-  return h("button", { class: cls, type: "button", "data-k": k, onclick: () => {
-    if (keyless) openKeys("elevenlabs", true).then(() => rpFresh(f));
-    else openReport(f, false, { listen: true });
-  } }, keyless ? "Add your ElevenLabs key to listen" : [IC.play(), "Listen"]);
+// Read, then Listen and Ask for changes as icons (each word in its title, its aria-label and a tip on hover); PDF, the
+// downloads and How did it go? under one ⋯. Listen with no ElevenLabs key of yours says so and opens Keys
+const tipIb = (icon, word, props = {}) => ib(icon, word, { "data-tip": word, ...props });
+function listenIcon(f, st, k = "report-listen") {
+  const l = st && st.listen, ready = l && l.status === "ready", keyless = !!(l && !l.key && !ready && l.status !== "making");
+  return tipIb(IC.listen, keyless ? "Listen: add your ElevenLabs key first" : "Listen", { "data-k": k,
+    onclick: () => keyless ? openKeys("elevenlabs", true).then(() => rpFresh(f)) : openReport(f, false, { listen: true }) });
+}
+// the runs a report names (ex_…, code_run:N), each counted once
+const RUNS_RX = /\b(?:ex_[0-9a-f]{4,}|code_run:\d+)\b/g;
+const runsCited = (text) => new Set(String(text || "").match(RUNS_RX) || []).size;
+// where the notebook's ideas stand, as the report's byline says it: a dot and its words (green held up, red didn't hold)
+function ideasWord() {
+  if (!NB) return [];
+  const judged = new Set(NB.cells.filter((c) => c.kind === "verdict").map((c) => c.idea));
+  let held = 0, not = 0;
+  for (const x of NB.ideas || []) { if (!judged.has(x.id)) continue; const t = standing(x)[1]; if (t === "ok") held++; else if (t === "no") not++; }
+  const one = (tone, words) => h("span", { class: "rpstate" }, h("span", { class: "rdot " + tone, "aria-hidden": "true" }), words);
+  return [held ? one("ok", `${held} held up`) : null, not ? one("fail", `${not} didn't hold`) : null].filter(Boolean);
+}
+const rpTexts = new Map();         // a report's words, read once per file: its title and the runs it cites
+// who wrote it, which version and when, the runs it cites and where its ideas stand. `cell`: the version's line says what
+// changed, and the one before is one press away (in the reader both are in the version control at the top)
+function rpByline(f, st, cell) {
+  const lead = (st && st.lead) || f.from || null, ver = (st && st.version) || f.version || 1, txt = rpTexts.get(f.id), runs = txt ? runsCited(txt) : 0;
+  const sep = () => h("span", { class: "k", text: " · " });
+  const version = ver > 1 ? h("span", { "data-k": "report-version" }, h("b", { text: `Version ${ver}` }), ` · ${ago(f.time)}`,
+    cell && st && st.changed ? [" · what changed: ", h("span", { class: "rpchanged", text: st.changed })] : null, ...(cell ? olderVersions(st) : []))
+    : h("span", { text: ago(f.time) });
+  const tail = [runs ? h("span", { text: `${plural(runs, "run")} cited` }) : null, ...(LAB === (f.lab || LAB) ? ideasWord() : [])].filter(Boolean);
+  return h("p", { class: "rpby", "data-k": cell ? "report-byline" : "reader-byline" }, lead ? [avatar(lead, "sm"), h("b", { class: "rplead", text: nm(lead) }), sep()] : null,
+    version, ...tail.flatMap((x) => [sep(), x]));
 }
 function reportCell() {
   if (!NB) return null;
@@ -3504,23 +3548,20 @@ function reportCell() {
   if (!f && !last) return null;
   if (f && !reportTitles.has(f.id)) {
     reportTitles.set(f.id, null);
-    fileText(f).then((t) => { const m = t.match(/^#\s+(.+)$/m); reportTitles.set(f.id, m ? m[1].trim() : null); draw(); }).catch(() => {});
+    fileText(f).then((t) => { const m = t.match(/^#\s+(.+)$/m); reportTitles.set(f.id, m ? m[1].trim() : null); rpTexts.set(f.id, t); draw(); }).catch(() => {});
   }
   const lead = leadOf(), writing = !f && NB.cells.find((k) => k.kind === "task" && k.purpose === "report" && ["waiting", "working", "stuck"].includes(k.status));
-  const st = f ? reportState(f) : null, member = isPerson() && NB.me.member, ver = st ? st.version : f && f.version || 1;
-  // version 2 on: which version, when, and the lead's own line on what changed; the one before is one press away
-  const line = f && ver > 1 ? h("p", { class: "rpver", "data-k": "report-version" }, h("b", { text: `Version ${ver}` }), ` · ${ago(f.time)}`,
-    st && st.changed ? [" · what changed: ", h("span", { class: "rpchanged", text: st.changed })] : null, ...olderVersions(st))
-    : f ? h("p", { class: "dim", text: `${f.from ? nm(f.from) + " · " : ""}${ago(f.time)}` }) : null;
+  const st = f ? reportState(f) : null, member = isPerson() && NB.me.member;
+  const more = (e) => { const b = e.currentTarget;
+    menu(b, [{ label: "PDF", run: () => openReport(f, true) }, { label: "Download", about: "Markdown", run: () => downloadFile(f, b) },
+      html ? { label: "Download web page", run: () => downloadFile(html, b) } : null,
+      isPerson() ? "-" : null, isPerson() ? { label: "How did it go?", run: () => feedbackSheet("report", "How did this notebook go?") } : null].filter(Boolean)); };
   const kids = f ? [h("p", { class: "rpkick", text: "Report" }), h("h2", { class: "rptitle", text: reportTitles.get(f.id) || NB.lab.question || NB.lab.name }),
-    line, rpAsking(st),
-    h("div", { class: "row" }, h("button", { class: "btn primary", type: "button", "data-k": "report-read", onclick: () => openReport(f) }, "Read"),
-      member && st && !st.asking && st.lead ? h("button", { class: "btn", type: "button", "data-k": "report-changes", onclick: () => askChanges(f, st) }, "Ask for changes") : null,
-      member && st ? listenButton(f, st) : null,
-      h("button", { class: "btn", type: "button", "data-k": "report-pdf", onclick: () => openReport(f, true) }, "PDF"),
-      h("button", { class: "btn", type: "button", "data-k": "report-md", onclick: (e) => downloadFile(f, e.currentTarget) }, "Download"),
-      html ? h("button", { class: "btn", type: "button", "data-k": "report-html", onclick: (e) => downloadFile(html, e.currentTarget) }, "Download HTML") : null,
-      isPerson() ? h("button", { class: "link", type: "button", "data-k": "report-feedback", onclick: () => feedbackSheet("report", "How did this notebook go?") }, "How did it go?") : null),
+    rpByline(f, st, true), rpAsking(st),
+    h("div", { class: "row rprow" }, h("button", { class: "btn primary", type: "button", "data-k": "report-read", onclick: () => openReport(f) }, "Read"),
+      member && st ? listenIcon(f, st) : null,
+      member && st && !st.asking && st.lead ? tipIb(IC.note, "Ask for changes", { "data-k": "report-changes", onclick: () => askChanges(f, st) }) : null,
+      tipIb(IC.more, "More: PDF, downloads", { "data-k": "report-more", "aria-haspopup": "menu", onclick: more })),
     isPerson() && NB.me.member ? h("div", { class: "sub-rpfoot" },
       h("span", { class: "dim", text: "Branch the next question cleanly without cluttering this notebook." }),
       h("button", { class: "btn small", type: "button", "data-k": "report-subnotebook", onclick: () => startSubnotebookSheet(null) }, branchIcon(), " Start a subnotebook…")) : null]
@@ -3627,55 +3668,92 @@ function reportShareSheet(f) {
   paint();
   return sheet({ title: "Share report", body, yes: null, no: "Done" });
 }
+// The reader: contents on the left (the section being read marked), the report in the middle, your notes in the right
+// margin beside their sentences with what else should change under them, and the player along the bottom with the whole
+// report as a waveform. Select words for Note, Read from here or Copy link.
 async function openReport(f, print, opts = {}) {
   let text;
   try { text = await fileText(f); } catch (x) { toast(x.message); return; }
+  rpTexts.set(f.id, text);
   let then = null;
   const lab = f.lab || LAB, here = !f.lab || f.lab === LAB;
   if (lab && f.time && /!\[/.test(text)) { try { then = (await api("GET", `/labs/${enc(lab)}/files?at=${f.time}`)).files; } catch {} }
   // in this notebook, for a person in it: its versions, its lead, changes being made, and its audio (relay/report.py)
   let st = null;
   if (here && !print && NB && isPerson() && NB.me.member) { try { st = await api("GET", `/labs/${enc(LAB)}/report?file=${enc(f.id)}`); } catch {} }
-  const cur = here && NB ? reportFile() : null, newest = !!(cur && cur.id === f.id);
+  const cur = here && NB ? reportFile() : null, newest = !!(cur && cur.id === f.id), html = here && NB ? reportHtmlFile(f) : null;
   const ver = (st && st.version) || f.version || 1;
   let canAsk = !!(st && newest && st.lead && !st.asking);           // changes are asked of the newest version only
   const back = document.activeElement;
   const nodes = [...mdNodes(text, then)];
   nodes.forEach((n, i) => { if (n && n.setAttribute) n.setAttribute("data-b", String(i)); });     // the hub's spoken parts point here
-  const art = h("article", { class: "rdbody" }, ...nodes,
+  const title = nodes[0] && nodes[0].tagName === "H1" ? nodes[0] : null;
+  const art = h("article", { class: "rdbody" }, ...(title ? [title, rpByline(f, st, false), ...nodes.slice(1)] : [rpByline(f, st, false), ...nodes]),
     h("footer", { class: "rdmade" }, ICON.mark(22), h("span", null, "Created with ", h("a", { href: "https://bouncingmoon.space", target: "_blank", rel: "noopener noreferrer", text: "BouncingMoon" })),
       h("span", { class: "dim", text: new Date((f.time || Date.now() / 1000) * 1000).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" }) })),
     isPerson() ? h("p", { class: "rdask" }, h("button", { class: "link", type: "button", "data-k": "reader-feedback", onclick: async (e) => { const b = e.currentTarget;
       if (await feedbackSheet("report", "How did this notebook go?")) { b.textContent = "Thank you. It went to whoever runs this hub."; b.disabled = true; } } }, "How did this notebook go? Tell us")) : null);
-  const side = h("aside", { class: "rdside", "aria-label": "Changes to the report", "data-k": "reader-side", hidden: true });
+  // the contents: the report's own headings (the words before the first one are its summary)
+  const heads = nodes.filter((n) => n && /^H[23]$/.test(n.tagName));
+  const intro = heads.length && nodes.indexOf(heads[0]) > (title ? 1 : 0);
+  const secs = [...(intro ? [{ el: title || nodes[0], name: "Summary", sub: false }] : []), ...heads.map((el) => ({ el, name: el.textContent.trim(), sub: el.tagName === "H3" }))];
+  const toc = h("nav", { class: "rdtoc", "aria-label": "Contents", "data-k": "reader-toc" }, h("div", { class: "rdtoc-in" }, h("p", { class: "rdtoc-h", text: "Contents" }),
+    ...secs.map((x, i) => (x.a = h("a", { href: "#", class: x.sub ? "sub" : null, "data-k": "reader-toc-" + i, onclick: (e) => { e.preventDefault(); toEl(x.el); } },
+      h("span", { text: x.name }), h("span", { class: "eq", "aria-hidden": "true" }, h("i"), h("i"), h("i")))))));
+  const margin = h("aside", { class: "rdmargin", "aria-label": `Notes for ${st && st.lead ? nm(st.lead) : "the lead"}`, "data-k": "reader-side" });
+  const grid = h("div", { class: "rdgrid" + (secs.length ? "" : " notoc") }, toc, h("div", { class: "rdcol" }, art), margin);
   const player = h("div", { class: "rdplay", role: "group", "aria-label": "Read aloud", "data-k": "reader-player", hidden: true });
-  const askBtn = canAsk ? h("button", { class: "btn small", type: "button", "data-k": "reader-changes", onclick: () => notes.open() }, "Ask for changes") : null;
-  // Listen: here, in this reader; with no ElevenLabs key of yours, it says so and opens Keys
+  // the top bar: back, where you are, the version (its list one press away), then icons only, each with its word
   const l = st && st.listen;
   let keyless = !!(l && !l.key && l.status !== "ready" && l.status !== "making");
-  const listenBtn = st ? h("button", { class: "btn small", type: "button", "data-k": "reader-listen", onclick: async () => {
-    if (!keyless) return voice.start();
+  const listenB = st ? tipIb(IC.listen, keyless ? "Listen: add your ElevenLabs key first" : "Listen", { "data-k": "reader-listen", onclick: async () => {
+    if (!keyless) return voice.toggle();
     await openKeys("elevenlabs", true);
     try { const y = await api("GET", `/labs/${enc(LAB)}/report?file=${enc(f.id)}`); keyless = !y.listen.key && y.listen.status !== "ready"; } catch {}
-    if (!keyless) fill(listenBtn, IC.play(), "Listen");
+    if (!keyless) { listenB.title = "Listen"; listenB.setAttribute("aria-label", "Listen"); listenB.dataset.tip = "Listen"; }
     rpFresh(f);
-  } }, keyless ? "Add your ElevenLabs key to listen" : [IC.play(), "Listen"]) : null;
-  const noteBtn = h("button", { class: "btn small primary rdnotebtn", type: "button", "data-k": "reader-add-note", hidden: true,
-    onpointerdown: (e) => e.preventDefault(), onclick: () => notes.draft() }, "Add a note");
-  const close = () => { voice.stop(); notes.off(); box.remove(); document.removeEventListener("keydown", esc, true); if (back && back.focus) back.focus({ preventScroll: true }); };
-  const esc = (e) => { if (e.key === "Escape") { e.preventDefault(); if (!noteBtn.hidden) { noteBtn.hidden = true; getSelection().removeAllRanges(); } else close(); } };
+  } }) : null;
+  const badge = h("span", { class: "rdbadge", "aria-hidden": "true", hidden: true });
+  const noteB = canAsk || (st && st.asking) ? tipIb(IC.note, "Ask for changes", { "data-k": "reader-changes", onclick: () => notes.open() }) : null;
+  if (noteB) noteB.append(badge);
+  const others = [cur && !newest ? { id: cur.id, name: cur.name, time: cur.time, version: cur.version, top: true } : null, ...((st && st.older) || [])].filter(Boolean);
+  const verB = ver > 1 || others.length ? h("button", { class: "rdver", type: "button", "data-k": "reader-version", "aria-haspopup": "menu", title: "Versions",
+    onclick: (e) => menu(e.currentTarget, [{ label: `Version ${ver}`, about: ago(f.time), check: true, run: () => {} },
+      ...others.map((x) => ({ label: `Version ${x.version || 1}${x.top ? " · newest" : ""}`, about: ago(x.time), check: false, run: () => { close(); openReport(x); } }))]) },
+    IC.history(), h("span", { class: "rdvert", text: `Version ${ver}` + (newest && st && st.changed ? ` · what changed: ${st.changed}` : !newest && cur ? " · an earlier version" : "") })) : null;
+  const dl = tipIb(IC.down, "Download: PDF, Markdown, web page", { "data-k": "reader-download", "aria-haspopup": "menu", onclick: (e) => { const b = e.currentTarget;
+    menu(b, [{ label: "PDF", run: () => window.print() }, { label: "Markdown", run: () => saveFile(text, f.name || "report.md", "text/markdown") },
+      html ? { label: "Web page", run: () => downloadFile(html, b) } : null].filter(Boolean)); } });
+  const close = () => { voice.stop(); notes.off(); sel.off(); off.forEach((x) => x()); box.remove(); document.removeEventListener("keydown", esc, true);
+    if (/^#n\/[^/]+\/report\//.test(location.hash)) history.replaceState(null, "", "#n/" + enc(LAB));
+    if (back && back.isConnected && back.focus) back.focus({ preventScroll: true }); };
+  const esc = (e) => { if (e.key !== "Escape" || document.querySelector("dialog[open]") || openMenu) return;
+    e.preventDefault(); if (sel.shown()) sel.hide(); else if (notes.sheet()) notes.shut(); else close(); };
   const box = h("div", { class: "reader", role: "dialog", "aria-modal": "true", "aria-label": "Report" },
-    h("div", { class: "rdbar" }, h("span", { class: "rdname", text: f.name + (ver > 1 || (st && st.older && st.older.length) || f.version ? ` · version ${ver}` : "") }),
-      player, askBtn, listenBtn,
-      h("button", { class: "btn small", type: "button", "data-k": "reader-pdf", onclick: () => window.print() }, "PDF"),
-      h("button", { class: "btn small", type: "button", "data-k": "reader-md", onclick: () => saveFile(text, f.name || "report.md", "text/markdown") }, "Download"),
-      here && isHead() ? h("button", { class: "btn small", type: "button", "data-k": "reader-share", onclick: () => reportShareSheet(f) }, "Share") : null,
-      h("button", { class: "btn small", type: "button", "data-k": "reader-close", onclick: close }, "Close")),
-    h("div", { class: "rdwrap" }, art, side), noteBtn);
-  const notes = readerNotes({ f, st, art, side, noteBtn, ok: () => canAsk, sent: () => { canAsk = false; if (askBtn) askBtn.remove(); } });
-  const voice = readerVoice({ f, art, player, box, button: listenBtn });
+    h("div", { class: "rdbar" }, tipIb(IC.chevL, "Back to the notebook", { "data-k": "reader-back", onclick: () => close() }),
+      h("div", { class: "rdcrumb" }, here && NB ? [h("span", { class: "rdnb", text: NB.lab.name }), h("span", { class: "k", "aria-hidden": "true", text: "/" })] : null, h("b", { text: "Report" })),
+      verB, h("span", { class: "grow" }), listenB, noteB, dl,
+      here && isHead() ? tipIb(IC.share, "Share", { "data-k": "reader-share", onclick: () => reportShareSheet(f) }) : null,
+      h("span", { class: "sep", "aria-hidden": "true" }), tipIb(IC.x, "Close", { "data-k": "reader-close", onclick: () => close() })),
+    grid, player);
+  const toEl = (el) => { const top = box.querySelector(".rdbar").getBoundingClientRect().bottom;
+    box.scrollBy({ top: el.getBoundingClientRect().top - top - 24, behavior: stillMotion() ? "instant" : "smooth" }); };
+  // the section you're in: by where you are on the page, and while it plays, by what is being read (with the equaliser)
+  const secAt = (el) => { let k = -1; secs.forEach((x, i) => { if (x.el === el || x.el.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) k = i; }); return k; };
+  let secNow = -2;
+  const markSec = (k) => { if (k === secNow) return; secNow = k; secs.forEach((x, i) => { x.a.classList.toggle("cur", i === k); if (i === k) x.a.setAttribute("aria-current", "true"); else x.a.removeAttribute("aria-current"); }); };
+  const bySight = () => { if (voice.playing()) return; const top = box.querySelector(".rdbar").getBoundingClientRect().bottom + 90;
+    let k = secs.length ? 0 : -1; secs.forEach((x, i) => { if (x.el.getBoundingClientRect().top < top) k = i; }); markSec(k); };
+  const off = [];
+  box.addEventListener("scroll", () => { bySight(); sel.place(); }, { passive: true });     // the bar stays over its words
+  const notes = readerNotes({ f, st, art, margin, box, badge, ok: () => canAsk, sent: () => { canAsk = false; }, onLayout: () => grid.classList.toggle("nomargin", !notes.has()) });
+  const voice = readerVoice({ f, st, art, player, box, listenB, secs, secAt,
+    onPart: (el) => { toc.classList.toggle("playing", voice.playing()); if (el) markSec(secAt(el)); else bySight(); } });
+  const sel = readerSelection({ f, art, box, here, canNote: () => canAsk, canHear: () => !!st && !keyless, note: (q) => notes.draft(q), hear: (el) => voice.from(el) });
   document.body.append(box);
   document.addEventListener("keydown", esc, true);
+  notes.paint();
+  bySight();
   box.querySelector('[data-k="reader-close"]').focus({ preventScroll: true });
   if (print) {
     const imgs = [...box.querySelectorAll(".rdfig img")];
@@ -3683,9 +3761,15 @@ async function openReport(f, print, opts = {}) {
       new Promise((ok) => setTimeout(ok, 4000))]);
     window.print();
   }
-  if (opts.listen && listenBtn && !keyless) voice.start();
+  if (opts.at) {                                       // a link to words in it: there, lit once
+    const map = textMap(art), i = map.all.indexOf(opts.at), r = i >= 0 ? rangeIn(map, i, i + opts.at.length) : null;
+    if (r) { const el = r.startContainer.parentElement; requestAnimationFrame(() => toEl(el)); if (marks()) { CSS.highlights.set("rdlink", new Highlight(r)); setTimeout(() => CSS.highlights.delete("rdlink"), 4000); } }
+  }
+  if (opts.listen && listenB && !keyless) voice.start();
+  else if (l && l.status === "ready") voice.prime();          // made already: the player is there, its audio loads on Play
   if (opts.changes && canAsk) notes.open();
 }
+const PHONE_READER = matchMedia("(max-width: 760px)");
 // ---- the reader's text as ranges: what the spoken words and the noted sentences mark, without changing the page
 function textMap(el) {
   const nodes = [], w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
@@ -3701,7 +3785,9 @@ function rangeIn(map, a, b) {
   return r;
 }
 const marks = () => window.CSS && CSS.highlights && typeof Highlight === "function";
-// ---- notes on sentences: select a sentence, Add a note, and it waits beside the report with your words until you send
+// where a quote is in the reader, as a range (the first place it is said)
+const quoteRange = (art, q) => { const map = textMap(art), i = map.all.indexOf(q); return i >= 0 ? rangeIn(map, i, i + q.length) : null; };
+// ---- notes on sentences: select a sentence, Note, and it waits in the margin beside it with your words until you send
 // them to the lead with whatever else should change (relay/report.py). Kept on this device per version until sent.
 const rpNotes = new Map();
 function notesOf(fid) {
@@ -3714,42 +3800,83 @@ async function sendChanges(fid, text) {
   rpNotes.set(fid, []); keepNotes(fid);
   return x;
 }
-// Ask for changes from the report cell: the Ask box at the bottom, pinned to the report (in the reader, its side panel)
+// Ask for changes from the report cell: the Ask box at the bottom, pinned to the report (in the reader, its margin)
 function askChanges(f, st) {
   if (!askNode || askLab !== LAB) return openReport(f, false, { changes: true });
   askState.report = { file: f.id, lead: st.lead };
   askState.pin = null; askState.asNew = null; askState.lock = null; ui.reply = null;
   askNode.paint(); askNode.ta.focus({ preventScroll: true });
 }
-function readerNotes({ f, st, art, side, noteBtn, ok, sent }) {
-  let quote = null, draft = null, said = null, shown = false;
+// a word flies from what sent it to the face it went to, and the face answers (only with motion on)
+function flyTo(from, face, words) {
+  if (!from || !face || stillMotion()) return Promise.resolve();
+  const a = from.getBoundingClientRect(), b = face.getBoundingClientRect();
+  const chip = h("div", { class: "flychip", "aria-hidden": "true", text: short(words || "Sent", 32) });
+  document.body.append(chip);
+  const x0 = a.left, y0 = a.top, x1 = b.left + b.width / 2 - 12, y1 = b.top;
+  return new Promise((ok) => {
+    const an = chip.animate([{ transform: `translate(${x0}px,${y0}px) scale(1)`, opacity: 1 }, { transform: `translate(${(x0 + x1) / 2}px,${Math.min(y0, y1) - 40}px) scale(.8)`, opacity: 1 },
+      { transform: `translate(${x1}px,${y1}px) scale(.2)`, opacity: 0 }], { duration: 650, easing: "cubic-bezier(.3,.7,.4,1)" });
+    an.onfinish = () => { chip.remove(); face.animate([{ transform: "scale(1)" }, { transform: "scale(1.25)", boxShadow: "0 0 0 2px var(--blue)" }, { transform: "scale(1)" }], { duration: 300 }); setTimeout(ok, 220); };
+  });
+}
+function readerNotes({ f, st, art, margin, box, badge, ok, sent, onLayout }) {
+  let draft = null, said = null, editing = -1, sheet = false;
   const lead = st && st.lead;
   const list = () => notesOf(f.id);
-  const ta = area({ rows: "3", maxlength: "4000", "data-k": "reader-changes-text", "aria-label": "What else should change", placeholder: "Anything else to change?" });
+  const ta = area({ rows: "2", maxlength: "4000", "data-k": "reader-changes-text", "aria-label": `Anything else for ${lead ? nm(lead) : "the lead"}`, placeholder: `Anything else for ${lead ? nm(lead) : "the lead"}…` });
   const err = h("p", { class: "err", role: "alert" });
-  const send = h("button", { class: "btn primary", type: "button", "data-k": "reader-changes-send" }, `Send to ${lead ? nm(lead) : "the lead"}`);
-  function mark() {                                  // the sentences with a note, underlined in the report
+  const count = h("span", { class: "rdcount" });
+  const face = lead ? avatar(lead, "sm") : null;
+  const send = h("button", { class: "btn primary small", type: "button", "data-k": "reader-changes-send" }, "Send", IC.send());
+  const sendBox = h("div", { class: "rdsend" }, ta, h("div", { class: "row" }, face, count, h("span", { class: "grow" }), send), err);
+  const head = h("div", { class: "rdmhead" }, h("b", { text: `Notes for ${lead ? nm(lead) : "the lead"}` }),
+    ib(IC.x, "Close notes", { "data-k": "reader-side-close", onclick: () => shut() }));
+  const shut = () => { sheet = false; margin.classList.remove("open"); box.classList.remove("sheeted"); };
+  function mark() {                                  // the sentences with a note: a dotted blue line under them
     if (!marks()) return;
-    const map = textMap(art), hl = new Highlight();
-    for (const n of list()) { const i = map.all.indexOf(n.quote); if (i >= 0) { const r = rangeIn(map, i, i + n.quote.length); if (r) hl.add(r); } }
+    const hl = new Highlight();
+    for (const n of list()) { const r = quoteRange(art, n.quote); if (r) hl.add(r); }
     CSS.highlights.set("rdnoted", hl);
   }
+  const has = () => !!(ok() || said || (st && st.asking));
   function paint() {
-    side.hidden = !shown;
-    if (!shown) return;
     const xs = list();
-    fill(side, h("div", { class: "rdside-head" }, h("h3", null, "Changes to the report"), lead ? h("span", { class: "rdside-to" }, avatar(lead, "sm"), nm(lead)) : null,
-        h("button", { class: "x", type: "button", "aria-label": "Close changes", title: "Close", "data-k": "reader-side-close", onclick: () => { shown = false; paint(); } }, IC.x())),
-      said ? h("p", { class: "rdside-said", role: "status", "data-k": "reader-changes-said", text: said }) : [
-        h("p", { class: "dim", text: "Select any sentence in the report to add a note on it." }),
-        draft ? h("form", { class: "rdnote draft", "data-k": "reader-note-draft", onsubmit: (e) => { e.preventDefault(); add(); } },
-          h("blockquote", { text: draft.quote }), draft.ta,
-          h("div", { class: "row" }, h("button", { class: "btn small primary", type: "submit", "data-k": "reader-note-add" }, "Add note"),
-            h("button", { class: "btn small", type: "button", onclick: () => { draft = null; paint(); } }, "Cancel"))) : null,
-        xs.length ? h("ol", { class: "rdnotes", "data-k": "reader-notes" }, ...xs.map((n, i) => h("li", { class: "rdnote" },
-          h("blockquote", { text: n.quote }), n.text ? h("p", { text: n.text }) : null,
-          h("button", { class: "link", type: "button", "data-k": `reader-note-remove-${i}`, onclick: () => { list().splice(i, 1); keepNotes(f.id); mark(); paint(); } }, "Remove")))) : null,
-        ta, h("div", { class: "row" }, send), err]);
+    badge.hidden = !xs.length; badge.textContent = xs.length ? String(xs.length) : "";
+    count.textContent = xs.length ? plural(xs.length, "note") : "";
+    onLayout();
+    if (!has()) return fill(margin);
+    const item = (n, i) => {
+      const edit = editing === i ? area({ rows: "2", maxlength: "1000", "data-k": `reader-note-edit-${i}`, "aria-label": "Your note" }) : null;
+      if (edit) { edit.value = n.text; edit.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); save(); } if (e.key === "Escape") { e.stopPropagation(); editing = -1; paint(); } }); }
+      const save = () => { const v = edit.value.trim(); if (v) { n.text = v; keepNotes(f.id); } editing = -1; paint(); };
+      return h("li", { class: "rdmnote", "data-quote": n.quote },
+        h("blockquote", { text: n.quote }),
+        edit ? [edit, h("div", { class: "row" }, h("button", { class: "btn small primary", type: "button", "data-k": `reader-note-save-${i}`, onclick: save }, "Save"),
+          h("button", { class: "btn small", type: "button", onclick: () => { editing = -1; paint(); } }, "Cancel"))]
+          : [n.text ? h("p", { text: n.text }) : null, ok() ? h("div", { class: "act" },
+            ib(IC.edit, "Change this note", { "data-k": `reader-note-edit-${i}`, onclick: () => { editing = i; paint(); const t = margin.querySelector(`[data-k="reader-note-edit-${i}"]`); if (t) t.focus(); } }),
+            ib(IC.trash, "Remove this note", { "data-k": `reader-note-remove-${i}`, onclick: () => remove(i) })) : null]);
+    };
+    const dli = draft ? h("li", { class: "rdmnote draft", "data-quote": draft.quote, "data-k": "reader-note-draft" }, h("blockquote", { text: draft.quote }), draft.ta,
+      h("div", { class: "row" }, h("button", { class: "btn small primary", type: "button", "data-k": "reader-note-add", onclick: () => add() }, "Add note"),
+        h("button", { class: "btn small", type: "button", onclick: () => { draft = null; paint(); } }, "Cancel"))) : null;
+    const going = st && st.asking && !said ? rpAsking(st) : null;
+    fill(margin, head, xs.length || dli ? h("ol", { class: "rdnotes", "data-k": "reader-notes" }, ...xs.map(item), dli) : null,
+      said ? h("p", { class: "rdsaid", role: "status", "data-k": "reader-changes-said", text: said }) : going ? going
+      : ok() ? sendBox : null,
+      ok() && !xs.length && !dli && !said ? h("p", { class: "rdhint", text: "Select any sentence to leave a note on it." }) : null);
+    place();
+  }
+  // each note beside its sentence; one that would overlap the one above sits just under it
+  function place() {
+    const ol = margin.querySelector(".rdnotes");
+    if (!ol || PHONE_READER.matches) { if (ol) ol.style.height = ""; return; }
+    const base = margin.getBoundingClientRect().top;
+    let low = 0;
+    const lis = [...ol.children].map((li) => { const r = quoteRange(art, li.dataset.quote); return [li, r ? r.getBoundingClientRect().top - base - 6 : null]; });
+    for (const [li, y] of lis) { const top = Math.max(y == null ? low : y, low); li.style.top = top + "px"; low = top + li.offsetHeight + 10; }
+    ol.style.height = low + "px";
   }
   function add() {
     const words = draft.ta.value.trim();
@@ -3757,45 +3884,85 @@ function readerNotes({ f, st, art, side, noteBtn, ok, sent }) {
     list().push({ quote: draft.quote, text: words }); keepNotes(f.id);
     draft = null; mark(); paint(); ta.focus({ preventScroll: true });
   }
+  function remove(i) {                               // gone at once, with Undo for a few seconds
+    const [n] = list().splice(i, 1); keepNotes(f.id); mark(); paint();
+    toast("Note removed", { label: "Undo", ms: 4000, run: () => { list().splice(Math.min(i, list().length), 0, n); keepNotes(f.id); mark(); paint(); } });
+  }
   send.addEventListener("click", async () => {
     err.textContent = "";
-    const words = ta.value.trim();
-    if (!words && !list().length) { err.textContent = "Write what should change, or select a sentence to add a note on it."; ta.focus(); return; }
-    send.disabled = true; send.textContent = "Sending…";
-    try { const x = await sendChanges(f.id, words); ta.value = ""; said = x.said; sent(); mark(); paint(); refresh(true); }
-    catch (x) { err.textContent = x.message || "That didn't work."; send.disabled = false; send.textContent = `Send to ${lead ? nm(lead) : "the lead"}`; }
+    const words = ta.value.trim(), first = (list()[0] || {}).text || words;
+    if (!words && !list().length) { err.textContent = "Write what should change, or select a sentence to leave a note on it."; ta.focus(); return; }
+    send.disabled = true; fill(send, "Sending…");
+    try { const x = await sendChanges(f.id, words); ta.value = ""; await flyTo(send, face, first); said = x.said; sent(); mark(); paint(); refresh(true); }
+    catch (x) { err.textContent = x.message || "That didn't work."; send.disabled = false; fill(send, "Send", IC.send()); }
   });
-  const onSel = () => {
-    const sel = getSelection();
-    if (!ok() || !sel || sel.isCollapsed || !sel.rangeCount) { noteBtn.hidden = true; return; }
-    const r = sel.getRangeAt(0), q = sel.toString().replace(/\s+/g, " ").trim();
-    if (!art.contains(r.commonAncestorContainer) || q.length < 2) { noteBtn.hidden = true; return; }
-    const rc = r.getBoundingClientRect(), w = 110;
-    noteBtn.style.top = Math.min(innerHeight - 44, rc.bottom + 8) + "px";
-    noteBtn.style.left = Math.max(12, Math.min(innerWidth - w - 12, rc.left)) + "px";
-    noteBtn.hidden = false; quote = q.length > 600 ? q.slice(0, 599).trimEnd() + "…" : q;
-  };
-  document.addEventListener("selectionchange", onSel);
-  if (list().length) { mark(); if (ok()) { shown = true; paint(); } }
+  const ro = new ResizeObserver(() => place());
+  ro.observe(art);
+  const onPhone = () => { if (!PHONE_READER.matches) shut(); place(); };
+  PHONE_READER.addEventListener("change", onPhone);
+  if (list().length) mark();
   return {
-    open() { shown = true; paint(); ta.focus({ preventScroll: true }); },
-    draft() {
-      if (!quote) return;
-      draft = { quote, ta: area({ rows: "2", maxlength: "1000", "data-k": "reader-note-text", "aria-label": "Your note", placeholder: "Your note" }) };
-      draft.ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); add(); } });
-      noteBtn.hidden = true; getSelection().removeAllRanges(); shown = true; paint(); draft.ta.focus();
+    paint, has,
+    sheet: () => sheet,
+    shut,
+    open() {
+      if (PHONE_READER.matches) { sheet = true; margin.classList.add("open"); box.classList.add("sheeted"); }
+      paint(); if (ok()) ta.focus({ preventScroll: true });
     },
-    off() { document.removeEventListener("selectionchange", onSel); if (marks()) CSS.highlights.delete("rdnoted"); },
+    draft(q) {
+      draft = { quote: q, ta: area({ rows: "2", maxlength: "1000", "data-k": "reader-note-text", "aria-label": "Your note", placeholder: "Your note" }) };
+      draft.ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); add(); } });
+      if (PHONE_READER.matches) { sheet = true; margin.classList.add("open"); box.classList.add("sheeted"); }
+      paint(); draft.ta.focus({ preventScroll: true });
+    },
+    off() { ro.disconnect(); PHONE_READER.removeEventListener("change", onPhone); if (marks()) CSS.highlights.delete("rdnoted"); },
   };
 }
+// ---- selected words in the reader: a small dark bar over them with Note, Read from here and Copy link
+function readerSelection({ f, art, box, here, canNote, canHear, note, hear }) {
+  let quote = null, at = null;
+  const word = h("span", { text: "Copy link" });
+  const noteB = h("button", { type: "button", "data-k": "reader-add-note", onclick: () => { const q = quote; hide(); getSelection().removeAllRanges(); note(q); } }, IC.note(), "Note");
+  const hearB = h("button", { type: "button", "data-k": "reader-read-here", onclick: () => { const el = at; hide(); getSelection().removeAllRanges(); hear(el); } }, IC.listen(), "Read from here");
+  const linkB = h("button", { type: "button", "data-k": "reader-copy-link", onclick: async () => {
+    const url = `${location.origin}/app#n/${enc(LAB)}/report/${enc(f.id)}/${enc(quote.slice(0, 160))}`;
+    try { await navigator.clipboard.writeText(url); word.textContent = "Copied"; } catch { word.textContent = "Couldn't copy"; }
+    setTimeout(() => { word.textContent = "Copy link"; }, 1400);
+  } }, IC.link(), word);
+  const bar = h("div", { class: "rdsel", role: "toolbar", "aria-label": "The words you selected", hidden: true, onpointerdown: (e) => e.preventDefault() }, noteB, hearB, here ? linkB : null);
+  box.append(bar);
+  const hide = () => { bar.hidden = true; };
+  const on = () => {
+    const s = getSelection();
+    if (!s || s.isCollapsed || !s.rangeCount) return hide();
+    const r = s.getRangeAt(0), q = s.toString().replace(/\s+/g, " ").trim();
+    if (!art.contains(r.commonAncestorContainer) || q.length < 2) return hide();
+    quote = q.length > 600 ? q.slice(0, 599).trimEnd() + "…" : q;
+    const n = r.startContainer.nodeType === 1 ? r.startContainer : r.startContainer.parentElement;
+    at = n && n.closest("[data-b] > li, [data-b]");
+    noteB.hidden = !canNote(); hearB.hidden = !canHear() || !at;
+    if (noteB.hidden && hearB.hidden && !here) return hide();
+    bar.hidden = false;
+    const rc = r.getBoundingClientRect(), w = bar.offsetWidth, top = box.querySelector(".rdbar").getBoundingClientRect().bottom;
+    const y = rc.top - bar.offsetHeight - 8 < top + 4 ? rc.bottom + 8 : rc.top - bar.offsetHeight - 8;
+    bar.style.top = Math.min(innerHeight - bar.offsetHeight - 8, y) + "px";
+    bar.style.left = Math.max(8, Math.min(innerWidth - w - 8, rc.left + rc.width / 2 - w / 2)) + "px";
+  };
+  document.addEventListener("selectionchange", on);
+  return { hide, place: () => { if (!bar.hidden) on(); }, shown: () => !bar.hidden, off() { document.removeEventListener("selectionchange", on); } };
+}
 // ---- read aloud: the hub makes the audio once per version with your ElevenLabs key (relay/report.py) and keeps it; here it
-// plays, the paragraph being read softly marked and its word highlighted from ElevenLabs' own timings, kept in view
+// plays, the paragraph being read softly marked and its word highlighted from ElevenLabs' own timings, kept in view. The
+// player: previous, play, next, where it is, the whole report as a waveform (a tick at each section; press to go there),
+// the time and the speed.
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const mmss = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
-function readerVoice({ f, art, player, box, button }) {
-  let au = null, url = null, parts = [], raf = 0, cur = -1, curW = -1, gone = false;
+const SPEEDS = [1, 1.25, 1.5, 0.75];
+function readerVoice({ f, st, art, player, box, listenB, secs, secAt, onPart }) {
+  let au = null, url = null, parts = [], audioId = null, raf = 0, cur = -1, curW = -1, gone = false, rate = 1, want = null, busy = false, peaks = null, dur = 0, drawnDone = -1, pendingB = -1;
   const cache = new Map();
-  const say = (...kids) => { player.hidden = false; if (button) button.hidden = true; fill(player, ...kids); };
+  const bars = PHONE_READER.matches ? 56 : 120;
+  const show_ = () => { player.hidden = false; box.classList.add("playing-bar"); if (listenB) listenB.classList.add("on"); };
   const elOf = (p) => { const b = art.querySelector(`[data-b="${p.b}"]`); return b && p.i != null ? b.querySelectorAll(":scope > li")[p.i] || b : b; };
   function ranges(k) {                              // each spoken word of part k as a range on the page, found in order
     if (cache.has(k)) return cache.get(k);
@@ -3813,16 +3980,28 @@ function readerVoice({ f, art, player, box, button }) {
     cache.set(k, out);
     return out;
   }
+  // what the voice says in the place of a table, a chart or code, said on the page above it too
+  function says() {
+    for (const p of parts) {
+      if (!p.said) continue;
+      const el = elOf(p);
+      if (!el || (el.previousElementSibling && el.previousElementSibling.classList.contains("rdsays"))) continue;
+      el.before(h("p", { class: "rdsays", "data-k": "reader-says" }, IC.listen(), `Read aloud says: “${p.text}”`));
+    }
+  }
   function show(k, wi) {
     if (k !== cur) {
-      const was = cur >= 0 && elOf(parts[cur]); if (was) was.classList.remove("rdnow");
+      for (const x of art.querySelectorAll(".rdnow")) x.classList.remove("rdnow");
       cur = k; curW = -1;
       const el = k >= 0 && elOf(parts[k]);
       if (el) {
         el.classList.add("rdnow");
-        const r = el.getBoundingClientRect(), top = (box.querySelector(".rdbar") || box).getBoundingClientRect().bottom;
-        if (r.top < top + 12 || r.bottom > innerHeight - 48) el.scrollIntoView({ block: "center", behavior: "smooth" });
+        const s_ = parts[k].said && el.previousElementSibling; if (s_ && s_.classList.contains("rdsays")) s_.classList.add("rdnow");
+        const r = el.getBoundingClientRect(), top = box.querySelector(".rdbar").getBoundingClientRect().bottom;
+        if (r.top < top + 12 || r.bottom > innerHeight - 96) el.scrollIntoView({ block: "center", behavior: stillMotion() ? "instant" : "smooth" });
       }
+      onPart(el || null);
+      paintNow();
     }
     if (wi !== curW && marks()) {
       curW = wi;
@@ -3832,64 +4011,285 @@ function readerVoice({ f, art, player, box, button }) {
   }
   const partAt = (t) => { let k = -1; for (let i = 0; i < parts.length; i++) if (parts[i].start != null && parts[i].start <= t + 0.02) k = i; return k; };
   const wordAt = (k, t) => { const ws = k >= 0 ? parts[k].words || [] : []; let i = -1; for (let j = 0; j < ws.length; j++) if (ws[j][0] <= t + 0.02) i = j; return i; };
+  const now = () => au ? au.currentTime : want != null ? want : 0;
+  const total = () => (au && isFinite(au.duration) && au.duration) || dur;
+  // the player's parts, made once; what changes is drawn in place
+  const prevB = tipIb(IC.back, "Previous paragraph", { "data-k": "reader-prev", onclick: () => { const p = parts[cur]; go(p && now() - p.start > 2 ? cur : cur - 1); } });
+  const playB = h("button", { class: "ib pp", type: "button", "data-k": "reader-play", "aria-label": "Play", title: "Play", "data-tip": "Play", onclick: () => toggle() }, IC.play());
+  const nextB = tipIb(IC.fwd, "Next paragraph", { "data-k": "reader-next", onclick: () => go(Math.max(0, cur) + (cur < 0 ? 0 : 1)) });
+  const nowEl = h("div", { class: "rdpnow", "data-k": "reader-now" }, h("b"), h("small"));
+  const wave = h("div", { class: "rdwave", role: "slider", tabindex: "0", "aria-label": "Where in the report", "aria-valuemin": "0", "data-k": "reader-wave",
+    onclick: (e) => { const r = wave.getBoundingClientRect(); seek(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * total()); },
+    onkeydown: (e) => { if (e.key === "ArrowRight" || e.key === "ArrowLeft") { e.preventDefault(); seek(Math.max(0, Math.min(total(), now() + (e.key === "ArrowRight" ? 5 : -5)))); } } });
+  const timeEl = h("span", { class: "rdtime" });
+  const speedB = h("button", { class: "rdspeed", type: "button", "data-k": "reader-speed", title: "Speed", "aria-label": "Speed: 1×", onclick: () => {
+    rate = SPEEDS[(SPEEDS.indexOf(rate) + 1) % SPEEDS.length]; if (au) au.playbackRate = rate; speedB.textContent = `${rate}×`; speedB.setAttribute("aria-label", `Speed: ${rate}×`); } }, "1×");
+  const msg = h("div", { class: "rdpmsg" });
+  const controls = [prevB, playB, nextB, nowEl, wave, timeEl, speedB];
+  function layout(m) {                              // the controls, or a message in their place (being made, a problem)
+    show_();
+    if (m) { fill(player, msg); fill(msg, ...m); return; }
+    if (player.firstChild !== prevB) fill(player, ...controls);
+  }
+  function paintWave() {
+    const d = total(), xs = [];
+    let vs = peaks;
+    if (!vs) {                                      // before the sound is decoded (or it is silent): how much is said in each slice
+      vs = [];
+      for (let i = 0; i < bars; i++) {
+        const a = i / bars * d, b = (i + 1) / bars * d; let n = 0;
+        if (d) for (const p of parts) for (const w of p.words || []) if (w[0] < b && w[1] > a) n += (w[3] - w[2]) * (Math.min(b, w[1]) - Math.max(a, w[0])) / Math.max(0.01, w[1] - w[0]);
+        vs.push(n);
+      }
+      const top = Math.max(...vs) || 1; vs = vs.map((n) => 0.12 + 0.88 * n / top);
+    }
+    for (let i = 0; i < bars; i++) xs.push(h("i", { style: `height:${Math.round(4 + vs[i] * 26)}px` }));
+    const ticks = d ? secs.map((x) => { const k = parts.findIndex((p) => { const el = elOf(p); return el && secAt(el) >= secs.indexOf(x); });
+      return k >= 0 && parts[k].start != null ? h("span", { class: "tick", style: `left:${(parts[k].start / d * 100).toFixed(2)}%`, title: x.name }) : null; }) : [];
+    fill(wave, ...xs, ...ticks); drawnDone = -1; paintNow();
+  }
+  function paintNow() {
+    const t = now(), d = total(), done_ = d ? Math.floor(t / d * bars) : 0;
+    if (done_ !== drawnDone) { [...wave.querySelectorAll("i")].forEach((b, i) => b.classList.toggle("done", i < done_)); drawnDone = done_; }
+    wave.setAttribute("aria-valuemax", String(Math.round(d))); wave.setAttribute("aria-valuenow", String(Math.round(t))); wave.setAttribute("aria-valuetext", `${mmss(t)} of ${mmss(d)}`);
+    timeEl.textContent = `${mmss(t)} / ${mmss(d)}`;
+    const k = cur >= 0 ? cur : Math.max(0, partAt(t)), el = parts[k] && elOf(parts[k]), si = el ? secAt(el) : -1;
+    nowEl.firstChild.textContent = si >= 0 ? secs[si].name : "Read aloud";
+    nowEl.lastChild.textContent = parts.length ? `paragraph ${k + 1} of ${parts.length}` : "";
+    const playing = au && !au.paused;
+    fill(playB, playing ? IC.pause() : IC.play()); playB.setAttribute("aria-label", playing ? "Pause" : "Play"); playB.title = playB.dataset.tip = playing ? "Pause" : "Play";
+  }
   function tick() {
     if (!au) return;
     const t = au.currentTime, k = partAt(t);
     show(k, wordAt(k, t));
-    const time = player.querySelector(".rdtime"); if (time) time.textContent = `${mmss(t)} / ${mmss(au.duration || 0)}`;
+    paintNow();
     raf = au.paused ? 0 : requestAnimationFrame(tick);
   }
-  const go = (k) => { if (!au) return; k = Math.max(0, Math.min(parts.length - 1, k)); while (k < parts.length - 1 && parts[k].start == null) k++;
-    au.currentTime = (parts[k].start || 0) + 0.01; cur = cur === k ? -1 : cur; tick(); };
-  function controls() {
-    const playing = au && !au.paused;
-    say(h("button", { class: "btn small ibtn", type: "button", "data-k": "reader-prev", "aria-label": "Previous paragraph", title: "Previous paragraph",
-        onclick: () => { const p = parts[cur]; go(p && au.currentTime - p.start > 2 ? cur : cur - 1); } }, IC.back()),
-      h("button", { class: "btn small ibtn", type: "button", "data-k": "reader-play", "aria-label": playing ? "Pause" : "Play", title: playing ? "Pause" : "Play",
-        onclick: () => { if (au.paused) au.play().catch(() => {}); else au.pause(); } }, playing ? IC.pause() : IC.play()),
-      h("button", { class: "btn small ibtn", type: "button", "data-k": "reader-next", "aria-label": "Next paragraph", title: "Next paragraph", onclick: () => go(cur + 1) }, IC.fwd()),
-      h("span", { class: "rdtime", text: `${mmss(au ? au.currentTime : 0)} / ${mmss(au && au.duration || 0)}` }));
+  function seek(t) {
+    if (!au) { want = t; cur = -1; paintNow(); return start(); }
+    au.currentTime = t; cur = -1; tick();
+  }
+  const go = (k) => { if (!parts.length) return; k = Math.max(0, Math.min(parts.length - 1, k)); while (k < parts.length - 1 && parts[k].start == null) k++; seek((parts[k].start || 0) + 0.01); };
+  function took(x) {                                 // the parts and their timings: the player can be drawn
+    parts = x.parts || []; audioId = x.audio;
+    dur = parts.reduce((m, p) => Math.max(m, ...(p.words || []).map((w) => w[1]), p.end || 0), 0);
+    if (pendingB >= 0) { const j = parts.findIndex((p) => p.b >= pendingB); if (j >= 0 && parts[j].start != null) want = parts[j].start + 0.01; pendingB = -1; }
+    says(); layout(); paintWave();
+  }
+  async function prime() {                           // made already: the player, without fetching the sound until Play
+    try { const x = await api("GET", `/labs/${enc(LAB)}/report/listen?file=${enc(f.id)}`); if (!gone && x.status === "ready" && !au && !busy) took(x); } catch {}
   }
   async function start() {
     if (au) { au.play().catch(() => {}); return; }
-    say(h("span", { class: "rdmsg", text: "Getting the audio…" }));
-    let x;
-    try { x = await api("POST", `/labs/${enc(LAB)}/report/listen`, { file: f.id }); }
-    catch (e) { return fail(e.message || "That didn't work.", /ElevenLabs key/.test(e.message || "")); }
-    while (!gone && x.status === "making") {
-      say(h("span", { class: "yq-dot amber", "aria-hidden": "true" }),
-        h("span", { class: "rdmsg", "data-k": "reader-making", text: `Making the audio… paragraph ${Math.min(x.total, x.done + 1)} of ${x.total}` }),
-        x.chars ? h("span", { class: "rdmsg dim", text: `Once, with about ${x.chars.toLocaleString()} of your ElevenLabs characters. Every replay is free.` }) : null);
-      await sleep(1200);
-      try { x = await api("GET", `/labs/${enc(LAB)}/report/listen?file=${enc(f.id)}`); } catch {}
-    }
-    if (gone) return;
-    if (x.status !== "ready") return fail(x.error || "Making the audio didn't work.", false, true);
-    parts = x.parts || [];
-    say(h("span", { class: "rdmsg", text: "Loading the audio…" }));
+    if (busy) return;
+    busy = true;
     try {
-      const r = await fetch(`/files/${enc(x.audio)}/original`, { headers: { Authorization: "Bearer " + KEY }, cache: "no-store" });
-      if (!r.ok) throw new Error("Couldn't load the audio. Press Listen again.");
-      url = URL.createObjectURL(new Blob([await r.arrayBuffer()], { type: "audio/mpeg" }));
-    } catch (e) { return fail(e.message, false, true); }
-    if (gone) { URL.revokeObjectURL(url); return; }
-    au = new Audio(url);
-    au.addEventListener("play", () => { controls(); if (!raf) raf = requestAnimationFrame(tick); });
-    au.addEventListener("pause", () => { controls(); tick(); });
-    au.addEventListener("ended", () => { controls(); show(-1, -1); });
-    au.addEventListener("loadedmetadata", () => controls());
-    controls();
-    au.play().catch(() => controls());              // a browser that wants a press first: the play button is there
+      if (!audioId) {
+        layout([h("span", { class: "rdpmsgt", text: "Getting the audio…" })]);
+        let x;
+        try { x = await api("POST", `/labs/${enc(LAB)}/report/listen`, { file: f.id }); }
+        catch (e) { return fail(e.message || "That didn't work.", /ElevenLabs key/.test(e.message || "")); }
+        while (!gone && x.status === "making") {
+          layout([h("span", { class: "eqbars", "aria-hidden": "true" }, h("i"), h("i"), h("i"), h("i")),
+            h("span", { class: "rdpmsgt working", "data-k": "reader-making", text: `Making the audio · paragraph ${Math.min(x.total, x.done + 1)} of ${x.total}` }),
+            x.chars ? h("span", { class: "rdpmsgt dim", text: `Once, with about ${x.chars.toLocaleString()} of your ElevenLabs characters. Every replay is free.` }) : null]);
+          await sleep(1200);
+          try { x = await api("GET", `/labs/${enc(LAB)}/report/listen?file=${enc(f.id)}`); } catch {}
+        }
+        if (gone) return;
+        if (x.status !== "ready") return fail(x.error || "Making the audio didn't work.", false, true);
+        took(x);
+      }
+      let buf;
+      try {
+        const r = await fetch(`/files/${enc(audioId)}/original`, { headers: { Authorization: "Bearer " + KEY }, cache: "no-store" });
+        if (!r.ok) throw new Error("Couldn't load the audio. Press Listen again.");
+        buf = await r.arrayBuffer();
+      } catch (e) { return fail(e.message, false, true); }
+      if (gone) return;
+      url = URL.createObjectURL(new Blob([buf], { type: "audio/mpeg" }));
+      au = new Audio(url); au.playbackRate = rate;
+      au.addEventListener("play", () => { paintNow(); onPart(cur >= 0 ? elOf(parts[cur]) : null); if (!raf) raf = requestAnimationFrame(tick); });
+      au.addEventListener("pause", () => { tick(); onPart(cur >= 0 ? elOf(parts[cur]) : null); });
+      au.addEventListener("ended", () => { show(-1, -1); paintNow(); onPart(null); });
+      au.addEventListener("loadedmetadata", () => { paintWave(); if (want != null) { au.currentTime = want; want = null; } });
+      decode(buf);
+      layout(); paintNow();
+      au.play().catch(() => paintNow());             // a browser that wants a press first: the play button is there
+    } finally { busy = false; }
   }
-  function fail(why, keyless, again) {
-    say(h("span", { class: "yq-dot red", "aria-hidden": "true" }), h("span", { class: "rdmsg", role: "alert", "data-k": "reader-listen-error", text: why }),
-      keyless ? h("button", { class: "btn small", type: "button", "data-k": "reader-listen-key", onclick: () => openKeys("elevenlabs", true) }, "Add your key") : null,
-      again ? h("button", { class: "btn small", type: "button", "data-k": "reader-listen-again", onclick: () => start() }, "Try again") : null);
+  async function decode(buf) {                       // the waveform from the sound itself; silence keeps the words' shape
+    try {
+      const C = window.AudioContext || window.webkitAudioContext; if (!C) return;
+      const ctx = new C(), a = await ctx.decodeAudioData(buf.slice(0)); ctx.close();
+      const ch = a.getChannelData(0), step = Math.max(1, Math.floor(ch.length / bars)), xs = [];
+      for (let i = 0; i < bars; i++) { let m = 0; for (let j = i * step; j < Math.min(ch.length, (i + 1) * step); j += 16) m = Math.max(m, Math.abs(ch[j])); xs.push(m); }
+      const top = Math.max(...xs);
+      if (top > 0.01 && !gone) { peaks = xs.map((v) => v / top); paintWave(); }
+    } catch {}
   }
+  function fail(why, nokey, again) {
+    layout([h("span", { class: "rdot fail", "aria-hidden": "true" }), h("span", { class: "rdpmsgt", role: "alert", "data-k": "reader-listen-error", text: why }),
+      nokey ? h("button", { class: "btn small", type: "button", "data-k": "reader-listen-key", onclick: () => openKeys("elevenlabs", true) }, "Add your key") : null,
+      again ? h("button", { class: "btn small", type: "button", "data-k": "reader-listen-again", onclick: () => start() }, "Try again") : null]);
+  }
+  function toggle() { if (au && !au.paused) au.pause(); else start(); }
   return {
-    start,
+    start, prime, toggle,
+    playing: () => !!(au && !au.paused),
+    from(el) {                                        // Read from here: the part that holds the selected words
+      const k = parts.findIndex((p) => { const e = elOf(p); return e && (e === el || e.contains(el)); });
+      if (k >= 0 && parts[k].start != null) return seek(parts[k].start + 0.01);
+      const b = el && el.closest("[data-b]"), bi = b ? +b.dataset.b : -1;
+      if (!parts.length) { want = null; pendingB = bi; return start(); }
+      const j = parts.findIndex((p) => p.b >= bi); if (j >= 0) go(j);
+    },
     stop() { gone = true; if (au) au.pause(); if (raf) cancelAnimationFrame(raf); if (url) URL.revokeObjectURL(url); if (marks()) CSS.highlights.delete("rdword"); },
   };
+}
+// ---- moments: when the hub says a result held up (every check passed) and this person sees it arrive, never on a page
+// load, the result moves once: its checks tick in one by one, its number counts up past what it was and a Held up stamp
+// lands; a new best (better than every earlier held-up value of its metric here) brings the moon, hopping onto the number.
+// A loss, or a promising number not yet checked, doesn't move. Reduced motion, or View › Celebrations off: no motion,
+// the state is drawn as it is.
+const CELEB_KEY = "bm_celebrate";
+const celebrate = () => { try { return localStorage.getItem(CELEB_KEY) !== "off"; } catch { return true; } };
+const stillMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+const heldUp = (x) => !!(x && x.status === "survived" && !x.decided_by);       // the checks' own call, not a person's over them
+const SEEN_HELD = (lab) => "bm_seen_held_" + lab;
+function seenHeld(lab) { try { const x = JSON.parse(localStorage.getItem(SEEN_HELD(lab)) || "[]"); return new Set(Array.isArray(x) ? x : []); } catch { return new Set(); } }
+function keepHeld(lab, set) { try { localStorage.setItem(SEEN_HELD(lab), JSON.stringify([...set].slice(-400))); } catch {} }
+// the value a held-up result is about: its arm's mean, the metric's name, which way is better, and what it was before
+function heldValue(x) {
+  const t = x && x.gates && x.gates.code && x.gates.code.test, st = x && x.stats, A = t && st && st.arms && st.arms[t.arm];
+  if (!A || A.mean == null || !isFinite(A.mean)) return null;
+  const fixed = t.bar != null, B = !fixed && st.arms[t.baseline];
+  const was = fixed ? Number(t.bar) : B && B.mean != null && isFinite(B.mean) ? B.mean : null;
+  return { v: A.mean, hi: !!t.higher, metric: (x.test && x.test.metric) || "", was, bar: fixed };
+}
+// a new best: better than every earlier held-up value of the same metric in this notebook, and there was one to beat
+function newBest(c) {
+  const me = heldValue(idea(c.idea));
+  if (!me || !me.metric) return false;
+  const i = NB.cells.indexOf(c);
+  const earlier = NB.cells.slice(0, i).filter((k) => k.kind === "verdict" && k.idea !== c.idea && heldUp(idea(k.idea)))
+    .map((k) => heldValue(idea(k.idea))).filter((y) => y && y.metric === me.metric);
+  return earlier.length > 0 && earlier.every((y) => me.hi ? me.v > y.v : me.v < y.v);
+}
+// the held-up result's number, large, on a bar from where it was; and its stamp
+function heldHead(x) {
+  const hv = heldValue(x);
+  if (!heldUp(x) || !hv) return null;
+  const vals = [hv.v, hv.was].filter((v) => v != null && isFinite(v));
+  const unit = vals.every((v) => v >= 0 && v <= 1), lo = Math.min(0, ...vals);
+  const top = Math.max(...vals.map(Math.abs)), mag = top > 0 ? 10 ** Math.floor(Math.log10(top)) : 1;
+  const hiV = unit ? 1 : Math.ceil(top * 1.15 / mag) * mag || 1;
+  const pos = (v) => Math.max(0, Math.min(100, (v - lo) / (hiV - lo) * 100)).toFixed(1), end = (v) => String(Number(v.toPrecision(3)));
+  // as it arrives it moves from where it was: up from the bottom when higher is better, down from the old value when lower is
+  const from = hv.hi || hv.was == null ? lo : hv.was;
+  return h("div", { class: "vhead", "data-k": "vhead-" + x.id },
+    h("div", { class: "vnum" }, h("span", { class: "vbig", "data-from": String(from), text: num(hv.v) }), hv.metric ? h("span", { class: "vmetric", text: hv.metric }) : null),
+    h("div", { class: "vfill", role: "img", "aria-label": `${num(hv.v)}${hv.was != null ? `, ${hv.bar ? "the bar" : "was"} ${num(hv.was)}` : ""}` },
+      h("i", { style: `width:${pos(hv.v)}%`, "data-from": pos(from) }), hv.was != null ? h("span", { class: "vwas", style: `left:${pos(hv.was)}%` }) : null),
+    h("div", { class: "vscale" }, h("span", { text: end(lo) }), hv.was != null ? h("span", { text: `${hv.bar ? "bar" : "was"} ${num(hv.was)}` }) : null, h("span", { text: end(hiV) })),
+    h("span", { class: "vstamp", "data-k": "vstamp-" + x.id }, IC.check(), "Held up"));
+}
+let momentSeq = -1;                    // the notebook opening these were primed for
+const momentWait = new Map();          // idea → the cell watched until it comes into sight
+const momentPlaying = new Set();       // cells moving now: a live redraw waits for them
+let momentEye = null;
+function moments() {
+  if (!NB || !LAB || ui.chain) return;
+  const lab = LAB, seen = seenHeld(lab), held = NB.cells.filter((c) => c.kind === "verdict" && heldUp(idea(c.idea)));
+  if (momentSeq !== nbSeq) {           // opened (or the page loaded): what has held up already is seen, and stays still
+    momentSeq = nbSeq; momentWait.clear(); if (momentEye) momentEye.disconnect();
+    for (const c of held) seen.add(c.idea);
+    keepHeld(lab, seen);
+    return;
+  }
+  if (!momentEye) momentEye = new IntersectionObserver((es) => {
+    for (const e of es) {
+      if (!e.isIntersecting) continue;
+      const id = e.target.dataset.cell, c = NB && NB.cells.find((k) => k.id === id);
+      momentEye.unobserve(e.target);
+      if (!c || !momentWait.has(c.idea)) continue;
+      momentWait.delete(c.idea);
+      const s_ = seenHeld(LAB); if (s_.has(c.idea)) continue;
+      s_.add(c.idea); keepHeld(LAB, s_);
+      if (!document.hidden && celebrate() && !stillMotion()) playMoment(e.target, c);
+    }
+  }, { threshold: 0.6 });
+  for (const c of held) {
+    if (seen.has(c.idea)) continue;
+    const el = document.getElementById("c-" + c.id);
+    if (!el) continue;
+    const was = momentWait.get(c.idea);
+    if (was === el) continue;
+    if (was) momentEye.unobserve(was);
+    momentWait.set(c.idea, el); momentEye.observe(el);
+  }
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden && NB) moments(); });
+function playMoment(cell, c) {
+  const kinds = [], anims = [];
+  const run = (el, frames, o) => { if (!el) return null; const a = el.animate(frames, { fill: "backwards", easing: "ease-out", ...o }); anims.push(a); return a; };
+  momentPlaying.add(cell);
+  // 4 · the checks tick in, one after another, then the verdict's line
+  const checks = [...cell.querySelectorAll(".pchecks .pchk")];
+  checks.forEach((k, i) => { run(k, [{ opacity: 0.3 }, { opacity: 1 }], { duration: 250, delay: 250 + i * 330 });
+    run(k.querySelector(".m"), [{ clipPath: "inset(0 100% 0 0)", transform: "scale(.6)" }, { clipPath: "inset(0 0 0 0)", transform: "scale(1)" }], { duration: 300, delay: 250 + i * 330 }); });
+  let t = 250 + checks.length * 330 + 100;
+  if (checks.length) kinds.push("checks");
+  run(cell.querySelector(".pstatus"), [{ opacity: 0, transform: "translateY(6px)" }, { opacity: 1, transform: "none" }], { duration: 400, delay: t });
+  t += 300;
+  // 1 · the number counts up as the bar fills past where it was, then the stamp lands
+  const head = cell.querySelector(".vhead"), big = head && head.querySelector(".vbig"), bar = head && head.querySelector(".vfill i"), stamp = head && head.querySelector(".vstamp");
+  if (head) {
+    kinds.push("count", "stamp");
+    const fin = big.textContent, m = fin.match(/^(-?)(\d+)(?:\.(\d+))?$/), D = 900, from = Number(big.dataset.from) || 0;
+    run(bar, [{ width: bar.dataset.from + "%" }, { width: bar.style.width }], { duration: D, delay: t, easing: "cubic-bezier(.2,.7,.3,1)" });
+    if (m) {
+      const v = Number(fin), dec = (m[3] || "").length;
+      setTimeout(() => { const t0 = performance.now();
+        requestAnimationFrame(function step(now) { const k = Math.min(1, (now - t0) / D), e = 1 - Math.pow(1 - k, 3);
+          big.textContent = k < 1 ? (from + (v - from) * e).toFixed(dec) : fin; if (k < 1 && big.isConnected) requestAnimationFrame(step); }); }, t);
+      big.textContent = from.toFixed(dec);
+    }
+    t += D + 120;
+    run(stamp, [{ opacity: 0, transform: "scale(1.8) rotate(-8deg)" }, { opacity: 1, transform: "scale(.96) rotate(-4deg)", offset: 0.7 }, { opacity: 1, transform: "scale(1) rotate(-4deg)" }],
+      { duration: 420, delay: t, easing: "cubic-bezier(.2,1.5,.4,1)" });
+    t += 420;
+    // 3 · a new best: the moon hops onto the number three times, a dotted trail behind it, and the number glows once
+    if (big && newBest(c)) { kinds.push("moon"); t = moonHop(head, big, t, anims); }
+  }
+  document.dispatchEvent(new CustomEvent("bm:moment", { detail: { idea: c.idea, kinds } }));
+  setTimeout(() => { momentPlaying.delete(cell); if (NB) draw({ live: true }); }, t + 100);
+}
+function moonHop(head, big, delay, anims) {
+  const hr = head.getBoundingClientRect(), nr = big.getBoundingClientRect();
+  const tx = nr.left - hr.left + nr.width / 2 - 13, ty = nr.top - hr.top - 24, sx = -8;
+  const moon = h("span", { class: "vmoon", "aria-hidden": "true" }, ICON.mark(26));
+  const trail = s("svg", { class: "vtrail", "aria-hidden": "true" }), path = s("path", { d: "", fill: "none", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round", "stroke-dasharray": "0 7" });
+  trail.append(path); head.append(trail, moon);
+  const hops = [sx, sx + (tx - sx) * 0.45, sx + (tx - sx) * 0.8, tx], hts = [48, 26, 12], D = 1400;
+  moon.style.transform = `translate(${sx}px, ${ty}px)`;
+  setTimeout(() => {
+    const t0 = performance.now(); let d = "";
+    requestAnimationFrame(function f(now) {
+      const k = Math.min(1, (now - t0) / D), seg = Math.min(2, Math.floor(k * 3)), u = k * 3 - seg;
+      const x = hops[seg] + (hops[seg + 1] - hops[seg]) * u, y = ty - Math.sin(Math.PI * u) * hts[seg];
+      moon.style.transform = `translate(${x}px, ${y}px) rotate(${k * 360}deg)`;
+      d += (d ? " L" : "M") + (x + 13).toFixed(1) + " " + (y + 13).toFixed(1); path.setAttribute("d", d);
+      if (k < 1 && moon.isConnected) return requestAnimationFrame(f);
+      moon.style.transform = `translate(${tx}px, ${ty}px)`;
+      const g = big.animate([{ boxShadow: "0 0 0 0 transparent", background: "transparent" }, { boxShadow: "0 0 0 6px color-mix(in srgb, var(--green) 18%, transparent)", background: "color-mix(in srgb, var(--green) 12%, transparent)", offset: 0.2 },
+        { boxShadow: "0 0 0 14px transparent", background: "transparent" }], { duration: 1400, easing: "ease-out" });
+      anims.push(g);
+      setTimeout(() => { moon.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 400 }).onfinish = () => { moon.remove(); trail.remove(); }; }, 1200);
+    });
+  }, delay);
+  return delay + D + 1700;
 }
 function emptyCell() {
   const ags = agentsIn(), rt = NB.lab.runtime;
@@ -5317,6 +5717,7 @@ function verdictCell(c, n) {
   return cell(c.id, { n, mark: tick() },
     h("p", { class: "iwho", text: `The result · ${iname(x)}` }),
     h("p", { class: "pstatus " + tone, "data-k": "vstatus-" + x.id }, h("b", { text: sw }), " ", rest),
+    heldHead(x),
     t && t.rows && t.rows.length ? h("div", { class: "plotrow" }, stripPlot(x)) : null,
     plainChecks(x, det),
     rv && rv.state === "pass" && rv.notice ? h("p", { class: "hint", "data-k": "second-notice-" + x.id, text: rv.notice }) : null,
@@ -6839,7 +7240,7 @@ function askBar() {
     const rp = askState.report, n = notesOf(rp.file).length;
     form.classList.remove("waiting");
     fill(whoSlot);
-    fill(toLine, h("span", { class: "asktxt askans askreply", "data-k": "ask-report" }, "Changes to the report · ", h("b", { text: nm(rp.lead) })),
+    fill(toLine, h("span", { class: "asktxt askans askreply", "data-k": "ask-report" }, "Changes to the report · ", avatar(rp.lead, "sm"), " ", h("b", { text: nm(rp.lead) })),
       n ? h("span", { class: "dim asktxt askhint", text: `with ${n} note${n === 1 ? "" : "s"} on its sentences` }) : null,
       xBtn("Not about the report", () => { askState.report = null; paint(); ta.focus(); }));
     ta.placeholder = "What should change?";
@@ -6862,7 +7263,8 @@ function askBar() {
       if (!text && !notesOf(rp.file).length) { err.textContent = "Write what should change."; ta.focus(); return; }
       sending(true);
       try {
-        const x = await sendChanges(rp.file, text);
+        const words = text || (notesOf(rp.file)[0] || {}).text, x = await sendChanges(rp.file, text);
+        if (LAB === lab) await flyTo(send, toLine.querySelector(".av"), words);          // the words go to the face they went to
         if (LAB === lab) { sent(); askState.report = null; paint(); await refresh(true); showSent(`t${x.task}`); done(send, x.said, true); }
       } catch (x) { err.textContent = x.message || "That didn't work."; }
       finally { sending(false); }
@@ -9566,7 +9968,8 @@ function viewMenu() {
   return [{ label: "Question chain", check: !!ui.chain, off: !NB, run: () => ui.chain ? closeChain() : openChain() }, "-",
     side("toc", "Table of contents"), side("files", "Files", "folder"), side("find", "Search", "search"), side("runs", "Runs"), "-",
     { label: "Show all code and output", icon: "code", off: !NB, run: () => { keys.forEach((k) => ui.open.add(k)); draw(); } }, { label: "Fold long code and output", off: !NB, run: () => { keys.forEach((k) => ui.open.delete(k)); draw(); } },
-    { label: "Fold ideas that didn't hold", check: foldDetours(), off: !NB, run: () => { try { localStorage.setItem(FOLD_KEY, foldDetours() ? "off" : "on"); } catch {} draw(); } }, "-",
+    { label: "Fold ideas that didn't hold", check: foldDetours(), off: !NB, run: () => { try { localStorage.setItem(FOLD_KEY, foldDetours() ? "off" : "on"); } catch {} draw(); } },
+    { label: "Celebrations", check: celebrate(), title: "A result that held up moves once as it arrives", run: () => { try { localStorage.setItem(CELEB_KEY, celebrate() ? "off" : "on"); } catch {} } }, "-",
     { head: "Theme" }, pick("system", "System"), pick("light", "Light"), pick("dark", "Dark")];
 }
 const insertMenu = () => [insert("Code cell", "code", "A"), insert("Text cell", "text", "T"), insert("Idea", "idea"), insert("Paper", "paper")];

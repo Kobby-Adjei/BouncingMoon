@@ -146,7 +146,7 @@ class Questions:
                         continue
                     w = follow(t)
                     notes = json.loads(a["notes"] or "[]")
-                    x = self.one(w, said.get(w["id"], []), t["created"], None, chain, runs, seen.get(f"t{t['id']}", since), now)
+                    x = self.one(w, said.get(w["id"], []), t["created"], None, chain, runs, fol, seen.get(f"t{t['id']}", since), now)
                     words = a["text"] or (f"{len(notes)} note{'' if len(notes) == 1 else 's'} on sentences of the report" if notes else "")
                     x.update(key=f"t{t['id']}", kind="report", text=clip(words, TEXT_MAX), words=a["text"], notes=notes[:30], at=t["created"],
                              read=t["started"], on="the report", file=a["file"])

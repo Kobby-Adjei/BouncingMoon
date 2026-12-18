@@ -1225,8 +1225,11 @@ def test_narration_comes_first_and_the_work_folds_under_it():
     # the plan card went: the contents carry the steps and the current step's work; Catch me up is in Agents
     assert "function planCard()" not in js and '{ label: "Catch me up"' in js and '{ to: lead, what: "Catch me up" }' in js and '"you are here"' not in js
     assert ".workbody {" in html and ".plancell {" not in html and ".prow {" not in html
-    # working cells reuse blink; the only added keyframes are the compositor-only boot/notebook loader (bm-*)
-    assert html.count("@keyframes") == 10 and "@keyframes blink" in html and "@keyframes bm-bounce" in html
+    # working cells reuse blink; the only added keyframes are the compositor-only boot/notebook loader (bm-*) and the report
+    # reader's three from its approved mock: the amber equaliser while it reads, a note sliding into the margin, the
+    # selection bar popping up (the moments are Web Animations, run once and only when a result held up)
+    assert html.count("@keyframes") == 13 and "@keyframes blink" in html and "@keyframes bm-bounce" in html
+    assert all(f"@keyframes {k} " in html for k in ("eq", "rdslide", "rdpop"))
     assert "ICON.load(" in js and 'class="bm-load"' in html
 
 
@@ -1694,7 +1697,8 @@ console.log(JSON.stringify({
     assert r["tight"] == ["p", "figure", "table"] and r["rows"] == 2          # a chart right after words; a "--" cell stays
     # the cell sits at the notebook's end, reloads files at the last step, and the reader prints as the PDF
     assert "...cells, reportCell()]" in js and 'ui.side === "files" || atLastStep()' in js
-    assert '"data-k": "report-html"' in js and "Download HTML" in js
+    # Read, then Listen and Ask for changes as icons, and one ⋯ with PDF, the markdown and the web page (the report.html)
+    assert '"data-k": "report-more"' in js and '{ label: "Download web page", run: () => downloadFile(html, b) }' in js
     assert "@media print" in html and "body:has(> .reader) > :not(.reader)" in html   # no report open: the page prints
 
 
