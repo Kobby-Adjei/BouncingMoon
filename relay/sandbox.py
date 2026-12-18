@@ -813,6 +813,7 @@ class Cloud:
                     left.append(row["name"] or mid)
                     continue
             except Exception:
+                left.append(name)                          # couldn't be read: named among those left out, never dropped silently
                 continue
             if size is None or size > STAGE_FILE_MAX or total + size > STAGE_MAX:
                 left.append(name)
