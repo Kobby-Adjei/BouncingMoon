@@ -5702,7 +5702,8 @@ function liveLines(box) {
     rows.push({ key: a.c.by, cls: "s-" + a.state, face: a.c.by, ring: a.state === "work" ? "busy" : a.state === "stuck" ? "stuck" : "need", text: a.text, at: a.at,
       go: () => jump(cid), retry: a.state === "stuck" ? liveRetry(a.c) : null, cid });
   }
-  const sig = JSON.stringify([ui.open.has("live-agents"), ui.open.has("live-brief"), NB.where ? NB.where.said_at : null, ...rows.map((r) => [r.key, r.target || null, r.main ? r.main.k : null, r.text, r.at == null ? null : ago(r.at), r.ring, r.main ? r.main.label : null, (r.shown || []).map((a) => a.label), (r.more || []).length, r.also || 0, !!r.retry, r.cid || null])]);
+  const sig = JSON.stringify([ui.open.has("live-agents"), ui.open.has("live-brief"), NB.where ? NB.where.said_at : null, ...rows.map((r) => [r.key, r.target || null, r.main ? r.main.k : null, r.text, r.at == null ? null : ago(r.at), r.ring, r.main ? r.main.label : null, (r.shown || []).map((a) => a.label + "|" + a.k), (r.more || []).length, r.also || 0, !!r.retry, r.cid || null])]);
+  box.dataset.need = x ? holdKey(x) : "";          // which Needs-you row this line repeats: hidden only while that row is in sight
   if (box.dataset.sig === sig) return;
   box.dataset.sig = sig;
   const had = box.contains(document.activeElement) && document.activeElement.dataset.k;
@@ -5759,7 +5760,7 @@ function liveLines(box) {
 function needInSight() {
   const box = askNode && askNode.querySelector(".asklive");
   if (!box) return;
-  const row = document.querySelector("#c-next .nrow"), r = row && row.getBoundingClientRect(), top = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--top")) || 0;
+  const row = box.dataset.need ? [...document.querySelectorAll("#c-next .nrow")].find((n) => n.dataset.hold === box.dataset.need) : null, r = row && row.getBoundingClientRect(), top = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--top")) || 0;
   const seen = !!r && r.height > 0 && r.top >= top && r.bottom <= askNode.getBoundingClientRect().top;
   let changed = false;
   for (const el of box.querySelectorAll('.lv[data-line="need"], [data-dock-need]')) {
