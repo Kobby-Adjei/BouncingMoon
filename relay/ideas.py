@@ -504,6 +504,7 @@ class Ideas:
         lab = self.hub.labs.find(c, me, r["lab"])
         if me not in (r["by"], lab["head"]):
             raise DraftError("Only whoever wrote the idea, or the notebook's head, changes or locks its test.")
+        self._member(c, me, lab)                        # its writer, once out of the notebook, no longer changes it
         if r["status"] not in OPEN:
             raise DraftError("That idea is already " + ("locked." if r["status"] == "locked" else "gone."))
         return r, lab

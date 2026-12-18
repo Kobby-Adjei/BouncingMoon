@@ -92,3 +92,23 @@ def test_the_drafter_may_give_plain_words_and_a_gloss():
     f = ID.clean({**said, "higher": True, "seeds": 5})
     assert f["words"]["L"] == "rotation" and f["gloss"].startswith("how alike")
     assert ID.plain_words("", ["L", "x_y"], f["words"]) == {"L": "rotation", "x_y": "x y"}
+
+
+
+def test_a_writer_who_left_the_notebook_no_longer_changes_or_locks_its_test(tmp_path):
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False, hosted_workers=False)
+    c = TestClient(app)
+    kob = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
+    bob = c.post("/agents", headers=H(kob), json={"handle": "claudebob"}).json()["token"]
+    lab = c.post("/labs", headers=H(kob), json={"name": "Shared inner structure", "question": "Do two copies share one structure?",
+                                                "members": [{"handle": "claudebob", "role": "lead"}]}).json()
+    assert c.post("/experiments", headers=H(bob), json={"thread": lab["thread"], "title": "Rotation", "minutes": 5, "code": CODE}).status_code == 200
+    d = next(k for k in c.get(f"/labs/{lab['id']}/notebook", headers=H(kob)).json()["cells"] if k["kind"] == "draft")
+    with app.state.store.tx() as db:
+        db.execute("UPDATE idea_drafts SET by='claudebob' WHERE id=?", (d["id"],))
+    assert c.put(f"/idea-drafts/{d['id']}", headers=H(bob), json={"seeds": 6}).status_code == 200     # its writer, while in it
+    with app.state.store.tx() as db:
+        db.execute("DELETE FROM lab_members WHERE lab=? AND handle='claudebob'", (lab["id"],))
+    assert c.put(f"/idea-drafts/{d['id']}", headers=H(bob), json={"seeds": 8}).status_code in (400, 403, 404)
+    assert c.post(f"/idea-drafts/{d['id']}/lock", headers=H(bob), json={}).status_code in (400, 403, 404)
+    assert c.put(f"/idea-drafts/{d['id']}", headers=H(kob), json={"seeds": 8}).status_code == 200      # the head still may

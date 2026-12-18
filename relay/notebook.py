@@ -157,16 +157,18 @@ class Followed:
         pick = ", ".join(k if k in cols else f"NULL AS {k}" for k in ("from_task", "moved_to", "run", "purpose"))
         self.tasks = {t["id"]: t for t in c.execute(
             f"SELECT id, owner, kind, status, result, finished, created, {pick} FROM lab_tasks WHERE lab=?", (lab,))}
-        self.kids, self.readers, self.runs, self.run_state = {}, {}, {}, {}
+        self.kids, self.readers, self.runs, self.run_state, self.read = {}, {}, {}, {}, {}
         for t in self.tasks.values():
             if t["from_task"]:
                 self.kids.setdefault(t["from_task"], []).append(t["id"])
             if t["run"]:
                 self.readers.setdefault(t["run"], []).append(t["id"])
+                self.read.setdefault(t["id"], set()).add(t["run"])
         if has("task_waits"):
             for w in c.execute("SELECT w.task, w.run FROM task_waits w JOIN lab_tasks t ON t.id=w.task WHERE t.lab=?", (lab,)):
                 if w["task"] not in self.readers.setdefault(w["run"], []):
                     self.readers[w["run"]].append(w["task"])
+                self.read.setdefault(w["task"], set()).add(w["run"])     # every run it read, not only the first
         if has("experiments"):
             th = c.execute("SELECT thread FROM labs WHERE id=?", (lab,)).fetchone()
             for x in c.execute("SELECT id, task, status, exit_code FROM experiments WHERE thread=? AND task IS NOT NULL",
@@ -219,7 +221,7 @@ class Followed:
         tasks, runs = self.chain(n)
         real = [t for t in tasks if t["status"] == "done" and t["kind"] not in ("check", "signoff") and not t["purpose"]
                 and t["id"] not in self.hidden and (t["finished"] or 0) > t0["finished"] and _first_line(t["result"])
-                and not (t["run"] and self.run_state.get(t["run"]) != "ok")]
+                and not any(self.run_state.get(r) != "ok" for r in self.read.get(t["id"], ()))]
         if not real:
             return None
         end = max(real, key=lambda t: (t["finished"], t["id"]))

@@ -4092,8 +4092,9 @@ function draftIdeaCell(c) {
     h("div", { class: "row" }, h("label", { class: "check hint", for: key.id }, key, "It would change my mind"), parent ? h("div", null, parent) : null,
       h("button", { class: "link", type: "button", "data-k": "untested-" + id, onclick: here(lab, press(async () => { await api("POST", `/idea-drafts/${enc(id)}/lock`, { untested: true }); return "Added without a test: only sources can settle it"; })) }, "Only sources can settle it: add it without a test"))) : null;
   const runRef = c.run ? (NB.labels && NB.labels[c.run.id] ? runLink(c.run.id, NB.labels[c.run.id]) : h("a", { href: "#c-" + c.run.id, onclick: (e) => { e.preventDefault(); jump(c.run.id); } }, c.run.title === "code run" ? "a code run" : `“${c.run.title}”`)) : null;
-  const who_ = c.drafter ? [agentRef(c.drafter), " drafted it", c.run ? [" from ", runRef, "'s numbers"] : ""]
-    : c.run ? ["Drafted from the numbers of ", agentRef(c.by), "'s ", runRef] : "Drafted by the hub from your words";
+  const from_ = c.run && c.run.status === "done" ? "numbers" : "code";          // a run that hasn't printed yet gave only its code
+  const who_ = c.drafter ? [agentRef(c.drafter), " drafted it", c.run ? [" from ", runRef, `'s ${from_}`] : ""]
+    : c.run ? [`Drafted from the ${from_} of `, agentRef(c.by), "'s ", runRef] : "Drafted by the hub from your words";
   const status = revising ? going("Revising the test", { "data-k": "revising-" + id })
     : drafting ? h("div", { class: "live", role: "status" }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }),
       h("span", null, agentRef(c.drafter), " is drafting its test"), h("span", { class: "keepon", text: ` · ${KEEP_GOING}` }), may ? h("button", { class: "link", type: "button", "data-k": "hubdraft-" + id,

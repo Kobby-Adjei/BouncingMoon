@@ -98,3 +98,17 @@ def test_your_question_answered_with_running_it_now_gets_the_result_where_the_wo
     assert ans["text"].startswith("Rotating the output as well as the input closes about 82%")
     assert ans["first"].startswith("Running the eight fixes now")
     assert q["cell"] == f"t{a}"                                      # still asked where it was asked
+
+
+
+def test_a_reading_that_also_waited_on_a_failed_run_is_no_result(hub):
+    app, c, t, lab, a, b, cc = story(hub)
+    from relay.notebook import Followed
+    with app.state.store.ro() as db:
+        assert Followed(db, lab["id"]).where(a)["task"] == cc
+    with app.state.store.tx() as db:                  # C also waited on the run that crashed: its result can't stand
+        x = db.execute("SELECT id FROM experiments WHERE status='failed' ORDER BY rowid LIMIT 1").fetchone()["id"]
+        db.execute("INSERT OR IGNORE INTO task_waits(task, run) VALUES (?,?)", (cc, x))
+    with app.state.store.ro() as db:
+        w = Followed(db, lab["id"]).where(a)
+    assert w is None or w["task"] != cc
