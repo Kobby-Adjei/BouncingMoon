@@ -1245,7 +1245,7 @@ def test_the_top_thing_that_needs_you_is_a_line_above_the_ask_box_with_its_one_b
     assert "ui.pick = pick;" in js and "x = pick && pick.needs[0]" in live
     assert '"data-k": "live-" + r.main.k, onclick: r.main.run' in live and "...x.more" in live and "menu(e.currentTarget, r.more.map(" in live
     assert "api(" not in live                                                  # every press is the Needs you row's own
-    assert "function needInSight()" in live and 'document.querySelector("#c-next .nrow")' in live
+    assert "function needInSight()" in live and 'n.dataset.hold === box.dataset.need' in live          # its own row, not just the first
     assert 'x.k === "approve" && c0 ? `Waiting for ${x.main ? "your" : "an"} OK on' in live
     assert "liveAgents(x && x.at)" in live                                      # the agent it is about isn't a second line
 
