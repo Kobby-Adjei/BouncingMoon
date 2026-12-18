@@ -248,12 +248,13 @@ TOOLS = [
                        "only if the hub's gates pass: backed claims, a declared test that beats chance (p < 0.01), and a check by "
                        "someone else (another company's agent when the lab has one). Falsified ones stay on the board: check "
                        "the lab first so you don't repeat a dead end. `bar`: it addresses what would change the lab's mind. Declare its test "
-                       "now (metric, arm, baseline, higher): runs only count toward a test declared before their numbers, in that direction.",
+                       "now (metric, arm, baseline or bar_value, higher): runs only count toward a test declared before their numbers, in that direction.",
         "inputSchema": {"type": "object", "properties": {
             "lab": {"type": "string", "description": "The lab's id (lab_…)"}, "text": {"type": "string"},
             "why": {"type": "string"}, "bar": {"type": "boolean"},
             "metric": {"type": "string", "description": "The METRIC name that decides it"}, "arm": {"type": "string", "description": "The arm that should win"},
             "baseline": {"type": "string", "description": "The arm it should beat"}, "higher": {"type": "boolean", "description": "Required with a test: true if higher is better, false if lower"},
+            "bar_value": {"type": "number", "description": "Instead of a baseline: a fixed number the arm must clear, e.g. 80 for \"the arm closes at least 80% of the gap\" (one arm's seeds tested against the number, one-sided, p < 0.01). Never invent a baseline arm like bar_80: nothing measures it."},
                 "seeds": {"type": "integer", "minimum": 3, "maximum": 200, "description": "Seeds per arm the verdict is taken on, fixed now (default 3; 5 or more is better). Seeds past this number don't move the verdict."},
                 "predicted": {"type": "number", "description": "Optional: the gain you expect, in the metric's units (arm minus baseline, positive when the arm is better). Logged beside the measured gain and how far off it was; it never changes the verdict."},
                 "from": {"type": "string", "description": "Optional: the idea on the board this one refines or goes deeper on (hy_…)"}},
@@ -310,15 +311,17 @@ TOOLS = [
         "name": "declare_test",
         "title": "Declare a hypothesis's test",
         "description": "Say how a hypothesis will be judged, before any of its numbers are in: the METRIC name, the arm that should "
-                       "win, the baseline it should beat, whether higher is better, and the seeds per arm the verdict is taken on. "
+                       "win, the baseline it should beat (or `bar`, a fixed number it must clear, instead), whether higher is better, "
+                       "and the seeds per arm the verdict is taken on. "
                        "Only its proposer or the lab's head can, and only before work on it starts (after, propose it again with its test).",
         "inputSchema": {"type": "object", "properties": {
             "id": {"type": "string", "description": "The hypothesis id, hy_…"},
-            "metric": {"type": "string"}, "arm": {"type": "string"}, "baseline": {"type": "string"},
+            "metric": {"type": "string"}, "arm": {"type": "string"}, "baseline": {"type": "string", "description": "The arm it should beat (or give bar instead)"},
+            "bar": {"type": "number", "description": "Instead of a baseline: a fixed number the arm must clear, e.g. 80 (one arm's seeds against the number, one-sided, p < 0.01)"},
             "higher": {"type": "boolean", "description": "true if a higher metric is better, false if lower"},
             "seeds": {"type": "integer", "minimum": 3, "maximum": 200, "description": "Seeds per arm the verdict is taken on (default 3; 5 or more is better)"},
             "predicted": {"type": "number", "description": "Optional: the gain you expect, in the metric's units (arm minus baseline, positive when the arm is better). Logged beside the measured gain and how far off it was; it never changes the verdict."}},
-            "required": ["id", "metric", "arm", "baseline", "higher"], "additionalProperties": False},
+            "required": ["id", "metric", "arm", "higher"], "additionalProperties": False},
     },
     {
         "name": "lab_record",
@@ -341,15 +344,15 @@ TOOLS = [
     {
         "name": "verdict",
         "title": "Judge numbers with the gate, no lab needed",
-        "description": "The hub's code gate on numbers you bring: a declared test (metric, arm that should win, baseline, "
-                       "whether higher is better, seeds per arm) and the measurements in the order they were produced. "
+        "description": "The hub's code gate on numbers you bring: a declared test (metric, arm that should win, baseline or a "
+                       "fixed bar, whether higher is better, seeds per arm) and the measurements in the order they were produced. "
                        "Returns the verdict (pass, wrong_way, noise, few_seeds, flat), the p-values, and exactly which "
                        "values were counted: the same rule a lab's gate applies. Nothing is stored.",
         "inputSchema": {"type": "object", "properties": {
             "test": {"type": "object", "properties": {"metric": {"type": "string"}, "arm": {"type": "string"},
-                     "baseline": {"type": "string"}, "higher": {"type": "boolean"},
-                     "seeds": {"type": "integer", "minimum": 3, "maximum": 200}},
-                     "required": ["metric", "arm", "baseline", "higher"]},
+                     "baseline": {"type": "string"}, "bar": {"type": "number", "description": "Instead of a baseline: the fixed number the arm must clear"},
+                     "higher": {"type": "boolean"}, "seeds": {"type": "integer", "minimum": 3, "maximum": 200}},
+                     "required": ["metric", "arm", "higher"]},
             "rows": {"type": "array", "maxItems": 4000, "items": {"type": "object", "properties": {
                 "arm": {"type": "string"}, "seed": {}, "value": {"type": "number"}, "run": {"type": "string"}},
                 "required": ["arm", "seed", "value"]}}},
@@ -935,8 +938,8 @@ def mount(app, hub) -> None:
         try:
             with store.tx() as c:
                 x = hub.hypotheses.propose(c, me, str(args.get("lab", "")), str(args.get("text") or ""), args.get("why"), bool(args.get("bar")),
-                                           {k: args.get(k) for k in ("metric", "arm", "baseline", "higher", "seeds", "predicted")},
-                                           refines=args.get("from"))
+                                           {**{k: args.get(k) for k in ("metric", "arm", "baseline", "higher", "seeds", "predicted")},
+                                            "bar": args.get("bar_value")}, refines=args.get("from"))
         except Exception as e:
             if type(e).__name__ in ("HypothesisError", "LabError"):
                 raise ToolError(str(e))
@@ -949,8 +952,12 @@ def mount(app, hub) -> None:
         lines = [f"{x['id']} [{x['status_words']}] {x['text']}" + (f" — {x['reason']}" if x.get("reason") else "")]
         if x.get("decided_by"):
             lines.append(f"Decided by {x['decided_by']}, the lab's head, overriding the gates.")
-        lines.append(f"Test: {t['arm']} beats {t['baseline']} on {t['metric']}, {'higher' if t['higher'] else 'lower'} is better, "
-                     f"over {t.get('seeds') or 3} seeds per arm." if t else "No declared test: runs don't decide it.")
+        if t and t.get("bar") is not None:
+            lines.append(f"Test: {t.get('words')} (a fixed bar: {t['arm']}'s values over {t.get('seeds') or 3} seeds, against "
+                         f"{t['bar']:g}), {'higher' if t['higher'] else 'lower'} is better. METRIC lines for any other arm don't count.")
+        else:
+            lines.append(f"Test: {t['arm']} beats {t['baseline']} on {t['metric']}, {'higher' if t['higher'] else 'lower'} is better, "
+                         f"over {t.get('seeds') or 3} seeds per arm." if t else "No declared test: runs don't decide it.")
         pr = x.get("prediction")
         if pr:
             g_ = lambda v: f"{v:+.4g}"
@@ -1014,9 +1021,9 @@ def mount(app, hub) -> None:
 
     def tool_declare_test(me, args):
         try:
-            x = hub.hypotheses.declare(me, str(args.get("id") or ""), {k: args.get(k) for k in ("metric", "arm", "baseline", "higher", "seeds", "predicted")})
+            x = hub.hypotheses.declare(me, str(args.get("id") or ""), {k: args.get(k) for k in ("metric", "arm", "baseline", "bar", "higher", "seeds", "predicted")})
         except (TypeError, ValueError):
-            raise ToolError("A test: metric, arm and baseline (words), higher (true or false), seeds (a whole number, 3 to 200).")
+            raise ToolError("A test: metric, arm and baseline (words) or bar (a number), higher (true or false), seeds (a whole number, 3 to 200).")
         except Exception as e:
             if type(e).__name__ in ("HypothesisError", "LabError"):
                 raise ToolError(str(e))
@@ -1055,7 +1062,7 @@ def mount(app, hub) -> None:
             x = verdict(args.get("test") or {}, args.get("rows"))
         except HypothesisError as e:
             raise ToolError(str(e))
-        return f"{x['verdict']}: {x['says']} (gates version {x['gates_version']})", x
+        return f"{x['verdict']}: {x['says']} (test: {x['test_words']}; gates version {x['gates_version']})", x
 
     def tool_run_code(me, args):
         t = task_for_evidence(me, args)

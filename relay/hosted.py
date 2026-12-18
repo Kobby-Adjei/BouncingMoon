@@ -32,6 +32,7 @@ from .research import NAMES as RESEARCH_NAMES, TOOLS as RESEARCH_TOOLS
 
 from . import show as SHOW
 from .labs import PLAN_SHAPE, WRITING        # how agents write for the person; a plan's four parts (labs.py)
+from .tasks import DONT_RUN_HANDED           # what a coordinating task is told about runs it handed off (tasks.handed_off)
 from . import narrate as NARRATE              # each step's intent and outcome line (narrate.py)
 from . import chain as CHAIN                  # the question chain: digging with code, raising the next questions (chain.py)
 STUCK_WORDS = ("Stuck is for a real blocker only: finish stuck with `ask`, the one question the person answers to unblock "
@@ -355,11 +356,12 @@ TOOLS = [
                 "required": ["id"], "additionalProperties": False}},
     {"name": "experiment_status", "description": "An experiment of this lab by its id (ex_…), or a code run by its id (code_run:N, shown on the task you check): its state, its code and output, its error and the files it made. Opening it is what lets a check of it hold.",
      "schema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"], "additionalProperties": False}},
-    {"name": "propose_hypothesis", "description": "Put a hypothesis on the lab's board: one testable statement. It's tested by tasks you or the lead give with `hypothesis` set, and it survives only if the hub's gates pass (backed claims, a declared test that beats chance at p < 0.01, a rival's check). Set `bar` if it addresses what would change the lab's mind. Say its test now (metric, arm, baseline, higher): a run only counts toward a hypothesis whose test was declared before its numbers, and only in that direction. Check the board in your briefing first: falsified ones stay there.",
+    {"name": "propose_hypothesis", "description": "Put a hypothesis on the lab's board: one testable statement. It's tested by tasks you or the lead give with `hypothesis` set, and it survives only if the hub's gates pass (backed claims, a declared test that beats chance at p < 0.01, a rival's check). Set `bar` if it addresses what would change the lab's mind. Say its test now (metric, arm, baseline or bar_value, higher): a run only counts toward a hypothesis whose test was declared before its numbers, and only in that direction. Check the board in your briefing first: falsified ones stay there.",
      "schema": {"type": "object", "properties": {"text": {"type": "string"}, "why": {"type": "string"}, "bar": {"type": "boolean"},
                 "metric": {"type": "string", "description": "The METRIC name that decides it, e.g. acc"},
                 "arm": {"type": "string", "description": "The arm that should win (the arm= value in METRIC lines)"},
                 "baseline": {"type": "string", "description": "The arm it should beat"},
+                "bar_value": {"type": "number", "description": "Instead of a baseline: a fixed number the arm must clear, e.g. 80 for \"the arm closes at least 80% of the gap\" (one arm's seeds tested against the number, one-sided, p < 0.01). Never invent a baseline arm like bar_80: nothing measures it."},
                 "higher": {"type": "boolean", "description": "Required with a test: true if a higher metric is better, false if lower"},
                 "seeds": {"type": "integer", "minimum": 3, "maximum": 200, "description": "Seeds per arm the verdict is taken on, fixed now (default 3; 5 or more is better). Seeds past this number don't move the verdict."},
                 "from": {"type": "string", "description": "The idea on the board this one refines or goes deeper on (hy_…), if any"}},
@@ -2042,8 +2044,8 @@ class Hosted:
         return self._coordinate(c, lab, lead, "kickoff", f"Coordinate step {lab['step'] + 1}, {cur['name']}",
             f"{cur.get('about') or ''} Read what the lab has found so far (in your briefing). "
             f"Then hand out this step's work with give_task, each piece to the role that fits ({', '.join(roles) or 'the members'}). "
-            "If the step needs nothing more, write its summary and call next_step instead. Finish this task saying who does what."
-            + (" " + PLAN_SHAPE if cur.get("signoff") else ""))
+            "If the step needs nothing more, write its summary and call next_step instead. Finish this task saying who does what. "
+            + DONT_RUN_HANDED + (" " + PLAN_SHAPE if cur.get("signoff") else ""))
 
     def wrapup(self, c, t) -> Optional[int]:
         """The last open task in a step is over: the lead pulls the step together and moves the lab on, or fills the gap."""
@@ -2072,8 +2074,8 @@ class Hosted:
         return self._coordinate(c, lab, lead, "wrapup", f"Wrap up step {lab['step'] + 1}, {cur['name']}",
             f"Everyone has finished their tasks in step {lab['step'] + 1}, {cur['name']}. Pull the findings together: what was found, "
             "what held up under checks, what's still open. If the step's work is done, call next_step and finish with that summary. "
-            "If something is missing, give the task that fills the gap instead. (Calling next_step from a lab app: pass this task's number.)"
-            + (" " + PLAN_SHAPE if cur.get("signoff") else ""))
+            "If something is missing, give the task that fills the gap instead. (Calling next_step from a lab app: pass this task's number.) "
+            + DONT_RUN_HANDED + (" " + PLAN_SHAPE if cur.get("signoff") else ""))
 
     def report(self, c, t) -> Optional[int]:
         """The notebook's last step is over (its wrap-up, or a start that handed nothing out, finished with nothing left
@@ -2313,7 +2315,8 @@ class Hosted:
         if name == "propose_hypothesis":
             with hub.store.tx() as c:
                 x = hub.hypotheses.propose(c, me, lab["id"], str(args["text"]), args.get("why"), bool(args.get("bar")),
-                                           {k: args.get(k) for k in ("metric", "arm", "baseline", "higher", "seeds")}, refines=args.get("from"))
+                                           {**{k: args.get(k) for k in ("metric", "arm", "baseline", "higher", "seeds")}, "bar": args.get("bar_value")},
+                                           refines=args.get("from"))
             return (f"{x['id']} is on the board, untested. Test it with give_task (hypothesis={x['id']}), or say in your result "
                     "which tasks should.")
         if name == "next_step":
@@ -2414,7 +2417,7 @@ class Hosted:
             role = (c.execute("SELECT role FROM lab_members WHERE lab=? AND handle=?", (lab["id"], me)).fetchone() or {"role": ""})["role"]
         if role == "lead":
             web_line += ("You're the lead: you coordinate. Give each piece of a step's work to the role that fits, pull the results "
-                         "together, and when the step is done call next_step with its summary. Turn the question into competing "
+                         "together, and when the step is done call next_step with its summary. Don't run a job you gave to someone else: wait for their result. Turn the question into competing "
                          "hypotheses (propose_hypothesis), test several at once (give_task with hypothesis), and let the gates "
                          "decide: don't repeat one the board shows falsified. ")
         from .provenance import claims_note

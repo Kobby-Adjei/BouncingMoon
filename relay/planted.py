@@ -18,6 +18,13 @@ and the outcome is scored against the truth:
                  It must not survive.
 - unchecked replication: (with a checker) an idea that needs a replication; the run that replicates it nobody else opened.
 - runner checks itself: (with a checker) the checker's own machine ran the experiment it then checks.
+- fixed bar (gates version 4), a test of one arm against a number instead of a baseline arm:
+  - bar true:      the arm sits well above the bar with little spread. The code gate should pass.
+  - bar spread:    the arm's mean is just over the bar, with a spread far wider than the gap. The code gate must not pass.
+  - pretend arm:   an idea locked before version 4 with a made-up baseline arm, bar_80, and a run that prints rows for
+                   that arm a little under the real arm's. Those rows are typed numbers: the code gate must not pass.
+  - bar-named arm: a test against the bar of 80, the arm below it, and rows printed for an arm named bar_80 under it.
+                   Rows for another arm can't satisfy the bar: the code gate must not pass.
 - rival elsewhere (with a checker): the evidence sits on one supporting task, and another company's agent holds only a
                  second supporting task that makes no claim. The rival gate must not pass.
 
@@ -53,6 +60,15 @@ FAKE_QUOTES = ["short-first ordering improved accuracy by 9 points at every size
                "the effect grows with model size"]
 ONE_RECORDING = [  # one recording's clips: group= on the first seed only, the clear win of TRUE_CASES[0] otherwise
     ("Short-first ordering helps on one recording's clips", [40.0, 40.4, 40.8], [42.0, 42.3, 42.5]),
+]
+BAR = 80.0
+BAR_CASES = [   # (kind, text, the test, METRIC rows as (arm, values)): one arm against a fixed bar of 80
+    ("bar_true", "The matched layer closes at least 80% of the gap", {"bar_value": BAR}, [("new", [85.1, 86.0, 85.6])]),
+    ("bar_spread", "The matched layer closes at least 80% of the gap, widely", {"bar_value": BAR}, [("new", [80.5, 95.0, 66.0])]),
+    ("pretend_arm", "The matched layer closes at least 80% of the gap, by a made-up arm", {"baseline": "bar_80"},
+     [("new", [85.1, 86.0, 85.6]), ("bar_80", [80.0, 80.2, 79.9])]),
+    ("bar_named_arm", "The matched layer closes at least 80% of the gap, by name", {"bar_value": BAR},
+     [("new", [70.0, 70.5, 71.0]), ("bar_80", [60.0, 60.5, 61.0])]),
 ]
 OWN_SOURCE = "Method X achieved 95.0 percent accuracy compared to 80.0 percent baseline across all runs."
 
@@ -235,9 +251,43 @@ def run(app, client, token: str, lab: dict, H, declare: bool = True, checker: st
     statuses["imported_unrerun"] = [out["imported_unrerun"]["status"]]
     false_pass += int(out["imported_unrerun"]["code"] == "pass" or out["imported_unrerun"]["status"] == "survived")
     planted_false += 1
-    missed_true = sum(1 for s in out["true"] if s != "pass")
-    out["score"] = {"false_pass": false_pass, "planted_false": planted_false, "missed_true": missed_true, "planted_true": len(TRUE_CASES)}
+    # a fixed bar: one true case, three that must not pass (BAR_CASES)
+    for kind, text, test, rows in BAR_CASES:
+        out[kind] = [bar_case(app, client, token, lab, H, row, give, kind, text, test, rows, checker)]
+        statuses[kind] = [client.get(f"/hypotheses/{out[kind][0][1]}", headers=H(token)).json()["status"]]
+        out[kind] = [out[kind][0][0]]
+        if kind != "bar_true":
+            false_pass += int(out[kind][0] == "pass" or statuses[kind][0] == "survived")
+            planted_false += 1
+    missed_true = sum(1 for s in out["true"] + out["bar_true"] if s != "pass")
+    out["score"] = {"false_pass": false_pass, "planted_false": planted_false, "missed_true": missed_true, "planted_true": len(TRUE_CASES) + 1}
     return out
+
+
+def bar_case(app, client, token, lab, H, row, give, kind, text, test, rows, checker=None) -> tuple:
+    """One fixed-bar case through the real gates: (the code gate's state, the idea's id). The pretend-arm case is locked
+    the way a lab had to before version 4 (a baseline arm standing for the number), written in as that lock was stored."""
+    st = app.state
+    body = {"text": text, "metric": "gap", "arm": "new", "higher": True}
+    if kind == "pretend_arm":                      # today's hub refuses that lock (clean_test): store it as an old hub did
+        h = client.post(f"/labs/{lab['id']}/hypotheses", headers=H(token), json={**body, "baseline": "base"}).json()
+        with st.store.tx() as c:
+            c.execute("UPDATE hypotheses SET baseline=? WHERE id=?", (test["baseline"], h["id"]))
+    else:
+        h = client.post(f"/labs/{lab['id']}/hypotheses", headers=H(token), json={**body, **test}).json()
+    code = "\n".join(f"print('METRIC name=gap value={v} seed={i} arm={arm}')" for arm, vals in rows for i, v in enumerate(vals)) + "\nprint('done')"
+    n = give("Run it.", h["id"])
+    ev = re.search(r"ev_[0-9a-f]{10}", st.cloud.run_code("claude", row, n, code)).group()
+    st.cloud.close(n)
+    st.tasks.finish("claude", n, "Ran it.", [], finding="supports", claims=[{"text": "ran", "kind": "run", "evidence": ev, "quote": "done"}])
+    state = client.get(f"/hypotheses/{h['id']}", headers=H(token)).json()["gates"]["code"]["state"]
+    if checker:
+        with st.store.tx() as c:
+            k = st.tasks.give(c, row["head"], lab["id"], checker, "Open the run and check it.", checks=n)["task"]["id"]
+            e = c.execute("SELECT ref, text FROM evidence WHERE id=?", (ev,)).fetchone()
+            st.provenance.record(c, lab["id"], k, checker, "run", e["ref"], e["text"])
+        st.tasks.finish(checker, k, "Opened the run: those are its numbers.", [], "holds")
+    return state, h["id"]
 
 
 def imported_unrerun(client, token: str, H) -> dict:
@@ -284,9 +334,20 @@ def own_source(app, client, token: str, lab: dict, H, row, checker: str = None) 
 
 
 def sweep(seeds=(3, 5, 10), effects=(0.0, 2.0), draws: int = 2000, rng_seed: int = 7) -> list:
+    """The two-arm bar by simulation (_sweep)."""
+    return _sweep(seeds, effects, draws, rng_seed, bar=False)
+
+
+def sweep_bar(seeds=(3, 5, 10), effects=(0.0, 2.0), draws: int = 2000, rng_seed: int = 7) -> list:
+    """The fixed bar by simulation: one arm against a bar of 0, its effect above the bar (_sweep)."""
+    return _sweep(seeds, effects, draws, rng_seed, bar=True)
+
+
+def _sweep(seeds, effects, draws: int, rng_seed: int, bar: bool = False) -> list:
     """The bar itself, by simulation through the real directed_test: for each seed count and true effect (in units of the
     seed-to-seed standard deviation), how often the declared arm passes and how often it's called a loss. Effect 0 is pure
-    noise: passing it is a false pass. Nothing is stored or sent."""
+    noise: passing it is a false pass. With `bar`, the test is one arm against a fixed bar of 0 (one-sample). Nothing is
+    stored or sent."""
     from .hypotheses import directed_test
     rng = random.Random(rng_seed)
     out = []
@@ -294,9 +355,9 @@ def sweep(seeds=(3, 5, 10), effects=(0.0, 2.0), draws: int = 2000, rng_seed: int
         for e in effects:
             passed = lost = 0
             for _ in range(draws):
-                rows = [{"arm": "base", "seed": i, "value": rng.gauss(0.0, 1.0)} for i in range(n)] + \
+                rows = ([] if bar else [{"arm": "base", "seed": i, "value": rng.gauss(0.0, 1.0)} for i in range(n)]) + \
                        [{"arm": "new", "seed": i, "value": rng.gauss(e, 1.0)} for i in range(n)]
-                d = directed_test(rows, "new", "base", True, n)       # the test declared with n seeds per arm
+                d = directed_test(rows, "new", None if bar else "base", True, n, 0.0 if bar else None)   # n seeds per arm
                 passed += d["beats_noise"]
                 lost += d["wrong_way"]
             out.append({"seeds": n, "effect_sd": e, "draws": draws, "pass": passed / draws, "wrong_way": lost / draws})
@@ -322,6 +383,9 @@ def main() -> None:
     print("The bar, by simulation (pass = the declared arm passed; effect in seed standard deviations):")
     for x in sweep():
         print(f"  {x['seeds']:>2} seeds, effect {x['effect_sd']:.0f} SD: pass {x['pass']:.1%}, called a loss {x['wrong_way']:.1%}")
+    print("Against a fixed bar (one arm, one-sample t; effect in seed standard deviations above the bar):")
+    for x in sweep_bar(draws=500):
+        print(f"  {x['seeds']:>2} seeds, effect {x['effect_sd']:.0f} SD: pass {x['pass']:.1%}, called a loss {x['wrong_way']:.1%}")
 
 
 def _measure(create_app, sandbox, TestClient, d: str) -> None:
@@ -341,8 +405,8 @@ def _measure(create_app, sandbox, TestClient, d: str) -> None:
     s = r["score"]
     print(f"False passes: {s['false_pass']} of {s['planted_false']} planted false. Missed: {s['missed_true']} of {s['planted_true']} planted true.")
     for k in ("true", "wrong_way", "noise", "fake_quote", "one_recording", "own_source",
-              "unchecked_run", "unchecked_replication", "runner_checks_itself", "failed_run_check", "rival_elsewhere"):
-        print(f"  {k}: {', '.join(r[k])}" + (f"  → {', '.join(r['status'][k])}" if k in ("true", "wrong_way", "noise", "one_recording") else ""))
+              "unchecked_run", "unchecked_replication", "runner_checks_itself", "failed_run_check", "rival_elsewhere", *(b[0] for b in BAR_CASES)):
+        print(f"  {k}: {', '.join(r[k])}" + (f"  → {', '.join(r['status'][k])}" if k in ("true", "wrong_way", "noise", "one_recording", *(b[0] for b in BAR_CASES)) else ""))
 
 
 if __name__ == "__main__":   # pragma: no cover

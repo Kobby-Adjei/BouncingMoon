@@ -20,7 +20,7 @@ import re
 from datetime import datetime, timezone
 from typing import Optional
 
-from .hypotheses import num, signed
+from .hypotheses import bar_words, num, signed
 from .tasks import first_line
 
 WEB = pathlib.Path(__file__).resolve().parent / "web"
@@ -547,13 +547,17 @@ class Page:
             return ("New", "ok") if nv == "new" else ("Holds, shown before", "warn") if nv == "already_shown" else ("Holds", "ok")
         if x["status"] == "falsified":
             return ("Failed", "no")
+        if x.get("not_tested"):                       # stopped before any result (hypotheses.not_tested): not settled either way
+            return ("Not tested yet", "dim")
+        if x.get("replaced"):
+            return ("Replaced", "dim")
         if x["status"] == "inconclusive":
             return ("Not settled", "dim")
         if x["status"] == "withdrawn":
             return ("Withdrawn", "dim")
         if x["status"] == "testing":
             return ("Being tested", "dim")
-        return ("Not tested", "dim")
+        return ("Not tested yet", "dim")
 
     # ---- the cells, as the app draws them, with nothing to press
     def task(self, c, n) -> str:
@@ -628,8 +632,11 @@ class Page:
         spec = ""
         if t:
             pad = lambda k: k.ljust(9)
-            spec = (f"\n\n{pad('new')}{esc(t['arm'])}\n{pad('current')}{esc(t['baseline'])}\n{pad('metric')}{esc(t['metric'])}"
-                    f"<span class=c>   # {'higher' if t['higher'] else 'lower'} is better</span>\n{pad('runs')}<span class=n>{t['seeds']}</span> seeds each"
+            vs = (f"{pad('bar')}{'above' if t['higher'] else 'below'} <span class=n>{esc(bar_words(t['bar']))}</span>"
+                  if t.get("bar") is not None else f"{pad('current')}{esc(t['baseline'])}")
+            spec = (f"\n\n{pad('new')}{esc(t['arm'])}\n{vs}\n{pad('metric')}{esc(t['metric'])}"
+                    f"<span class=c>   # {'higher' if t['higher'] else 'lower'} is better</span>\n{pad('runs')}<span class=n>{t['seeds']}</span> seeds"
+                    + (" each" if t.get("bar") is None else "")
                     + (f"\n{pad('expect')}<span class=n>{signed(t['predicted'] * (1 if t['higher'] else -1), 3)}</span>" if t.get("predicted") is not None else ""))
         parent = self.ideas.get(x.get("from") or "")
         refines = (f"\n{self.kw('refines:')} <a href='#c-{esc(parent['id'])}'>{esc(parent['label'])}</a> {esc(gist(parent['text'], 6))}" if parent else "")
@@ -748,18 +755,20 @@ class Page:
         t, st = x["gates"]["code"]["test"], x["stats"]
         if not st:
             return ""
-        arms = [t["baseline"], t["arm"]]
+        fixed = t.get("bar")
+        arms = [t["arm"]] if fixed is not None else [t["baseline"], t["arm"]]
         wide = max(8, *[len(a) for a in arms]) + 2
         row = lambda a, b, c_, d: a.ljust(wide) + str(b).rjust(3) + str(c_).rjust(9) + str(d).rjust(9)
         out = [row("", "n", "mean", "sd"), *[row(a, st["arms"][a]["n"], num(st["arms"][a]["mean"]), num(st["arms"][a]["sd"])) for a in arms]]
         p = t.get("p_loss") if t.get("wrong_way") else t.get("p_win")
         expect = f", expected {signed(x['test']['predicted'] * (1 if t['higher'] else -1), 3)}" if x["test"].get("predicted") is not None else ""
         if st.get("diff") is not None:
-            out += ["", f"Δ = {signed(st['diff'])}".ljust(18) + "new − current", "".ljust(18) + f"{'higher' if t['higher'] else 'lower'} is better{expect}"]
+            out += ["", f"Δ = {signed(st['diff'])}".ljust(18) + (f"new − bar of {bar_words(fixed)}" if fixed is not None else "new − current"),
+                    "".ljust(18) + f"{'higher' if t['higher'] else 'lower'} is better{expect}"]
         if st.get("t") is not None:
-            out.append(f"Welch t = {abs(st['t']):.2f}".ljust(18) + f"df = {st['df']:.1f}")
+            out.append(f"{'one-sample' if fixed is not None else 'Welch'} t = {abs(st['t']):.2f}".ljust(18) + f"df = {st['df']:.1f}")
         if p is not None:
-            out.append(f"p = {pval(p)}".ljust(18) + f"bar {t['alpha']}")
+            out.append(f"p = {pval(p)}".ljust(18) + (f"needs p < {t['alpha']}" if fixed is not None else f"bar {t['alpha']}"))
         if st.get("ci"):
             out.append(f"95% interval of Δ: {signed(st['ci'][0])} to {signed(st['ci'][1])}")
         if t.get("extra"):
@@ -884,7 +893,7 @@ class Page:
         mine = [dict(y, x=self.ideas.get(y["id"])) for y in c["hypotheses"]]
 
         def group(title, statuses, last):
-            rows = [y for y in mine if y["status"] in statuses]
+            rows = [y for y in mine if ("untested" if y["x"] and y["x"].get("not_tested") else y["status"]) in statuses]
             if not rows:
                 return ""
             trs = []
@@ -1059,16 +1068,17 @@ def f1(v: float) -> str:
 def strip_plot(x: dict) -> str:
     """One dot per seed, each arm in its own column: is the gap between the arms bigger than the scatter inside them?"""
     t, st = x["gates"]["code"]["test"], x["stats"]
-    arms = [t["baseline"], t["arm"]]
+    fixed = t.get("bar")
+    arms = [t["arm"]] if fixed is not None else [t["baseline"], t["arm"]]
     al = [r for r in (t.get("all_rows") or t["rows"]) if r["arm"] in arms]
     counted = {(r["arm"], str(r["seed"])) for r in t["rows"]}
-    base = st["arms"][t["baseline"]]["mean"] if st and st["arms"].get(t["baseline"]) else None
+    base = fixed if fixed is not None else st["arms"][t["baseline"]]["mean"] if st and st["arms"].get(t["baseline"]) else None
     expect = base + x["test"]["predicted"] * (1 if t["higher"] else -1) if x["test"].get("predicted") is not None and base is not None else None
-    vals = [r["value"] for r in al] + ([expect] if expect is not None else [])
+    vals = [r["value"] for r in al] + ([expect] if expect is not None else []) + ([fixed] if fixed is not None else [])
     ax = ticks(min(vals), max(vals))
     X0, Y0, W, H = 58, 28, 368, 222
     y = lambda v: Y0 + H - (v - ax["min"]) / (ax["max"] - ax["min"]) * H
-    cx = [150, 334]
+    cx = [242] if fixed is not None else [150, 334]
     jit = [-12, 10, -4, 5, 16, -16, 0, 8, -8, 13, -14, 3]
     dots = []
     for a, arm in enumerate(arms):
@@ -1087,7 +1097,8 @@ def strip_plot(x: dict) -> str:
                     for arm in arms for v in [[r["value"] for r in t["rows"] if r["arm"] == arm]])
     extra = len(al) > len(t["rows"])
     metric = x["test"]["metric"]
-    out = [f"<svg class=plot viewBox='0 0 440 300' role=img aria-label='{esc(t['arm'])} against {esc(t['baseline'])} on {esc(metric)}, one dot per seed. {esc(say)}.'>",
+    against = f"the bar of {bar_words(fixed)}" if fixed is not None else t["baseline"]
+    out = [f"<svg class=plot viewBox='0 0 440 300' role=img aria-label='{esc(t['arm'])} against {esc(against)} on {esc(metric)}, one dot per seed. {esc(say)}.'>",
            f"<rect x='{X0}' y='{Y0}' width='{W}' height='{H}' style='fill:var(--bg);{INK}' stroke-width='0.9'/>",
            f"<g style='{INK}' stroke-width='0.9'>" + "".join(f"<line x1='{X0 - 4}' x2='{X0}' y1='{f1(y(v))}' y2='{f1(y(v))}'/>" for v in ax["list"])
            + "".join(f"<line x1='{c}' x2='{c}' y1='{Y0 + H}' y2='{Y0 + H + 4}'/>" for c in cx) + "</g>",
@@ -1095,6 +1106,9 @@ def strip_plot(x: dict) -> str:
            f"<g font-size='11' style='{FILL_INK}' text-anchor='middle'>" + "".join(f"<text x='{cx[a]}' y='{Y0 + H + 18}'>{esc(short(arm, 22))}</text>" for a, arm in enumerate(arms))
            + f"<text x='{X0 + W / 2:g}' y='18' font-size='12'>{esc(metric)}, {'higher' if t['higher'] else 'lower'} is better</text></g>",
            f"<text x='14' y='{Y0 + H / 2:g}' font-size='11' style='{FILL_INK}' text-anchor='middle' transform='rotate(-90 14 {Y0 + H / 2:g})'>{esc(short(metric, 24))}</text>"]
+    if fixed is not None:                         # the fixed bar the arm must clear: a solid line across, named
+        out.append(f"<line x1='{X0}' x2='{X0 + W}' y1='{f1(y(fixed))}' y2='{f1(y(fixed))}' style='{INK}' stroke-width='1'/>"
+                   f"<text x='{X0 + 6}' y='{f1(y(fixed) - 5)}' font-size='11' style='{FILL_INK}'>bar {esc(bar_words(fixed))}</text>")
     if expect is not None:
         out.append(f"<line x1='{X0}' x2='{X0 + W}' y1='{f1(y(expect))}' y2='{f1(y(expect))}' style='stroke:var(--mute)' stroke-width='1' stroke-dasharray='5 4'/>"
                    f"<text x='{X0 + W - 6}' y='{f1(y(expect) - 5)}' font-size='10.5' style='fill:var(--mute)' text-anchor='end'>expected</text>")

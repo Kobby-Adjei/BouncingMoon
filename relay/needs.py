@@ -28,6 +28,8 @@ from typing import Optional
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from .hypotheses import not_tested
+
 log = logging.getLogger("relay.needs")
 
 KINDS = ("approval", "limit", "question", "task", "stuck", "verdict", "disagree", "night", "spend", "join", "offer", "note")
@@ -231,6 +233,8 @@ class Needs:
             for y in c.execute(f"SELECT * FROM hypotheses WHERE lab=? AND status IN ({','.join('?' * len(DECIDED))})", (r["id"], *DECIDED)):
                 if not (head or whose(y["by"]) == p):
                     continue
+                if y["status"] == "inconclusive" and not_tested(c, y):
+                    continue                           # stopped before any result: no verdict is in, it's not tested yet
                 e = c.execute("SELECT at, by FROM hypothesis_events WHERE hypothesis=? AND now=? ORDER BY id DESC LIMIT 1",
                               (y["id"], y["status"])).fetchone() if events else None
                 out.append(it("verdict", f"verdict:{y['id']}:{y['status']}", cell=f"v_{y['id']}", at=e["at"] if e else y["updated"],

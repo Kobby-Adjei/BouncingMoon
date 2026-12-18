@@ -14,7 +14,7 @@ def test_with_declared_tests_nothing_planted_false_gets_through(board):
     c, app, kobby, labx = board
     _cloud(c, app, kobby, labx)
     r = P.run(app, c, kobby, labx, H)
-    assert r["score"] == {"false_pass": 0, "planted_false": 10, "missed_true": 0, "planted_true": 3}, r
+    assert r["score"] == {"false_pass": 0, "planted_false": 13, "missed_true": 0, "planted_true": 4}, r
     assert r["wrong_way"] == ["fail"] * 3                                            # the baseline won: not a pass
     assert r["status"]["wrong_way"] == ["inconclusive"] * 3                           # nobody else has opened those runs yet
     assert r["imported_unrerun"]["code"] != "pass" and r["imported_unrerun"]["status"] == "untested"   # "verified" elsewhere
@@ -24,7 +24,9 @@ def test_with_a_rival_checker_nothing_planted_false_gets_through(board):
     c, app, kobby, labx = board
     _cloud(c, app, kobby, labx)
     r = P.run(app, c, kobby, labx, H, checker="gpt")
-    assert r["score"] == {"false_pass": 0, "planted_false": 15, "missed_true": 0, "planted_true": 3}, r
+    assert r["score"] == {"false_pass": 0, "planted_false": 18, "missed_true": 0, "planted_true": 4}, r
+    assert r["bar_true"] == ["pass"] and r["status"]["bar_true"] == ["survived"]          # one arm clears a fixed bar
+    assert r["bar_spread"] == r["pretend_arm"] == r["bar_named_arm"] == ["fail"]
     assert r["status"]["true"] == ["survived"] * 3 and r["status"]["wrong_way"] == ["falsified"] * 3
     assert r["rival_elsewhere"] == ["waiting"] and r["status"]["rival_elsewhere"] == ["testing"]   # the wrong task was checked
     assert r["unchecked_run"] == r["unchecked_replication"] == r["runner_checks_itself"] == ["testing"]
@@ -47,7 +49,8 @@ def test_a_test_is_declared_whole_and_before_the_numbers(board):
     assert same.status_code == 400
     h = c.post(f"/labs/{labx['id']}/hypotheses", headers=H(kobby), json={"text": "Declared later"}).json()
     ok = c.post(f"/hypotheses/{h['id']}/test", headers=H(kobby), json={"metric": "acc", "arm": "new", "baseline": "base", "higher": False})
-    assert ok.status_code == 200 and ok.json()["test"] == {"metric": "acc", "arm": "new", "baseline": "base", "higher": False, "seeds": 3, "predicted": None}
+    assert ok.status_code == 200 and ok.json()["test"] == {"metric": "acc", "arm": "new", "baseline": "base", "higher": False, "seeds": 3, "predicted": None,
+                                                           "bar": None, "words": "new beats base on acc"}
     assert c.post(f"/hypotheses/{h['id']}/test", headers=H(kobby), json={"metric": "f1", "arm": "a", "baseline": "b", "higher": True}).status_code == 400
 
 
@@ -157,6 +160,16 @@ def test_a_losing_run_cant_be_dropped_by_its_label(board):
     app.state.tasks.finish("claude", n2, "It helps.", [], finding="supports", claims=[{"text": "ran", "kind": "run", "evidence": ev2, "quote": "done"}])
     x = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
     assert x["gates"]["code"]["state"] == "fail" and x["gates"]["code"]["why"] == "wrong_way" and x["gates"]["code"]["test"]["repeats"] == 6
+
+
+def test_a_fixed_bar_holds_its_alpha_and_gains_power():
+    """One arm against a fixed bar (one-sample t): pure noise passes about 1 in 100, a real effect more often with seeds."""
+    sw = P.sweep_bar(draws=2000)
+    real = [x["pass"] for x in sw if x["effect_sd"] == 2.0]
+    assert real == sorted(real) and real[-1] > 0.9
+    for x in sw:
+        if x["effect_sd"] == 0.0:
+            assert x["pass"] <= 0.02 and x["wrong_way"] <= 0.02, x
 
 
 def test_more_seeds_never_lower_power():
@@ -782,7 +795,7 @@ def test_the_command_runs_and_lets_nothing_false_through(capsys, monkeypatch):
     monkeypatch.setattr(P, "sweep", lambda: sweep(seeds=(3,), effects=(0.0,), draws=50))     # the bar's simulation, kept short
     P.main()
     out = capsys.readouterr().out
-    assert "False passes: 0 of 15 planted false. Missed: 0 of 3 planted true." in out, out
+    assert "False passes: 0 of 18 planted false. Missed: 0 of 4 planted true." in out, out
     assert "3 seeds, effect 0 SD" in out
 
 

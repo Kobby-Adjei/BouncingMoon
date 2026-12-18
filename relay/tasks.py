@@ -120,6 +120,34 @@ def step_moved_on(c, r, step: int) -> Optional[str]:
                   "AND status IN ('waiting','working','stuck') ORDER BY id DESC LIMIT 1", (r["lab"], r["step"], r["id"])).fetchone()
     return f"The step has already moved on from task {r['id']}: reply on task {m['id']} instead." if m else None
 MOVABLE = COORDINATING + ("report",)              # and the notebook's final report: any agent can do them, so they can go to another
+# what a coordinating task tells its agent about runs: in Dec 2026 a lead gave the pilot run to the skeptic, then proposed
+# the same pilot itself in its own wrap-up, and both ran. The hub refuses that (handed_off), and the briefs say it first.
+DONT_RUN_HANDED = ("Don't run what you handed off: work given to another member is theirs until it ends. Gather their results "
+                   "when they finish (you get a wrap-up then) instead of running the same job yourself.")
+
+
+def handed_off(c, task: Optional[int], me: str) -> Optional[str]:
+    """Why a run can't start from this task now, or None. A task that starts or wraps up a step (COORDINATING) hands the
+    step's work out; while a piece it (or the step's other coordinating task) gave to another member is still open, a run
+    proposed from it would do that member's job a second time. Only coordinating tasks: a run in a task given to do the
+    work (the lead's own assigned run included) is never held here, and a hand-off that ended or got stuck no longer
+    blocks (the wrap-up may then run what is missing). The coordinator gets a wrap-up when the open work ends."""
+    if task is None:
+        return None
+    r = c.execute("SELECT * FROM lab_tasks WHERE id=?", (task,)).fetchone()
+    if not r or "purpose" not in r.keys() or r["purpose"] not in COORDINATING:
+        return None
+    coord = [x["id"] for x in c.execute("SELECT id FROM lab_tasks WHERE lab=? AND step=? AND purpose IN ('kickoff','wrapup')",
+                                        (r["lab"], r["step"]))]
+    o = c.execute("SELECT * FROM lab_tasks WHERE lab=? AND step=? AND kind='work' AND status IN ('waiting','working') AND owner!=? "
+                  "AND purpose IS NULL AND (giver=? OR from_task IN (" + ",".join("?" * len(coord)) + ")) ORDER BY id LIMIT 1",
+                  (r["lab"], r["step"], me, me, *coord)).fetchone()
+    if not o:
+        return None
+    return (f"Task {o['id']} ({o['owner']}: {' '.join((o['what'] or '').split())[:90]}) is this step's work you handed out, and it's "
+            f"still open. Task {r['id']} coordinates the step, so it doesn't run that job a second time: wait for task {o['id']}'s "
+            f"result (you get a wrap-up when it ends), or if you need something different from it, say so in your result here. "
+            "Finish this task now saying who does what.")
 
 RUN_ABOUT = re.compile(r"\b(runs|results?|outputs?|logs?|experiments?|ex_[0-9a-f]+)\b", re.I)    # a task that may need the lab's runs
 RUN_WORDS = re.compile(r"\b(read|reads|look at|go through|open|say what)\b[^.]{0,50}\b(results?|outputs?|logs?|run)\b", re.I)   # reading a run, not "run the tests"

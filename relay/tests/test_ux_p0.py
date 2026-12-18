@@ -163,7 +163,7 @@ def test_a_verdict_said_the_old_way_is_said_the_new_way(board):
 
 def test_the_app_and_the_overnight_report_say_delta_one_way():
     js = (WEB / "app.js").read_text()
-    assert '`Δ = ${signed(st.diff)}`.padEnd(18) + "new − current"' in js and '`${t.higher ? "higher" : "lower"} is better${expect}`' in js
+    assert '`Δ = ${signed(st.diff)}`.padEnd(18) + (fixed != null ? `new − bar of ${barWords(fixed)}` : "new − current")' in js and '`${t.higher ? "higher" : "lower"} is better${expect}`' in js
     assert 'text: "Δ new − current"' in js and "signed(x.stats.diff, 3)" not in js
     assert "gain: Δ, sign flipped when lower is better (95% interval)" in js
     # the verdict's lead is said once when the hub's sentence starts with it
