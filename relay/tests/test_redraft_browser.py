@@ -229,3 +229,28 @@ def test_a_message_with_numbered_points_asks_first_then_makes_one_item_each(serv
     assert len([x for x in cells if x["kind"] == "task" and (x.get("what") or "").startswith("Again, four pushbacks")]) == 1
     assert not [x for x in cells if x["kind"] == "draft" and "Again, four pushbacks" in x["text"]]
     assert not errors, errors
+
+
+def test_a_locked_test_with_no_run_asks_once_and_the_tap_gives_the_lead_its_run(served):
+    b, port, c, tok, lab, changed, kept, redoing = served
+    pg, errors = opened(b, port, tok["kobby"], lab)
+    pg.wait_for_selector(f'[data-k="lockit-{kept}"]')
+    pg.click(f'[data-k="lockit-{kept}"]')
+    hid = None
+    for _ in range(100):
+        ideas = c.get(f"/labs/{lab['id']}/notebook", headers=H(tok["kobby"])).json()["ideas"]
+        if ideas:
+            hid = ideas[-1]["id"]
+            break
+        time.sleep(0.1)
+    assert hid, "nothing was locked"
+    line = f'[data-k="runready-{hid}"]'
+    pg.wait_for_selector(line)
+    assert pg.text_content(line).strip().endswith("Ready to run · Ask claudebob to run it"), pg.text_content(line)
+    shot(pg, f"#c-{hid}", "ready-to-run")
+    pg.click(f'[data-k="runask-{hid}"]')
+    until(pg, f"!document.querySelector('[data-k=\"runready-{hid}\"]')")
+    tasks = [x for x in c.get(f"/labs/{lab['id']}/notebook", headers=H(tok["kobby"])).json()["cells"]
+             if x["kind"] == "task" and (x.get("what") or "").startswith("Run the locked test for")]
+    assert len(tasks) == 1 and tasks[0]["by"] == "claudebob"
+    assert not errors, errors

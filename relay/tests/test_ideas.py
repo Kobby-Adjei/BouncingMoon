@@ -270,3 +270,70 @@ def test_keep_as_one_makes_one_task_and_no_idea(board):
     cells = nb(c, kobby, labx)["cells"]
     assert len([x for x in cells if x["kind"] == "draft"]) == before
     assert len([x for x in cells if x["kind"] == "task" and "Four pushbacks" in (x.get("what") or "")]) == 1
+
+
+# ------------------------------------------------------------------ a locked test with no run: its run is next
+TEST = "metric: accuracy\nnew: smooth\ncurrent: plain\nbetter: higher\nruns: 5\nexpect: none"
+
+
+def _locked(c, app, kobby, labx, text):
+    d = c.post(f"/labs/{labx['id']}/idea-drafts", headers=H(kobby), json={"text": text}).json()
+    if d["task"]:
+        app.state.tasks.finish("claude", d["task"], TEST, [])
+    r = c.post(f"/idea-drafts/{d['id']}/lock", headers=H(kobby), json={})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _run_tasks(app, hid):
+    with app.state.store.ro() as cx:
+        return cx.execute("SELECT * FROM lab_tasks WHERE hypothesis=? AND status!='dropped'", (hid,)).fetchall()
+
+
+def test_on_autopilot_a_persons_lock_gives_the_lead_the_run_once(board):
+    c, app, kobby, labx = board
+    with app.state.store.tx() as cx:
+        cx.execute("UPDATE labs SET autopilot=1 WHERE id=?", (labx["id"],))
+    x = _locked(c, app, kobby, labx, "Smoothing beats plain training on accuracy")
+    hid = x["hypothesis"]["id"]
+    ts = _run_tasks(app, hid)
+    assert len(ts) == 1 and ts[0]["owner"] == "claude" and ts[0]["giver"] == "kobby" and x["next"]["task"] == ts[0]["id"]
+    assert ts[0]["what"].startswith("Run the locked test for “Smoothing beats plain training on accuracy”")
+    assert "METRIC name=accuracy" in ts[0]["brief"] and "approves the run as usual" in ts[0]["brief"]
+    idea = next(i for i in nb(c, kobby, labx)["ideas"] if i["id"] == hid)
+    assert idea["run_ready"] is None                                             # its task is open: nothing to ask
+    # the same idea locked again (a copy): no second task
+    y = _locked(c, app, kobby, labx, "Smoothing beats plain training on accuracy")
+    assert y["hypothesis"]["id"] == hid and not y.get("next") and len(_run_tasks(app, hid)) == 1
+    assert c.post(f"/hypotheses/{hid}/run-locked", headers=H(kobby)).status_code == 400
+
+
+def test_with_autopilot_off_the_idea_asks_and_one_tap_gives_the_run(board):
+    c, app, kobby, labx = board
+    x = _locked(c, app, kobby, labx, "Smoothing beats plain training on accuracy")
+    hid = x["hypothesis"]["id"]
+    assert x["next"] == {"lead": "claude", "can": True, "auto": False} and _run_tasks(app, hid) == []
+    idea = next(i for i in nb(c, kobby, labx)["ideas"] if i["id"] == hid)
+    assert idea["run_ready"] == {"lead": "claude", "can": True, "auto": False}
+    r = c.post(f"/hypotheses/{hid}/run-locked", headers=H(kobby))
+    assert r.status_code == 200, r.text
+    assert len(_run_tasks(app, hid)) == 1 and r.json()["lead"] == "claude"
+    assert next(i for i in nb(c, kobby, labx)["ideas"] if i["id"] == hid)["run_ready"] is None
+    assert c.post(f"/hypotheses/{hid}/run-locked", headers=H(kobby)).status_code == 400          # once
+    # an idea with a run linked asks nothing
+    z = _locked(c, app, kobby, labx, "Warmup beats no warmup on accuracy")
+    with app.state.store.tx() as cx:
+        cx.execute("CREATE TABLE IF NOT EXISTS hypothesis_runs(hypothesis TEXT NOT NULL, run TEXT NOT NULL, task INTEGER, created REAL)")
+        cx.execute("INSERT INTO hypothesis_runs(hypothesis, run, task, created) VALUES (?, 'ex_x', NULL, 0)", (z["hypothesis"]["id"],))
+    assert next(i for i in nb(c, kobby, labx)["ideas"] if i["id"] == z["hypothesis"]["id"])["run_ready"] is None
+    assert c.post(f"/hypotheses/{z['hypothesis']['id']}/run-locked", headers=H(kobby)).status_code == 400
+
+
+def test_a_lead_that_works_only_when_asked_is_said_so_and_gets_no_task(chatlab):
+    c, app, kobby, lab = chatlab
+    d = c.post(f"/labs/{lab['id']}/idea-drafts", headers=H(kobby), json={"text": "Label smoothing beats plain training on accuracy"}).json()
+    x = c.post(f"/idea-drafts/{d['id']}/lock", headers=H(kobby), json={}).json()
+    assert x["next"]["lead"] == "codex" and x["next"]["can"] is False and "task" not in x["next"]
+    r = c.post(f"/hypotheses/{x['hypothesis']['id']}/run-locked", headers=H(kobby))
+    assert r.status_code == 400 and "only works when its person asks it" in r.json()["detail"]
+    assert _run_tasks(app, x["hypothesis"]["id"]) == []

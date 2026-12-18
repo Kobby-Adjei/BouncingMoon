@@ -4738,6 +4738,7 @@ function ideaCell(c, n) {
     h("p", { class: "isay", text: x.text }),
     relockLine(x.relock),
     x.status === "withdrawn" ? null : h("p", { class: "pstatus " + tone, "data-k": "istatus-" + x.id }, h("b", { text: sw }), " ", rest),
+    runReadyLine(x),
     x.status === "withdrawn" ? noTest : judged ? h("div", { class: "pchecks" }, h("button", { class: "link pdet", type: "button", "data-k": det, "aria-expanded": String(open),
       onclick: () => { open ? ui.open.delete(det) : ui.open.add(det); draw(); } }, open ? "Hide details" : "Details")) : plainChecks(x, det),
     h("div", { class: "pdetails", id: "d-" + c.id, hidden: open ? null : "" },
@@ -4745,6 +4746,17 @@ function ideaCell(c, n) {
         x.why ? ["\n", h("span", { class: "c", text: `# ${x.why}` })] : null, spec),
       lockLine, x.status === "withdrawn" ? null : noTest),
     subnotebookLines(x.id));
+}
+// a test a person locked that nothing will run yet (ideas.py run_state): with autopilot off, one tap gives its lead the
+// run; a lead that works only when its person asks it is said so, instead of a task nobody reads
+function runReadyLine(x) {
+  const st = x.run_ready;
+  if (!st || !isPerson() || !NB.me.member) return null;
+  if (!st.can) return h("p", { class: "runready", "data-k": "runready-" + x.id }, gmark("need", "need", "needs you"),
+    ` Ready to run · ${nm(st.lead)} only works when its person asks it`);
+  return h("p", { class: "runready", "data-k": "runready-" + x.id }, gmark("need", "need", "needs you"), " Ready to run · ",
+    h("button", { class: "link", type: "button", "data-k": "runask-" + x.id, onclick: here(LAB, press(async () => {
+      const r = await api("POST", `/hypotheses/${enc(x.id)}/run-locked`, {}); return `Asked ${nm(r.lead)} to run it`; })) }, `Ask ${nm(st.lead)} to run it`));
 }
 const signOffAnyway = (relock, step) => sheet({ title: "Sign off with the old test?", yes: "Sign off anyway", busy: "Signing off…",
   body: [...relock.map((w) => h("p", { text: w })), h("p", { class: "hint", text: "If you sign off now, the results are judged against the test as it was locked." })], run: step });
@@ -4908,8 +4920,9 @@ function draftIdeaCell(c) {
   }
   const waitsRun = c.run && c.run.status === "proposed";
   const lock = may && !drafting ? h("button", { class: "btn primary", type: "button", "data-k": "lockit-" + id, disabled: !testComplete(c.fields) || null,
-    onclick: here(lab, press(async () => { const x = await api("POST", `/idea-drafts/${enc(id)}/lock`, {});
-      return x.said || (x.run_error ? `Locked. The run still waits: ${x.run_error}` : waitsRun ? "Locked, and the run starts with it" : "Locked. Numbers from before now can't count toward it."); })) },
+    onclick: here(lab, press(async () => { const x = await api("POST", `/idea-drafts/${enc(id)}/lock`, {}), nx = x.next || {};
+      return x.said || (x.run_error ? `Locked. The run still waits: ${x.run_error}` : waitsRun ? "Locked, and the run starts with it"
+        : nx.task ? `Locked. ${nm(nx.lead)} runs its test next` : "Locked. Numbers from before now can't count toward it."); })) },
     waitsRun ? "Lock this test and run" : "Lock this test") : null;
   const GUESS_WORDS = { metric: "the metric", arm: "the way that should win", baseline: "what it should beat" };
   const weakNote = weak ? h("p", { class: "hint need", "data-k": "guessed-" + id }, gmark("need", "need", "needs you"),

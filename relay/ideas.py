@@ -770,7 +770,71 @@ class Ideas:
                     out["run"] = ex.approve(me_row, run["id"], None)
                 except Exception as e:                # someone else approves runs there: the idea is locked, the run waits for them
                     out["run_error"] = str(e)
+        if not untested and not out["hypothesis"].get("already"):
+            out["next"] = self._after_lock(me, out["hypothesis"]["id"])
         return out
+
+    # ------------------------------------------------------------ a locked test with no run: its run is the next thing
+    def run_state(self, c, lab, hid: str) -> Optional[dict]:
+        """An idea a person locked from its draft, with a test, nothing open on it and no run linked: who would run it, and
+        whether they can take a task now. None otherwise (a run or a task is under way, or there's no lead agent)."""
+        x = c.execute("SELECT * FROM hypotheses WHERE id=? AND lab=?", (hid, lab["id"])).fetchone()
+        if not x or x["status"] != "untested" or not x["metric"]:
+            return None
+        if not c.execute("SELECT 1 FROM idea_drafts WHERE hypothesis=? AND status='locked'", (hid,)).fetchone():
+            return None                               # locked by an agent, or by hand on the board: its own work follows
+        if c.execute("SELECT 1 FROM lab_tasks WHERE hypothesis=? AND status IN ('waiting','working')", (hid,)).fetchone():
+            return None
+        if c.execute("SELECT 1 FROM sqlite_master WHERE name='hypothesis_runs'").fetchone() and \
+                c.execute("SELECT 1 FROM hypothesis_runs WHERE hypothesis=?", (hid,)).fetchone():
+            return None
+        lead = self.any_lead(c, lab)
+        if not lead:
+            return None
+        from .autopilot import on as autopilot_on
+        return {"lead": lead, "can": self.hub.tasks.reach(c, lead)[0] in ("runs", "wakes"), "auto": autopilot_on(lab)}
+
+    def _give_run(self, c, me: str, lab, hid: str, lead: str) -> int:
+        x = self.hub.hypotheses.row(c, hid)
+        from .hypotheses import fixed_bar
+        bar = fixed_bar(x)
+        arms = f"arm={x['arm']}" + ("" if bar is not None else f" or arm={x['baseline']}")
+        brief = (f"Its test is locked. Write the run and propose it (run_experiment, or run_code on a cloud notebook), with "
+                 f"{(x['seeds'] if 'seeds' in x.keys() else None) or SEEDS} seeds per arm, printing METRIC name={x['metric']} value=… seed=… {arms}, one line per run. "
+                 "The person approves the run as usual before it uses a GPU or the cloud.")
+        return self.hub.tasks.give(c, me, lab["id"], lead, f"Run the locked test for “{' '.join(x['text'].split())[:300]}”",
+                                   hypothesis=hid, brief=brief)["task"]["id"]
+
+    def _after_lock(self, me: str, hid: str) -> Optional[dict]:
+        """A person locked a test and nothing will run it: on autopilot its lead gets the task at once; with autopilot off
+        the idea waits for one tap (Ask <lead> to run it); a lead that works only when its person asks it is said so."""
+        with self.hub.store.tx() as c:
+            lab = self.hub.labs.row(c, self.hub.hypotheses.row(c, hid)["lab"])
+            st = self.run_state(c, lab, hid)
+            if not st:
+                return None
+            if st["can"] and st["auto"]:
+                try:
+                    st["task"] = self._give_run(c, me, lab, hid, st["lead"])
+                except Exception as e:                # it can't take one now: the idea asks the person instead
+                    st["error"] = str(e)
+                self.hub.lab_changed(c, lab["thread"])
+            return st
+
+    def run_locked(self, me: str, hid: str) -> dict:
+        """Ask <lead> to run it: the one tap on a locked test waiting for its run (autopilot off)."""
+        with self.hub.store.tx() as c:
+            x = self.hub.hypotheses.row(c, hid)
+            lab = self.hub.labs.find(c, me, x["lab"])
+            self._member(c, me, lab)
+            st = self.run_state(c, lab, hid)
+            if not st:
+                raise DraftError("Its run is under way already, or there's no lead agent to run it.")
+            if not st["can"]:
+                raise DraftError(f"{st['lead']} only works when its person asks it.")
+            n = self._give_run(c, me, lab, hid, st["lead"])
+            self.hub.lab_changed(c, lab["thread"])
+            return {"task": n, "lead": st["lead"]}
 
     def _lock(self, me: str, did: str, untested: bool = False) -> dict:
         from .hypotheses import HypothesisError
@@ -1002,6 +1066,11 @@ def mount(app, hub, ideas: Ideas) -> None:
     def split(lab_id: str, body: SplitIn, me: dict = Depends(auth)):
         """Split into N: a message with numbered points becomes one item per point (ideas.py split)."""
         return guard(ideas.split, me["handle"], lab_id, body.text, body.to)
+
+    @app.post("/hypotheses/{hid}/run-locked")
+    def run_locked(hid: str, me: dict = Depends(auth)):
+        """Ask the lead to run a locked test that has no run yet (ideas.py run_locked)."""
+        return guard(ideas.run_locked, me["handle"], hid)
 
     @app.get("/idea-drafts/{did}")
     def show(did: str, me: dict = Depends(auth)):
