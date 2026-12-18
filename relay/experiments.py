@@ -211,6 +211,19 @@ def version_key(c, r) -> tuple:
     return (r["thread"], r["proposed_by"], col("task"), r["runner"], col("from_run"), bool(col("pilot")), ideas, version_stem(r["title"]))
 
 
+def still_waiting_words(c, thread: int, me: str, eid: str) -> str:
+    """The proposer's other runs in this lab still waiting for an OK, said when it proposes one more: a reworded new
+    version isn't matched as a version (earlier_versions), and on Dec 18 the old one sat in the person's queue because its
+    agent didn't know it could withdraw it."""
+    rows = c.execute("SELECT id, title FROM experiments WHERE thread=? AND proposed_by=? AND status='proposed' AND id!=? "
+                     "ORDER BY created DESC, rowid DESC", (thread, me, eid)).fetchall()
+    if not rows:
+        return ""
+    return (" Your other runs still waiting for an OK: " + "; ".join(f"{r['id']} “{r['title']}”" for r in rows[:5])
+            + (f" (and {len(rows) - 5} more)" if len(rows) > 5 else "")
+            + ". If this one replaces one of them, withdraw the old one with stop_experiment: it never runs.")
+
+
 def earlier_versions(c, r) -> list:
     """The runs still waiting for an OK that this one is a newer version of (version_key). An agent that proposes v8
     without saying it replaces v7 leaves one run to decide on, not three."""
@@ -1053,6 +1066,9 @@ class Experiments:
             if unnamed:
                 out["models_not_named"] = unnamed
                 out["models_said"] = models_unnamed_words(unnamed)
+            still = still_waiting_words(c, thread, me, eid)
+            if still:
+                out["still_waiting"] = still
         hook = getattr(hub, "on_proposed", None)      # an overnight run may approve it under its lease (campaigns.py)
         if hook:
             try:
@@ -1062,7 +1078,8 @@ class Experiments:
             with hub.store.ro() as c:
                 out = {**self.out(self.row(c, eid)), "idea_draft": drafted,
                        **({"cloud_minutes_left": short} if short is not None else {}),
-                       **({"models_not_named": unnamed, "models_said": models_unnamed_words(unnamed)} if unnamed else {})}
+                       **({"models_not_named": unnamed, "models_said": models_unnamed_words(unnamed)} if unnamed else {}),
+                       **({"still_waiting": still} if still else {})}
         return out
 
     def _replaces(self, c, me: str, lab, ref: str, eid: str) -> str:

@@ -490,11 +490,13 @@ TOOLS = [
     {
         "name": "stop_experiment",
         "title": "Stop an experiment",
-        "description": "Stop an experiment that is waiting or running (its machine stops it within seconds).",
+        "description": "Stop a running experiment (its machine stops it within seconds), or withdraw one that is waiting for approval, such as your older version of a run you proposed again: a withdrawn run never runs.",
         "inputSchema": {"type": "object", "properties": {"id": {"type": "string", "description": "ex_…"}},
                         "required": ["id"], "additionalProperties": False},
     },
 ]
+
+LIST_RUNS = 25          # finished runs listed by experiment_status(lab), after every run still waiting or going
 
 
 # What each tool does to the world, said out loud for apps and directories (MCP tool annotations):
@@ -1188,7 +1190,7 @@ def mount(app, hub) -> None:
                 + (" It tests no idea, so the hub drafted one from its METRIC lines: the person locks the idea and approves the run "
                    "with one press, and then its numbers count." if x.get("idea_draft") else
                    " A pilot: its numbers count toward no idea." if x.get("pilot") else "")
-                + x.get("models_said", "")), x
+                + x.get("models_said", "") + x.get("still_waiting", "")), x     # stop_experiment withdraws one (hosted agents have no such tool)
 
     def open_run_for(me, task: int, rid: str):
         """Open a finished run inside one of your open lab tasks: kept as evidence there, so a check of it can hold. The run
@@ -1267,10 +1269,24 @@ def mount(app, hub) -> None:
                 except (LabError, TypeError, ValueError):
                     raise ToolError(f"No lab {args.get('lab') or args.get('thread')} that you're in.")
                 xs = hub.experiments.in_thread(who, lab["thread"])
-                return ("\n".join(ex_said(x) for x in xs) or "No experiments in that lab."), {"experiments": xs}
+                return listed(xs)
         except ExperimentError as e:
             raise ToolError(str(e))
         raise ToolError("Pass id (ex_…) or lab.")
+
+    def listed(xs: list):
+        """A lab's runs as one line each: those waiting or going first, then the newest finished, at most LIST_RUNS.
+        Every run's whole entry (log included) was too big to load on a lab of 60 runs (Dec 18), so its agent asked the
+        person for an id instead. Open one with experiment_status and its id."""
+        live = [x for x in xs if x["status"] in ("proposed", "approved", "running")]
+        rest = sorted((x for x in xs if x not in live), key=lambda x: -(x.get("created") or 0))
+        shown = sorted(live, key=lambda x: -(x.get("created") or 0)) + rest[:LIST_RUNS]
+        lines = [ex_said({**x, "log": None, "models": None, "error": None}).splitlines()[0] + f" · by {x.get('proposed_by')}" for x in shown]
+        more = len(xs) - len(shown)
+        text = ("\n".join(lines) + (f"\n{more} older runs not listed. Open any run with experiment_status and its id." if more > 0 else "")) \
+            or "No experiments in that lab."
+        return text, {"experiments": [{k: x.get(k) for k in ("id", "title", "status", "proposed_by", "created", "task")} for x in shown],
+                      "not_listed": max(0, more)}
 
     def tool_stop_experiment(me, args):
         try:

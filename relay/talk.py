@@ -66,6 +66,13 @@ def run_refs(blocks) -> list:
 
 # a question that asks the person for an id the hub already has ("paste the run id", "which ex_…")
 ASKS_FOR_ID = re.compile(r"\b(paste|give|send|share|provide|need|which)\b[^?.]{0,40}\b(run|experiment)[ -]?ids?\b|\b(run|experiment)[ -]?ids?\b[^?.]{0,30}\b(didn't come|missing|isn't there)|starts with ex_|\bex_(…|\.\.\.)", re.I)
+ASKS_FOR_ANY_ID = re.compile(r"\b(paste|give|send|share|provide|tell)\b[^?.]{0,40}\b(run|experiment|v\d+|version)(?:'s)?\b[^?.]{0,20}\bids?\b", re.I)   # "paste the v2 id"
+
+
+def asks_run_id(text: str) -> bool:
+    """Words asking a person for a run's id, which the hub always has (Dec 18: "I can't open the v2 stitching run …
+    Can you paste the v2 id" got through the narrower rule)."""
+    return bool(ASKS_FOR_ID.search(text or "") or ASKS_FOR_ANY_ID.search(text or ""))
 
 # the head's answer to a task stuck on "own papers only" that opens other sources: a short, whole yes, never a phrase in a sentence
 OPEN_SOURCES = re.compile(r"(yes,? )?(open|allow|approve)( (it|them|outside sources|other sources|sources|the sources))?[.!]?")
@@ -709,7 +716,7 @@ class Talk:
             lab = hub.labs.row(c, r["lab"])
             if me != lab["head"] and not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (lab["id"], me)).fetchone():
                 raise TalkError("You're not a member of this lab any more.")
-            if ASKS_FOR_ID.search(question) and not proposal:    # the hub knows the lab's runs: an id is never the person's chore
+            if asks_run_id(question) and not proposal:    # the hub knows the lab's runs: an id is never the person's chore
                 runs = hub.tasks.lab_runs(c, lab, me)
                 raise TalkError("Don't ask a person for a run id: the lab's runs are here, newest first. "
                                 + ("; ".join(f"{x['id']} “{x['title']}” ({x['status']}, by {x['by']})" for x in runs) or "There are none yet.")
