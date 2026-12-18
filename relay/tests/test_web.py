@@ -711,7 +711,7 @@ def test_an_idea_is_one_plain_box_and_its_test_one_sentence_to_approve():
     assert 'draft: draftIdeaCell' in js
     cell = js[js.index("function draftIdeaCell(c)"):js.index("// ---- code that ran in the notebook")]
     assert '"Lock it"' in cell and '"Change…"' in cell and 'h("summary", { "data-k": "details-" + id }, "details")' in cell
-    assert "Don't wait: draft it here" in cell and "is drafting its test…" in cell
+    assert "Don't wait: draft it here" in cell and "is drafting its test\"), h(\"span\", { class: \"keepon\"" in cell
     # the sentence, from the fields alone, as the hub words it
     assert ("`It counts as true if ${f.arm} gets a ${f.higher ? \"higher\" : \"lower\"} ${f.metric} than ${f.baseline}, over ${f.seeds} runs`"
             in js) and '`, by about ${gainNum(f.predicted)}`' in js
@@ -1492,7 +1492,7 @@ def test_pr3_cells_hover_tools_and_cuts():
     assert "class: \"askwho\"" in js and ".askwho {" in html
     # broken cell containment and Cut 1 / Cut 8
     assert "function brokenCell(id, n, e)" in js and 'const drawn = (id, fn) => { try { return fn(); } catch (e) { return brokenCell(id, null, e); } };' in js
-    assert "document.hidden || changesOk ? 60000" in js and 'addEventListener("offline"' in js
+    assert "document.hidden ? 60000 : changesOk ? (busy() ? 20000 : 60000)" in js and 'addEventListener("offline"' in js
     assert "function download(" not in js and "function modelSheet(" not in js and "ICON.stop" not in js
     from relay import experiments
     assert 'self.hub.lab_changed(c, r["thread"])' in open(experiments.__file__).read()

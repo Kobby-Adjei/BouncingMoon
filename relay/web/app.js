@@ -1398,7 +1398,7 @@ async function refresh(force, woke) {
       // The hub answers /changes the moment anything the notebook shows changes, so while it is answering nothing is read on
       // a timer but once a minute, in case an answer was lost. With the long poll down: every 2 s while something runs, 4 s
       // after a change, else 20 s. What only time changes (how long a task has been working) is drawn again without a read.
-        liveTimer = setTimeout(() => refresh(), document.hidden || changesOk ? 60000 : busy() ? 2000 : Date.now() - lastChange < 60000 ? 4000 : 20000);
+        liveTimer = setTimeout(() => refresh(), document.hidden ? 60000 : changesOk ? (busy() ? 20000 : 60000) : busy() ? 2000 : Date.now() - lastChange < 60000 ? 4000 : 20000);
     } else takeWaiters(seq).forEach((x) => x.r());      // the notebook changed under it: whoever waited on this one waits no more
   }
 }
@@ -2373,6 +2373,7 @@ function draw(opts) {
   ui.held = barHolds(pick);                     // what the Needs you bar holds: its cells say so in one line, without the controls
   const look = JSON.stringify([[...ui.held], [...ui.open], ui.said.key || null, ui.confirm, ui.editNote ? ui.editNote.id : null, ui.ver, ui.reply ? [ui.reply.id, ui.reply.ask] : null, askState.pin ? askState.pin.cid : null, ui.change ? ui.change.id : null]);   // what a cell's look depends on, besides its data
   const cells = [], placed = new Set(), chores = choresBy(), lined = new Set(), lead = leadOf();
+  const judgedIdeas = new Set(NB.cells.filter((k) => k.kind === "verdict").map((k) => k.idea));     // an idea cell reads differently once its result is in
   const groups = new Map();
   for (const g of dcGroups()) for (const k of g) groups.set(k.id, g);
   const from = winStart(), lean = [];         // cells above `from` wait under "Show earlier work"
@@ -2384,7 +2385,7 @@ function draw(opts) {
     catch (e) { el = brokenCell(v.id, num, e); }
     if (!el) return null;
     mark(el, traced && traced.has(c.id));
-    el.setAttribute("data-h", hash(JSON.stringify([c, x || null, namesIn(c, x)]) + look));
+    el.setAttribute("data-h", hash(JSON.stringify([c, x || null, namesIn(c, x), x && c.kind === "idea" ? judgedIdeas.has(x.id) : null]) + look));
     cells.push(el);
     return el;
   };
@@ -2545,7 +2546,7 @@ function choreLine(step, cs) {
   // what is going on in it, in words: who is on which task and how many are done (no spinner that never says what it waits on)
   const on = cs.find((c) => c.status === "working"), doneN = cs.filter((c) => c.status === "done").length;
   const doing = on ? short(plainRefs((on.live && on.live.text) || on.doing || tname(on)), 80) : null;
-  const words = on ? `${nm(on.by)} is on “${doing}” · ${doneN} of ${plural(cs.length, "task")} done`
+  const words = on ? `${nm(on.by)} is on “${doing}” · ${doneN} of ${plural(cs.length, "task")} done · ${KEEP_GOING}`
     : busy ? `${si ? `${nm(si.handle)}, for ${nm(si.for)},` : by.length === 1 ? nm(by[0]) : "The lead"} has ${plural(cs.length - doneN, "task")} waiting to start · ${doneN} of ${cs.length} done`
     : `${si ? `${nm(si.handle)} ran this step for ${nm(si.for)}` : `${by.length === 1 ? nm(by[0]) : "The lead"} coordinated this step`} · ${plural(cs.length, "task")}`;
   return h("section", { class: "cell chores", id: "c-chores-" + step, "data-cell": "chores-" + step }, h("div", { class: "gut" }),
@@ -2697,6 +2698,10 @@ const gmark = (cls, icon, word, text) => h("span", { class: "mk " + cls, title: 
 const tick = (sec) => gmark("ok", "check", sec == null ? "done" : `done in ${dur(sec)}`, sec == null ? null : dur(sec));
 const cross = (word) => gmark("no", "x", word);
 const star = (sec) => gmark("wk", "work", "running", sec == null ? null : dur(sec));
+// work going on, said in words: who is doing what, and that nothing waits on it (never a bare spinner that looks stuck)
+const KEEP_GOING = "you can keep working";
+const going = (words, props) => h("div", { class: "live", role: "status", ...(props || {}) }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }),
+  h("span", null, ...[].concat(words)), h("span", { class: "keepon", text: ` · ${KEEP_GOING}` }));
 const queued = () => gmark("dim", "wait", "Approved, waiting for the machine");
 // a cell's number with its state mark raised beside it, like an exponent: [44]✓. The number takes the state's colour and the mark keeps the word;
 // a mark that is a word (an idea's standing) keeps its own line
@@ -3419,13 +3424,15 @@ function sayBlock(c, side, held) {
   return h("div", { class: `say ${side ? "other" : "lead"}` },
     h("p", { class: "sayline" }, avatar(c.by, avCls), side ? h("b", { class: "sayby", text: nm(c.by) }) : h("span", { class: "vh", text: nm(c.by) + ": " }),
       h("span", { class: "intent" }, ...tidy(n.intent || ""))),
+    st === "work" && !out ? h("p", { class: "outcome s-work keepline" }, h("span", { class: "keepon", text: `${nm(c.by)} is working on it · ${KEEP_GOING}` })) : null,
     out || shown ? h("p", { class: "outcome s-" + st + (/^Held:/.test(out) ? " held" : "") },     // held while stopped: grey
       st !== "ok" && st !== "plain" ? sayMark(st) : null,
       h("span", null, h("span", { class: "vh", text: !shown && word ? word + ": " : "" }),
         shown ? h("b", { class: "sword", text: word + (out ? (st === "need" && word === "Waiting" ? " " : ": ") : "") }) : null,
         ...(() => { const m = /^(Failed|Paused|Stopped|Stuck|Held):\s*/.exec(out);           // its own first word, in the state's colour
           return m ? [h("b", { class: "sword", text: m[0] }), ...tidy(out.slice(m[0].length))] : tidy(out); })(),
-        held ? h("span", { class: "heldup" }, " · ", h("button", { class: "link", type: "button", "data-k": "held-" + c.id, onclick: () => toBar(c.id) }, held)) : null)) : null,
+        held ? h("span", { class: "heldup" }, " · ", h("button", { class: "link", type: "button", "data-k": "held-" + c.id, onclick: () => toBar(c.id) }, held)) : null,
+        st === "work" ? h("span", { class: "keepon", text: ` · ${KEEP_GOING}` }) : null)) : null,
     n.next && !held ? h("p", { class: "nextline", text: n.next }) : null,
     c.kind === "experiment" && c.approved_by && c.status !== "proposed" ? h("p", { class: "answered" }, h("span", { class: "smk ok", "aria-hidden": "true" }, IC.check()),
       h("span", { text: `${who(c.approved_by).you ? "You" : nm(c.approved_by)} approved it` })) : null);
@@ -3618,7 +3625,8 @@ function taskCell(c, n) {
   const checks = c.status === "done" ? taskChecks(c) : [];
   return cell(c.id, { cls: x ? "" : "gap", run, n, mark },
     cmdBox(c.by, x ? [kw("test:"), ` ${iname(x)}`, "\n"] : null, ...tidy(what)), more,
-    c.status === "working" ? h("div", { class: "live", role: "status" }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }), h("span", { text: c.asking ? `Waiting for ${c.asking.to === ME.handle ? "your" : nm(c.asking.to) + "'s"} answer` : c.doing || (c.quiet ? "Quiet for a while." : "Working…") })) : null,
+    c.status === "working" ? (c.asking ? h("div", { class: "live", role: "status" }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }), h("span", { text: `Waiting for ${c.asking.to === ME.handle ? "your" : nm(c.asking.to) + "'s"} answer` }))
+      : going(`${nm(c.by)} ${c.quiet ? "has been quiet for a while" : c.doing ? `is on it: ${c.doing}` : "is working on it"}`)) : null,
     c.status === "working" && c.progress && !c.asking ? h("pre", { class: "out wrap dim", text: c.progress }) : null,
     waits ? h("div", { class: "live", text: waits }) : null,
     modelLine(c),
@@ -3697,7 +3705,7 @@ function checkCell(c, n) {
   const mine = who(c.by).company, theirs = c.of_by && who(c.of_by).company;
   return cell(c.id, { cls: "gap", n, mark },
     cmdBox(c.by, kw("check:"), ` ${x ? iname(x) : (() => { const of = NB.cells.find((k) => k.task === c.of && k.kind === "task"); return of ? tname(of) : "the work"; })()}`, c.of_by ? h("span", { class: "c", text: `   # ${nm(c.of_by)}'s work` + (mine && theirs ? mine !== theirs ? `, checked from ${COMPANY[mine]}` : ", same company" : "") }) : null),
-    c.status === "working" ? h("div", { class: "live", role: "status" }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }), h("span", { text: c.doing || "Checking…" })) : null,
+    c.status === "working" ? going(`${nm(c.by)} is checking it${c.doing ? `: ${c.doing}` : ""}`) : null,
     c.status === "waiting" && c.by !== ME.handle ? h("div", { class: "live", text: c.reach === "asks" ? `${nm(c.by)} picks this up when you open its app.` : `Waiting for ${nm(c.by)}.` }) : null,
     c.status === "done" || c.status === "stuck" ? h("div", { class: "outp" }, h("p", null, v ? h("b", { class: v[1], text: `${nm(c.by)}: ${v[0]}. ` }) : h("b", { class: "no", text: "Stuck. " })), ...foldProse(c.result, c.id)) : null,
     ...(c.claims || []).filter((k) => (k.kind === "source" || k.kind === "run") && k.quote).map((k) => quoteBlock(c, k)),
@@ -3777,9 +3785,9 @@ function draftIdeaCell(c) {
     may ? h("div", { class: "row" }, h("label", { class: "check hint", for: key.id }, key, "It would change my mind"), parent ? h("div", null, parent) : null,
       h("button", { class: "link", type: "button", "data-k": "untested-" + id, onclick: here(lab, press(async () => { await api("POST", `/idea-drafts/${enc(id)}/lock`, { untested: true }); return "Added without a test: only sources can settle it"; })) }, "Only sources can settle it: add it without a test")) : null);
   const who_ = c.drafter ? [agentRef(c.drafter), " drafted it"] : c.run ? "Drafted by the hub from the run's own METRIC lines, no model" : "Drafted by the hub from your words, no model";
-  const status = revising ? h("div", { class: "live", role: "status", "data-k": "revising-" + id }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }), h("span", { text: "revising…" }))
+  const status = revising ? going("Revising the test", { "data-k": "revising-" + id })
     : drafting ? h("div", { class: "live", role: "status" }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }),
-      h("span", null, agentRef(c.drafter), " is drafting its test…"), may ? h("button", { class: "link", type: "button", "data-k": "hubdraft-" + id,
+      h("span", null, agentRef(c.drafter), " is drafting its test"), h("span", { class: "keepon", text: ` · ${KEEP_GOING}` }), may ? h("button", { class: "link", type: "button", "data-k": "hubdraft-" + id,
         onclick: here(lab, press(async () => { await api("POST", `/idea-drafts/${enc(id)}/hub`); return "Drafted here, from your words"; })) }, "Don't wait: draft it here") : null)
     : h("p", { class: "hint dsaid" }, who_, c.said && !c.run ? ` · ${c.said}` : "", c.notes.length ? ` · you asked: “${short(c.notes[c.notes.length - 1].text, 80)}”` : "");
   const ch = ui.change && ui.change.id === id ? ui.change : null;
@@ -3967,7 +3975,7 @@ function runTelemetry(c, lam) {
     ? `$${Number(c.model_calls.cost).toFixed(2)} / $${Number(c.model_cap != null ? c.model_cap : 2).toFixed(2)}` : null;
   return h("div", { class: "live runtel" + (quiet ? " quiet" : ""), "data-k": "live-" + c.id,
       "data-start": startTs ? String(startTs) : null, "data-limit": String(limitSec) },
-    h("span", { class: "t-state", role: "status" }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }), label),      // the clock ticks outside it
+    h("span", { class: "t-state", role: "status" }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }), label, h("span", { class: "keepon", text: ` · ${KEEP_GOING}` })),      // the clock ticks outside it
     startTs ? h("span", { class: "t-meta t-clock", text: `${fmtMMSS(elapsed)} / ${fmtMMSS(limitSec)}` }) : h("span", { class: "t-meta", text: `up to ${c.minutes} min` }),
     seedText ? h("span", { class: "t-meta", text: seedText }) : null,
     spent ? h("span", { class: "t-meta", text: spent }) : null,
@@ -4585,7 +4593,7 @@ function noveltyCell(c, n) {
   const open = ui.open.has("q-" + c.id);
   const list = seen.length ? [h("button", { class: "link more", type: "button", "data-k": "q-" + c.id, "aria-expanded": String(open), onclick: () => { open ? ui.open.delete("q-" + c.id) : ui.open.add("q-" + c.id); draw(); } }, open ? "Hide the searches" : `Show the ${seen.length} search${seen.length > 1 ? "es" : ""}`),
     open ? h("pre", { class: "out wrap", text: seen.map((q) => `${q.ran ? "✓" : "✕"} ${q.query}\n` + (q.papers || []).map((p) => `    ${p.title}${p.year ? ` (${p.year})` : ""}`).join("\n") + (!q.ran && q.notes && q.notes.length ? `    ${q.notes[0]}` : "")).join("\n") }) : null] : [];
-  const pending = c.pending.map((p) => h("div", { class: "live", role: "status" }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }), h("span", { text: `${p.owner} is searching the literature…` })));
+  const pending = c.pending.map((p) => going(`${nm(p.owner)} is searching the literature`));
   const can = isPerson() && NB.me.member && agentsIn().length && !c.pending.length;
   return cell(c.id, { cls: "gap", n, mark: c.pending.length ? star() : tick() },
     cmdBox(c.by, kw("shown before?"), ` ${iname(x)}`),
@@ -4636,8 +4644,7 @@ function nightCell(c, n) {
     "\n", h("span", { class: "c", text: `# up to ${plural(c.rounds, "round")} of ${plural(c.per_round, "idea")}; runs longer than ${plural(L.run_minutes, "minute")}, or needing the internet, wait for you` }));
   const used = `${money(c.spent)} of ${money(L.budget)} · ${Math.round(c.cloud_used)} of ${L.cloud_minutes} cloud min` + (L.gpu_minutes ? ` · ${c.gpu_used} of ${L.gpu_minutes} GPU min` : "");
   if (live) return cell(c.id, { cls: "gap", n, mark: star(), run: isHead() ? runBtn("Stop the night", stopNight(c), "stop", "run-" + c.id) : null }, cmd,
-    h("div", { class: "live", role: "status" }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }),
-      h("span", { text: `Round ${c.round} of ${c.rounds}. ${c.proposing ? "An agent is proposing ideas." : `${c.tested} tested so far.`}` })),
+    going(`Round ${c.round} of ${c.rounds}. ${c.proposing ? "An agent is proposing ideas" : `${c.tested} tested so far`}`),
     h("pre", { class: "out", text: used }));
   const mine = c.hypotheses.map((y) => ({ ...y, x: idea(y.id) }));
   const group = (title, statuses, last) => {

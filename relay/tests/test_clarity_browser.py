@@ -73,6 +73,8 @@ def test_where_you_are_one_reply_box_and_plain_words():
             you = pg.text_content('#c-where [data-where="you"]')
             assert "thing" in you and "claudebob" in you, you
             assert pg.locator('#c-where [data-where="you"] .dot.s-wait').count() == 1
+            # work going on says what runs and that nothing waits on it
+            assert "you can keep working" in pg.text_content(f"#c-t{m}"), pg.text_content(f"#c-t{m}")
             # no button that only says Go
             labels = pg.eval_on_selector_all("#app button", "bs => bs.map(b => b.textContent.trim())")
             assert "Go" not in labels, labels
