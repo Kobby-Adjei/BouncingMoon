@@ -4760,9 +4760,45 @@ const testComplete = (f) => !!(f && f.metric && f.arm && (f.fixed != null || (f.
 // a code name as words; one that is still a code word (one or two characters) says it is a setting of the run
 const nameWords = (c, n) => { const w = ((c.words || {})[n] || String(n || "").replace(/[_\-.]+/g, " ")).trim(); return /^[A-Za-z0-9]{1,2}$/.test(w) ? `the “${w}” setting` : w; };
 const TYPE_NAME = "\u0001";
+// what a redraft from a note changed (ideas.py _landed), one line per part, in the words the sentence uses
+const REV_WORDS = {
+  metric: (c, ch) => ["Measured by ", h("b", { text: nameWords(c, ch.now) }), ch.was ? [" ", h("s", { text: nameWords(c, ch.was) })] : null],
+  arm: (c, ch) => ["Tests ", h("b", { text: nameWords(c, ch.now) }), ch.was ? [" ", h("s", { text: nameWords(c, ch.was) })] : null],
+  baseline: (c, ch) => ch.now ? ["Compared against ", h("b", { text: nameWords(c, ch.now) }), ch.was ? [" ", h("s", { text: nameWords(c, ch.was) })] : null] : null,
+  fixed: (c, ch) => ch.now != null ? ["Compared against a fixed bar of ", h("b", { text: gainNum(ch.now) }), ch.was != null ? [" ", h("s", { text: gainNum(ch.was) })] : null]
+    : ["No fixed bar now", ch.was != null ? [" ", h("s", { text: gainNum(ch.was) })] : null],
+  higher: (c, ch) => [h("b", { text: ch.now === false ? "Lower" : "Higher" }), " is better ", h("s", { text: ch.now === false ? "higher" : "lower" })],
+  seeds: (c, ch) => [h("b", { text: `${ch.now} runs` }), ch.was != null ? [" ", h("s", { text: `${ch.was} runs` })] : null],
+  predicted: (c, ch) => ch.now != null ? ["A gain of about ", h("b", { text: gainNum(ch.now) }), ch.was != null ? [" ", h("s", { text: gainNum(ch.was) })] : null]
+    : ["No gain expected", ch.was != null ? [" ", h("s", { text: gainNum(ch.was) })] : null],
+  sentence: (c, ch) => ["The idea now reads ", h("b", { text: `“${short(ch.now, 140)}”` })],
+};
+const fromNote = (rv) => !rv.note ? "" : rv.asker === ME.handle ? " · from your note" : ` · from ${nm(rv.asker)}'s note`;
+function revisionLine(c) {
+  const rv = c.revision;
+  if (!rv) return null;
+  const by = rv.by ? nm(rv.by) : "The hub", face = rv.by ? avatar(rv.by, "sm") : null, when = h("span", { class: "dim", text: ` · ${hhmm(rv.at)}${fromNote(rv)}` });
+  if (rv.kept) {
+    const f = c.fields || {}, against = f.fixed != null ? `a fixed bar of ${gainNum(f.fixed)}` : nameWords(c, f.baseline);
+    const why = rv.why ? `“${short(rv.why, 240)}”`
+      : !rv.by && f.metric ? `${!rv.asker || rv.asker === ME.handle ? "Your" : nm(rv.asker) + "'s"} note didn't change any part of the test. It already compares ${nameWords(c, f.arm)} with ${against} on ${nameWords(c, f.metric)}, over ${f.seeds} runs.` : null;
+    return h("div", { class: "rev", "data-k": "rev-" + c.id }, face, h("div", { class: "t" }, h("b", { text: `${by} kept it as it was` }), when, why ? h("span", { class: "dim why", text: why }) : null));
+  }
+  const items = (rv.changes || []).map((ch) => REV_WORDS[ch.field] ? REV_WORDS[ch.field](c, ch) : null).filter(Boolean);
+  const n = items.length;
+  if (!n) return null;
+  return h("div", { class: "rev", "data-k": "rev-" + c.id }, face, h("div", { class: "t" }, h("b", { text: `${by} changed ${n === 1 ? "1 thing" : `${n} things`}` }), when,
+    h("ul", null, ...items.map((x) => h("li", null, ...[].concat(x))))));
+}
+// what the person asked, as they wrote it: their message (when the idea says it in other words) or their latest note
+const askedNote = (c) => { const ns = c.notes || [], last = ns[ns.length - 1];
+  return last && String(last.text).split(/\s+/).join(" ") !== String(c.text).split(/\s+/).join(" ") ? last : null; };
 function draftIdeaCell(c) {
   const f = { ...c.fields }, may = isPerson() && (c.by === ME.handle || isHead()), lab = LAB, id = c.id;
   const revising = ui.revising && ui.revising.has(id), drafting = c.status === "drafting" || revising;
+  // the parts the last redraft changed: a dotted blue line under each, until a part is picked by hand
+  const moved = new Set(!drafting && c.revision ? (c.revision.changes || []).map((x) => x.field === "fixed" ? "baseline" : x.field) : []);
+  const chg = (k) => moved.has(k) ? " chg" : "";
   // the hub made some of it up from weak signals (a metric nobody named, arms read off the sentence): the person picks those first
   const guessed = drafting ? [] : (c.guessed || []), weak = guessed.length > 0;
   const save = (body) => here(lab, async () => { try { await api("PUT", `/idea-drafts/${enc(id)}`, body); refresh(); } catch (x) { toast(x.message || "That didn't save."); refresh(); } })();
@@ -4773,7 +4809,7 @@ function draftIdeaCell(c) {
   const part = (k, names, label) => {
     names = [...new Set([...names, f[k]].filter(Boolean))];
     if (typing(k) || (!names.length && k !== "baseline")) {
-      const el = input({ value: f[k] || "", "aria-label": label, maxlength: "80", disabled: off || null, "data-k": `df-${k}-${id}`, class: "inpick" + (guessed.includes(k) ? " guess" : ""),
+      const el = input({ value: f[k] || "", "aria-label": label, maxlength: "80", disabled: off || null, "data-k": `df-${k}-${id}`, class: "inpick" + (guessed.includes(k) ? " guess" : "") + chg(k),
         style: `width:${Math.max(4, String(f[k] || "").length + 2)}ch` });
       el.addEventListener("input", () => { el.style.width = `${Math.max(4, el.value.length + 2)}ch`; });
       el.addEventListener("change", () => { ui.typing = null; if (el.value.trim()) save({ [k]: el.value.trim() }); else draw(); });
@@ -4782,12 +4818,12 @@ function draftIdeaCell(c) {
     }
     const opts = names.map((n) => [n, nameWords(c, n), n !== nameWords(c, n) ? n : ""]);
     const el = select([...opts, [TYPE_NAME, "Type another name…"]], f[k], { "aria-label": label + (guessed.includes(k) ? " (a guess: pick it)" : ""), disabled: off || null,
-      "data-k": `df-${k}-${id}`, class: "inpick" + (guessed.includes(k) ? " guess" : "") });
+      "data-k": `df-${k}-${id}`, class: "inpick" + (guessed.includes(k) ? " guess" : "") + chg(k) });
     el.addEventListener("change", () => { if (el.value === TYPE_NAME) { ui.typing = `${k}-${id}`; draw(); const t = app.querySelector(`[data-k="df-${k}-${CSS.escape(id)}"]`); if (t) t.focus(); return; } save({ [k]: el.value }); });
     return el;
   };
   const arm = part("arm", arms, "The way that should win");
-  const dir = select([["1", "higher"], ["0", "lower"]], f.higher === false ? "0" : "1", { "aria-label": "Which way is better", disabled: off || null, "data-k": "df-higher-" + id, class: "inpick" });
+  const dir = select([["1", "higher"], ["0", "lower"]], f.higher === false ? "0" : "1", { "aria-label": "Which way is better", disabled: off || null, "data-k": "df-higher-" + id, class: "inpick" + chg("higher") });
   dir.addEventListener("change", () => save({ higher: dir.value === "1" }));
   const metric = part("metric", metrics, "The metric");
   // what it should beat: another arm the run measures, or a fixed bar (a number the arm must clear)
@@ -4799,7 +4835,7 @@ function draftIdeaCell(c) {
     const none = !barOn && !f.baseline;
     const b = select([...(none ? [["", "pick one"]] : []), ...others.map((n) => ["b:" + n, nameWords(c, n), n !== nameWords(c, n) ? n : ""]), ["bar", "a fixed bar of"], [TYPE_NAME, "Type another name…"]],
       barOn ? "bar" : none ? "" : "b:" + f.baseline,
-      { "aria-label": "What it should beat" + (guessed.includes("baseline") ? " (a guess: pick it)" : ""), disabled: off || null, "data-k": "df-baseline-" + id, class: "inpick" + (guessed.includes("baseline") ? " guess" : "") });
+      { "aria-label": "What it should beat" + (guessed.includes("baseline") ? " (a guess: pick it)" : ""), disabled: off || null, "data-k": "df-baseline-" + id, class: "inpick" + (guessed.includes("baseline") ? " guess" : "") + chg("baseline") });
     b.addEventListener("change", () => {
       if (b.value === TYPE_NAME) { ui.typing = `baseline-${id}`; draw(); const t = app.querySelector(`[data-k="df-baseline-${CSS.escape(id)}"]`); if (t) t.focus(); return; }
       if (b.value === "bar") { ui.barFor = id; draw(); const t = app.querySelector(`[data-k="df-bar-${CSS.escape(id)}"]`); if (t) t.focus(); return; }
@@ -4813,10 +4849,10 @@ function draftIdeaCell(c) {
     against = [b, n ? " " : null, n];
   }
   const seedOpts = [...new Set([3, 5, 8, 10, 20, 30, f.seeds].filter((x) => Number.isInteger(x)))].sort((a, b) => a - b).map((x) => [String(x), `${x} runs`]);
-  const runs = select(seedOpts, String(f.seeds || 5), { "aria-label": "Runs per arm", disabled: off || null, "data-k": "df-seeds-" + id, class: "inpick" });
+  const runs = select(seedOpts, String(f.seeds || 5), { "aria-label": "Runs per arm", disabled: off || null, "data-k": "df-seeds-" + id, class: "inpick" + chg("seeds") });
   runs.addEventListener("change", () => save({ seeds: Number(runs.value) }));
   const said = h("p", { class: "sentence tsent", "data-k": "sentence-" + id }, "It passes if ", arm, " gets a ", dir, " ", metric, " than ", ...against, ", over ", runs, " each",
-    f.predicted != null ? `, by about ${gainNum(f.predicted)}` : "", ".");
+    f.predicted != null ? [", by about ", h("span", { class: chg("predicted").trim() || null, text: gainNum(f.predicted) })] : "", ".");
   const gloss = c.gloss && f.metric ? h("p", { class: "hint tgloss", "data-k": "gloss-" + id }, `${(([w0, ...w]) => w0.toUpperCase() + w.join(""))(nameWords(c, f.metric))}: ${c.gloss.replace(/\.$/, "")}.`) : null;
   // the rest, folded: the gain you expect, whether it would change your mind, the idea it refines, no test at all
   const key = h("input", { type: "checkbox", id: `f${++uid}`, disabled: !may });
@@ -4836,12 +4872,17 @@ function draftIdeaCell(c) {
   const from_ = c.run && c.run.status === "done" ? "numbers" : "code";          // a run that hasn't printed yet gave only its code
   const who_ = c.drafter ? [agentRef(c.drafter), " drafted it", c.run ? [" from ", runRef, `'s ${from_}`] : ""]
     : c.run ? [`Drafted from the ${from_} of `, agentRef(c.by), "'s ", runRef] : "Drafted by the hub from your words";
-  const status = revising ? going("Revising the test", { "data-k": "revising-" + id })
-    : drafting ? h("div", { class: "live", role: "status" }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }),
-      h("span", null, agentRef(c.drafter), " is drafting its test"), h("span", { class: "keepon", text: ` · ${KEEP_GOING}` }), may ? h("button", { class: "link", type: "button", "data-k": "hubdraft-" + id,
+  // a note being worked in: one live line until the redraft lands (the hub's own `redoing`, so a reload keeps it)
+  const redo = revising || c.redoing, by_ = c.drafter || ui.revisingBy && ui.revisingBy[id];
+  const status = drafting ? h("div", { class: "live", role: "status", "data-k": (redo ? "revising-" : "drafting-") + id }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }),
+      by_ ? h("span", null, agentRef(by_), redo ? " is redoing the test from your note" : " is drafting its test")
+        : h("span", null, "Redoing the test from your note"), h("span", { class: "keepon", text: ` · ${KEEP_GOING}` }),
+      may && c.status === "drafting" ? h("button", { class: "link", type: "button", "data-k": "hubdraft-" + id,
         onclick: here(lab, press(async () => { await api("POST", `/idea-drafts/${enc(id)}/hub`); return "Drafted here, from your words"; })) }, "Don't wait: draft it here") : null)
-    : h("p", { class: "hint dsaid" }, who_, ". Once locked, the hub judges it as written, and changes after any result show as a re-lock.",
-      c.notes.length ? ` You asked: “${short(c.notes[c.notes.length - 1].text, 80)}”` : "");
+    : h("p", { class: "hint dsaid" }, who_, ". Once locked, the hub judges it as written, and changes after any result show as a re-lock.");
+  const an = askedNote(c);
+  const asked = an ? h("p", { class: "asked", "data-k": "asked-" + id, title: an.text },
+    `${an.by === ME.handle ? "You" : nm(an.by)} asked, ${hhmm(an.at)}: “${short(an.text, 600)}”`) : null;
   const lead = agentsIn().find((p) => p.role === "lead" && !p.person && p.handle !== ME.handle);
   const asks = c.drafter || (lead && lead.handle);       // who a change in words goes to; none: the hub revises it
   const ch = ui.change && ui.change.id === id ? ui.change : null;
@@ -4855,8 +4896,10 @@ function draftIdeaCell(c) {
       if (!ta.value.trim()) { err.textContent = "Say what to change."; ta.focus(); return; }
       send.disabled = true; err.textContent = "";
       try { if (LAB !== lab) throw new Error("That was for another notebook. Nothing was sent.");
-        (ui.revising = ui.revising || new Set()).add(id); ui.change = null; draw();         // "revising…", and no Lock, until it lands
-        const x = await api("POST", `/idea-drafts/${enc(id)}/change`, { note: ta.value.trim(), to_lead: !c.drafter && !!asks }); ui.revising.delete(id); await refresh(true); done(id, x.drafter ? `Sent to ${nm(x.drafter)}` : "Changed"); }
+        // "redoing…", and no Lock, at once; once sent, the hub's `redoing` carries it until the redraft lands
+        (ui.revising = ui.revising || new Set()).add(id); (ui.revisingBy = ui.revisingBy || {})[id] = asks || null; ui.change = null; draw();
+        const x = await api("POST", `/idea-drafts/${enc(id)}/change`, { note: ta.value.trim(), to_lead: !!asks }); ui.revising.delete(id); await refresh(true);
+        done(id, x.redoing ? `Sent to ${nm(x.drafter)}` : x.revision && x.revision.kept ? "Nothing in your note changed the test" : "Changed"); }
       catch (x) { if (ui.revising) ui.revising.delete(id); ui.change = { id, text: ta.value, err: x.message || "That didn't work." }; draw(); }
     };
     changeForm = h("form", { class: "treplyform", onsubmit: (e) => { e.preventDefault(); go_(); }, onkeydown: (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); go_(); } else if (e.key === "Escape") { e.preventDefault(); ui.change = null; draw(); } } },
@@ -4876,8 +4919,8 @@ function draftIdeaCell(c) {
     asks ? `Ask ${nm(asks)} to change it` : "Change it in words") : null;
   return cell(id, { cls: "gap", mark: drafting ? star() : null },
     c.run ? null : cmdBox(c.by, kw("idea"), c.bar ? " --key" : "", "\n", c.text),
-    h("div", { class: "outp" }, drafting ? null : said, drafting ? null : gloss, weakNote), lock || change ? h("div", { class: "acts" }, lock, change) : null, changeForm,
-    h("div", { class: "outp" }, status, forRun), drafting ? null : details);
+    h("div", { class: "outp" }, drafting ? null : said, drafting ? null : gloss, drafting ? null : revisionLine(c), weakNote), lock || change ? h("div", { class: "acts" }, lock, change) : null, changeForm,
+    h("div", { class: "outp" }, status, forRun, asked), drafting ? null : details);
 }
 
 // ---- a notebook file's bytes in the page (a spectrogram, a sound): fetched once with your key, kept for this visit
@@ -5327,6 +5370,9 @@ function cellActs(c) {
   } else if (c.kind === "verdict" && x) {
     if (x.status !== "withdrawn") add("subnotebook", "Start a subnotebook…", null, () => startSubnotebookSheet(x));
   } else if (c.kind === "draft") {
+    const an = askedNote(c);
+    if (an) add("asked", an.by === ME.handle ? "What you asked" : `What ${nm(an.by)} asked`, null, () => sheet({ title: an.by === ME.handle ? "What you asked" : `What ${nm(an.by)} asked`, no: null,
+      body: [h("p", { class: "hint", text: `${hhmm(an.at)}, ${day(an.at)}` }), h("p", { class: "askedfull", text: an.text })] }));
     if (c.by === ME.handle || head) add("delete", "Delete", null, press(async () => { await api("DELETE", `/idea-drafts/${enc(c.id)}`); return "Deleted. Nothing was locked."; }), { ask: "Delete this idea? Nothing was locked yet.", yes: "Delete" });
   } else if ((c.kind === "task" || c.kind === "check") && c.status === "waiting" && (c.giver === ME.handle || head)) {
     if (c.kind === "task" && !c.purpose && !c.started && !c.finished && !c.result) add("edit", "Edit what it asks", null, () => editTask(c));
@@ -6179,7 +6225,7 @@ function draftCell(d, label, run, ...kids) {
       else { forgetDraft(d); return true; }                 // its notebook was left while it ran: nothing here to update
       if (next) { const f = ui.drafts[0] && ui.drafts[0].node.querySelector("textarea, input"); if (f) f.focus(); else { const all = app.querySelectorAll(".nb > section.cell"); if (all.length) all[all.length - 1].focus(); } }
       return true;
-    } catch (x) { err.textContent = x.message || "That didn't work."; btn.disabled = false; mark.textContent = "[ ]"; mark.className = ""; return false; }
+    } catch (x) { err.textContent = x.quiet ? "" : x.message || "That didn't work."; btn.disabled = false; mark.textContent = "[ ]"; mark.className = ""; return false; }
   };
   d.submit = submit;
   btn.addEventListener("click", () => submit(false));
@@ -6253,12 +6299,27 @@ const DRAFT = {
   idea(d) {
     // one plain box: what you think is true. Its test is drafted for you (by the lead, or by the hub from your words) and
     // shown as one sentence to approve; nothing is locked until you press Lock it on that sentence.
-    const text = plain({ rows: "2", maxlength: "600", "aria-label": "What do you think is true?", placeholder: "What do you think is true? e.g. Annealing ε to 0 over the last 20% of training lowers ECE" });
+    const text = plain({ rows: "2", maxlength: "2000", "aria-label": "What do you think is true?", placeholder: "What do you think is true? e.g. Annealing ε to 0 over the last 20% of training lowers ECE" });
+    // several numbered points are several items, never one idea whose claim is the whole message: it asks first
+    const splitRow = h("div", { hidden: true });
+    text.addEventListener("input", () => { d.choice = null; splitRow.hidden = true; });
     return draftCell(d, "Draft its test", async () => {
       if (text.value.trim().length < 3) throw new Error("Say what you think is true, in a sentence.");
+      const pts = splitPoints(text.value), to = leadOf();
+      if (pts.length >= 2 && !d.choice) {
+        const pick = (k) => { d.choice = k; splitRow.hidden = true; d.submit(false); };
+        fill(splitRow, splitAsk(pts.length, () => pick("split"), () => pick("one"))); splitRow.hidden = false;
+        throw Object.assign(new Error(""), { quiet: true });
+      }
+      if (d.choice === "split") { const x = await api("POST", `/labs/${enc(d.lab)}/split`, { text: text.value.trim(), ...(to ? { to } : {}) }); return `Split into ${x.points}`; }
+      if (d.choice === "one") {
+        if (!to) throw new Error("Add an agent first: Agents, at the top.");
+        await api("POST", `/labs/${enc(d.lab)}/tasks`, { to, what: text.value.trim() }); return `Asked ${nm(to)}`;
+      }
+      if (text.value.trim().length > 600) throw new Error("Say it in 600 characters or fewer.");
       const x = await api("POST", `/labs/${enc(d.lab)}/idea-drafts`, { text: text.value.trim() });
       return x.drafter ? `${nm(x.drafter)} is drafting its test` : "Its test is drafted below: check the sentence, then lock it";
-    }, h("p", { class: "ideaq", text: "What do you think is true?" }), text,
+    }, h("p", { class: "ideaq", text: "What do you think is true?" }), text, splitRow,
       h("p", { class: "hint", text: "Say it in your own words. Its test is drafted for you as one sentence to check; nothing is locked until you say so." }));
   },
   paper(d) {
@@ -7033,6 +7094,27 @@ const STATUS_Q = new RegExp("^(?:(?:so|ok|okay|and|hey|hi|right|well|alright)[,!
   + "|what(?:\\s+have|['\u2019]ve)\\s+(?:you|we)\\s+(?:got|found|learned)|what\\s+do\\s+(?:we|you)\\s+(?:have|know))"
   + "(?:\\b|$)", "i");
 const statusQuestion = (text) => { const w = String(text || "").split(/\s+/).filter(Boolean); return w.length > 0 && w.length <= 8 && STATUS_Q.test(w.join(" ")); };
+// A message's numbered points ("1. … 2. …", "1) …" lines, or inline), read the way ideas.py points() reads them: two or
+// more, numbered 1, 2, 3… in order; text before the first belongs to none; a blank line after the last ends it
+function splitPoints(text) {
+  const t = String(text || ""), rx = /(?:^|(?<=\s))(\d{1,2})[.)](?=\s)/g;
+  let chain = [], m;
+  while ((m = rx.exec(t))) {
+    const k = Number(m[1]), at = { start: m.index, end: m.index + m[0].length };
+    if (k === chain.length + 1) chain.push(at);
+    else if (k === 1 && chain.length === 1) chain = [at];         // "Table 1. … 1. first": the list starts at the later one
+  }
+  if (chain.length < 2) return [];
+  const out = chain.map((x, i) => { let b = t.slice(x.end, i + 1 < chain.length ? chain[i + 1].start : t.length);
+    if (i + 1 === chain.length) b = b.split(/\n\s*\n/)[0];
+    return b.split(/\s+/).join(" ").trim(); });
+  return out.every(Boolean) ? out : [];
+}
+// "4 points. Make each its own?": asked once, before anything is made, wherever a message with numbered points is sent
+const splitAsk = (n, split, one) => h("div", { class: "splitask", role: "group", "aria-label": "Split the message", "data-k": "split-ask" },
+  h("span", { class: "dot", "aria-hidden": "true" }), h("span", { class: "t" }, h("b", { text: `${n} points.` }), " Make each its own?"),
+  h("button", { class: "btn small primary", type: "button", "data-k": "split-yes", onclick: split }, `Split into ${n}`),
+  h("button", { class: "btn small", type: "button", "data-k": "split-one", onclick: one }, "Keep as one"));
 function routeAsk({ text, to, waiting, pinned, asNew, now, visible, thread }) {
   if (pinned && asNew !== pinned.key && (!to || to === pinned.c.by)) return { answer: pinned, why: "pinned" };      // Reply or Answer pressed on it
   if (statusQuestion(text)) return { answer: null, status: true };
@@ -7115,6 +7197,7 @@ function askBar() {
   const toLine = h("span", { class: "askto", id: "ask-to", "aria-live": "polite" });
   const whoSlot = h("span", { class: "askwho-wrap" });
   const ideaLine = h("div", { class: "askidea", hidden: true });
+  const splitLine = h("div", { hidden: true });
   const send = h("button", { class: "btn small primary", type: "submit", "data-k": "ask-send" }, "Send");
   let sendLabel = "Send";
   const err = h("p", { class: "err", role: "alert" });
@@ -7152,6 +7235,11 @@ function askBar() {
     if (askState.report) return paintReport();
     // replying with @another agent first: the task goes to that agent with the words, whatever else waits
     const ags = agentsIn(), m = mentioned(ta.value), r = route(), hand = handTo(m.to), w = hand ? null : r.answer, to = m.to || r.thread || leadOf();
+    // the message was sent with numbered points: it waits on one choice, until it is changed
+    const sp = askState.split && askState.split.text === m.what && askState.split.to === to && !w && !hand ? askState.split : null;
+    if (!sp) askState.split = null;
+    splitLine.hidden = !sp;
+    fill(splitLine, sp ? splitAsk(sp.n, () => splitIt(sp), () => { askState.keepOne = sp.text; askState.split = null; go(); }) : null);
     askState.sig = `${w ? w.key : ""}|${r.skipped ? r.skipped.key : ""}`;
     askState.lock = m.what && w ? (askState.lock || w.key) : null;
     // the box turns blue, the same blue as Needs you, while what's typed answers someone waiting on you (who waits
@@ -7251,7 +7339,19 @@ function askBar() {
     ideaLine.hidden = true;
     measureAsk();
   }
-  const sent = () => { ta.value = ""; fit(); askState.asNew = null; askState.pin = null; askState.lock = null; askState.closedOk = null; keepAsk(); };
+  const sent = () => { ta.value = ""; fit(); askState.asNew = null; askState.pin = null; askState.lock = null; askState.closedOk = null; askState.split = null; askState.keepOne = null; keepAsk(); };
+  // Split into N: each point goes to the agent as its own (ideas.py split): a claim becomes an idea with its own test, an
+  // instruction a task. One task per point; the points are read here and by the hub, never by a model
+  async function splitIt(sp) {
+    if (send.disabled) return;
+    const lab = LAB; sending(true); err.textContent = "";
+    try {
+      const x = await api("POST", `/labs/${enc(lab)}/split`, { text: sp.text, to: sp.to });
+      if (LAB === lab) { sent(); askState.thread = { to: sp.to, at: Date.now() / 1000 }; paint(); await refresh(true);
+        showSent(x.drafts && x.drafts[0] ? x.drafts[0].id : null); done(send, `Split into ${x.points}`); }
+    } catch (x) { err.textContent = x.message || "That didn't work."; }
+    finally { sending(false); }
+  }
   // what's typed here is kept on this device per notebook, like a draft: a reload, a lost signal or reopening loses nothing
   const askKey = `bm_ask_${askLab}`;
   function keepAsk() { try { if (ta.value.trim()) localStorage.setItem(askKey, ta.value); else localStorage.removeItem(askKey); } catch {} }
@@ -7298,6 +7398,9 @@ function askBar() {
       return;
     }
     if (!to) { err.textContent = "Add an agent first: Agents, at the top."; return; }
+    // numbered points: before anything is made, one line asks whether each becomes its own
+    const pts = !r0.status && !(NB.people[to] && NB.people[to].person) ? splitPoints(m.what) : [];
+    if (pts.length >= 2 && askState.keepOne !== m.what) { askState.split = { text: m.what, n: pts.length, to }; paint(); return; }
     const lab = LAB; sending(true);
     try {
       // a short message, or one that reads like an answer: what is open in the notebook goes with it (the hub adds it);
@@ -7336,7 +7439,7 @@ function askBar() {
   // faces), under a hairline the place you type
   const lines = h("div", { class: "asklive", "data-k": "ask-live", role: "status", "aria-live": "polite", "aria-label": "Where things stand" });
   // one line over the box: where things stand on the left, where this goes and its other ways on the right
-  const form = h("form", { class: "askform", onsubmit: (e) => { e.preventDefault(); go(); } }, h("div", { class: "askhead" }, lines, h("div", { class: "askfoot" }, toLine)), ideaLine, h("div", { class: "askrow" }, whoSlot, at, ta, send), err);
+  const form = h("form", { class: "askform", onsubmit: (e) => { e.preventDefault(); go(); } }, h("div", { class: "askhead" }, lines, h("div", { class: "askfoot" }, toLine)), ideaLine, splitLine, h("div", { class: "askrow" }, whoSlot, at, ta, send), err);
   askNode = h("section", { class: "askbar", id: "c-ask", "aria-label": "Ask or tell an agent" }, h("div", { class: "gut" }), h("div", { class: "cbody" }, list, form));
   // typing: the lines fold to one, by a class only, so the box, its height and the caret never move
   const typing = () => askNode.classList.toggle("typing", document.activeElement === ta && !!ta.value.trim());

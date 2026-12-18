@@ -584,6 +584,26 @@ a.ref:hover, .link.ref:hover { text-decoration-color: currentColor; }
 .tsent input.inpick { display: inline-block; padding: 1px 8px; }
 .tsent .inpick.guess { border-color: var(--blue); }
 .tgloss { margin: 2px 0 0; }
+/* a redraft says what it changed (ideas.py _landed): the parts it moved get a dotted blue line, one line says who and when */
+.tsent .inpick.chg, .tsent span.chg { text-decoration: underline dotted var(--blue); text-decoration-thickness: 2px; text-underline-offset: 5px; }
+.rev { display: flex; gap: 10px; align-items: flex-start; margin: 10px 0 0; font-size: 15px; max-width: 900px; }
+.rev > .av { margin-top: 1px; }
+.rev .t { flex: 1; min-width: 0; }
+.rev .t > b { font-weight: 600; }
+.rev .t .dim { font-size: 13.5px; }
+.rev .why { display: block; margin-top: 2px; }
+.rev ul { margin: 4px 0 0; padding-left: 18px; }
+.rev li { margin: 2px 0; }
+.rev li b { font-weight: 600; }
+.rev li s { margin-left: 2px; color: var(--ink2); }
+.asked { margin: 10px 0 0 12px; padding: 2px 10px; border-left: 3px solid var(--line); font-size: 13.5px; color: var(--ink2); max-width: 900px; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }       /* the whole of it: What you asked, in ⋯ */
+.askedfull { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; }
+/* a message with numbered points: before anything is made, one Needs you line asks whether each becomes its own */
+.splitask { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; padding: 8px 12px; border: 1px solid var(--blue); border-radius: 8px; font-size: 15px; }
+.splitask .t { flex: 1; min-width: 0; }
+.splitask .t b { font-weight: 600; }
+.splitask .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--blue); flex: none; }
 .planfold { text-decoration: none; }
 .planwrap .shows { margin: 8px 0 0 12px; }
 .resin { margin: 10px 0 0 12px; padding: 8px 12px; border-left: 3px solid var(--green); background: color-mix(in srgb, var(--green) 6%, var(--bg)); max-width: 900px; }
