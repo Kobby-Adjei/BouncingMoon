@@ -331,8 +331,9 @@ def test_an_agents_newest_ask_replaces_its_older_ones(hub):
     other = done("gemini", "Plan it.", PROPOSAL)                         # another agent's ask stays
     mid = done("codex", "Find papers.", "None found.\n\nNext: a small Pythia test. Say yes and I'll submit it.")
     new = done("codex", "Wrap up.", "Needs from you: choose one. (1) Run the Pythia test. (2) Close the notebook.")
-    assert "closing_ask" not in cell(c, t, lab, old) and "closing_ask" not in cell(c, t, lab, mid)
-    assert cell(c, t, lab, new)["closing_ask"]["choices"] and cell(c, t, lab, other)["closing_ask"]
+    assert cell(c, t, lab, old)["closing_ask"]["older"] and cell(c, t, lab, mid)["closing_ask"]["older"]   # still on their cells
+    assert not cell(c, t, lab, new)["closing_ask"].get("older") and cell(c, t, lab, new)["closing_ask"]["choices"]
+    assert not cell(c, t, lab, other)["closing_ask"].get("older")
 
 
 def test_a_reply_on_a_check_goes_to_an_agent_that_can_act(hub):
