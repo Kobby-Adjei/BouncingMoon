@@ -4497,6 +4497,15 @@ function answeredBefore(cells, by, text, not) {
   }
   return best;
 }
+// a button that would start a run that no longer waits for an OK (it ran, failed, was declined or replaced): what
+// happened to it, said in place of the button doing nothing
+function runGone(o, cells) {
+  if (!o.action || o.action.kind !== "approve_run") return null;
+  const r = (cells || NB.cells).find((k) => k.kind === "experiment" && k.id === o.action.ref);
+  if (!r || r.status === "proposed") return null;
+  return r.status === "declined" ? "That run was declined" : r.status === "stopped" ? "That run was stopped or replaced"
+    : ["approved", "running", "queued"].includes(r.status) ? "That run already started" : "That run already ran";
+}
 function asksFor(cells, me) {
   const out = [];
   for (const c of cells) {
@@ -4506,7 +4515,7 @@ function asksFor(cells, me) {
       const sh = (c.shows || []).find((s) => s.ask === q.id && s.open), b = sh && sh.blocks.find((k) => k.type === "choices");
       out.push({ cell: c.id, task: c.task, by: c.by, ask: q.id, text: b ? b.prompt : q.text, at: q.at, proposal: q.proposal || null, blocking: !!q.blocking,
         again: q.proposal ? null : answeredBefore(cells, c.by, b ? b.prompt : q.text, q.id),
-        options: b ? b.options.map((o, i) => ({ label: o.label, show: sh.id, i, primary: !!o.primary, dead: !!runGone(o, cells) })).filter((o) => !o.dead)
+        options: b ? b.options.map((o, i) => runGone(o, cells) ? null : { label: o.label, show: sh.id, i, primary: !!o.primary }).filter(Boolean)     // a start button whose run no longer waits: left out
           : (q.options || []).map((o, i) => ({ label: o, i })) });
     }
   }
@@ -6796,15 +6805,6 @@ function showLink(b) {
   if (t.kind === "run") return runLink(t.id, label);
   const id = /^\d+$/.test(t.id) ? `t${t.id}` : t.id;
   return cellLink(id, label);
-}
-// a button that would start a run that no longer waits for an OK (it ran, failed, was declined or replaced): what
-// happened to it, said in place of the button doing nothing
-function runGone(o, cells) {
-  if (!o.action || o.action.kind !== "approve_run") return null;
-  const r = (cells || NB.cells).find((k) => k.kind === "experiment" && k.id === o.action.ref);
-  if (!r || r.status === "proposed") return null;
-  return r.status === "declined" ? "That run was declined" : r.status === "stopped" ? "That run was stopped or replaced"
-    : ["approved", "running", "queued"].includes(r.status) ? "That run already started" : "That run already ran";
 }
 function showChoices(c, x, b) {
   const can = x.open && isPerson() && NB.me.member;
