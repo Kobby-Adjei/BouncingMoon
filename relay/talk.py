@@ -273,6 +273,9 @@ class Talk:
                 out.append(f"You asked {x['to']}: {x['text']}" + (" (still waiting for the answer)" if x["open"] else ""))
             elif x["kind"] == "answer":
                 out.append(f"{x['by']} answered" + (f" “{gist(x['question'], 10)}”" if x.get("question") else "") + f": {x['text']}")
+            elif x["kind"] == "quick":                   # quick.py: what the person was told in your name while you were busy
+                out.append(f"BouncingMoon answered for you from the notebook while you were busy: {x['text']} "
+                           "(correct or add to it in your own answer)")
         return out
 
     def ids(self, c, n: int) -> list:
@@ -808,7 +811,11 @@ def mount(app, hub, talk: Talk) -> None:
         if me["role"] != "human":                       # an agent hands on work with give_task; a note is a person's word
             raise HTTPException(403, "A reply on a cell is a person's. Agents hand on work with give_task.")
         try:
-            return talk.reply(me["handle"], n, body.text, body.to, body.ask, body.ok)
+            got = talk.reply(me["handle"], n, body.text, body.to, body.ask, body.ok)
+            quick = getattr(talk.hub, "quick", None)
+            if quick and isinstance(got, dict) and got.get("did") == "note" and not body.ok:     # a question while it works
+                quick.heard(me, got["task"], body.text, note=got.get("note"))
+            return got
         except TalkError as e:
             raise HTTPException(400, str(e)) from None
         except Exception as e:

@@ -148,6 +148,26 @@ def lab_spent(c, lab_id: str) -> float:
     return tasks + calls
 
 
+def hold(c, nights, lab, experiment: str, provider: str, model: str, path: str, size: int, digest: str, worst: float,
+         out_max: int, now: float) -> int:
+    """Inside the caller's transaction: the lab's limit and tonight's budget each hold this call's worst case on top of
+    everything already spent or reserved (Refused if not); then the call is written down, pending, at that worst case.
+    A pending call is settled by _settle, or kept at its reservation when the hub restarts before it comes back.
+    Runs' calls (ModelCalls._reserve) and quick answers (quick.py) reserve the same way."""
+    total, budget = lab_spent(c, lab["id"]), lab["budget"]
+    if total + worst > budget + 1e-9:
+        raise Refused(402, f"This call could cost up to ${worst:.4f}, past the lab's spending limit (${budget:.2f}, "
+                           f"${max(0.0, budget - total):.4f} left). Its head can raise it.")
+    night_left = nights.budget_left(c, lab["id"]) if nights else None
+    if night_left is not None and worst > night_left + 1e-9:
+        raise Refused(402, f"This call could cost up to ${worst:.4f}, past what tonight's overnight run has left for AI.")
+    cur = c.execute("INSERT INTO model_calls(experiment,lab,provider,model,path,sent,status,request_bytes,request_sha256,"
+                    "cost,reserved,out_max,created,state) VALUES (?,?,?,?,?,1,0,?,?,?,?,?,?,'pending')",
+                    (experiment, lab["id"], provider[:20], model, path[:200], size, digest, round(worst, 6), round(worst, 6),
+                     out_max, now))
+    return cur.lastrowid
+
+
 def run_spent(c, eid: str) -> float:
     return c.execute("SELECT COALESCE(SUM(cost), 0) FROM model_calls WHERE experiment=?", (eid,)).fetchone()[0] if has_table(c) else 0.0
 
@@ -1046,19 +1066,8 @@ class ModelCalls:
             if spent + worst > cap + 1e-9:
                 raise Refused(402, f"This call could cost up to ${worst:.4f} and the run has ${max(0.0, cap - spent):.4f} left "
                                    f"of its model-call cap (${cap:.2f}). Ask for fewer output tokens or send less to use the rest.")
-            total, budget = lab_spent(c, lab["id"]), lab["budget"]
-            if total + worst > budget + 1e-9:
-                raise Refused(402, f"This call could cost up to ${worst:.4f}, past the lab's spending limit (${budget:.2f}, "
-                                   f"${max(0.0, budget - total):.4f} left). Its head can raise it.")
-            nights = getattr(self.hub, "nights", None)
-            night_left = nights.budget_left(c, lab["id"]) if nights else None
-            if night_left is not None and worst > night_left + 1e-9:
-                raise Refused(402, f"This call could cost up to ${worst:.4f}, past what tonight's overnight run has left for AI.")
-            cur = c.execute("INSERT INTO model_calls(experiment,lab,provider,model,path,sent,status,request_bytes,request_sha256,"
-                            "cost,reserved,out_max,created,state) VALUES (?,?,?,?,?,1,0,?,?,?,?,?,?,'pending')",
-                            (eid, lab["id"], provider[:20], model, path[:200], size, digest, round(worst, 6), round(worst, 6),
-                             out_max, self.hub.now()))
-            return cur.lastrowid
+            return hold(c, getattr(self.hub, "nights", None), lab, eid, provider, model, path, size, digest, worst, out_max,
+                        self.hub.now())
 
     def _settle(self, ctx: dict, row: int, state: str, status: int, cost: float, tokens=(0, 0, 0), response: bytes = b"",
                 error: Optional[str] = None, started: float = 0.0) -> None:

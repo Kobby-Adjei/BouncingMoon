@@ -2601,6 +2601,11 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     experiments.hub.modelcalls = cloud.hub.modelcalls = labs.hub.modelcalls = modelcalls
     cloud.restarted()                             # cloud runs the last process left running end now, their tokens with them
     modelcalls_mod.mount(app, modelcalls)
+    from . import quick as quick_mod                  # a question to a busy agent: a short reply from the notebook's record
+    quick = quick_mod.Quick(SimpleNamespace(store=store, now=_now, vault=vault, labs=labs, tasks=tasks, modelcalls=modelcalls,
+                                            lab_changed=lab_changed, SYSTEM=SYSTEM, nights=nights, hosted=hosted))
+    app.state.quick = quick
+    tasks.hub.quick = talk.hub.quick = quick
     sandbox_mod.mount(app, SimpleNamespace(auth=auth, tasks=tasks), cloud)
     hosted_mod.mount(app, SimpleNamespace(auth=auth), hosted)
     from . import ownmodel as ownmodel_mod            # a person's own OpenAI-compatible model server, public addresses only
