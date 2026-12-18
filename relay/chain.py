@@ -183,7 +183,7 @@ class Chain:
         if lim["started"] and u["minutes"] >= lim["hours"] * 60:
             return {"kind": "time", "said": f"Reached its {hours_words(lim['hours'])} limit."}
         if u["results"] >= lim["every"]:
-            return {"kind": "checkin", "said": f"{u['results']} results since you last looked."}
+            return {"kind": "checkin", "said": f"{u['results']} result{'' if u['results'] == 1 else 's'} since you last looked."}
         if not on(lab):
             return {"kind": "autopilot", "said": "Autopilot is off: the next question waits for your Go."}
         nights = getattr(self.hub, "nights", None)
