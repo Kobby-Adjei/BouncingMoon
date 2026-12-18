@@ -8,16 +8,21 @@ claims, its runs and their state, and what was said lately. Nothing new in the a
 like any other line, and starts "From the notebook so far:".
 
 What it never does:
-- invent: the model sees only the digest and must say PASS when that doesn't answer; a reply naming a number the
-  digest doesn't hold is taken as a PASS too. A PASS says plainly that the question goes on to the agent.
+- invent: the digest's lines are numbered, and the model answers in one short sentence plus the numbers of the lines
+  it rests on. A reply that cites no real line, or names a figure none of its lines (or the question) holds, is taken
+  as a PASS. The cited lines are shown verbatim under the sentence, so the person sees what it rests on. A PASS says
+  plainly that the question goes on to the agent.
 - act: only questions get one (a cheap, fixed classifier, no model). "Run it again", "stop", "change the seeds",
   "go ahead" go to the agent as they always did. It never starts, stops, approves or answers an agent's ask.
 - replace the agent: the question still reaches the agent exactly as before, and the agent's own answer follows in the
   same thread. If the agent picks the question up, or answers, before the quick reply is ready, it is dropped.
 - spend what isn't the person's: the notebook head's own key, a small model, short replies (OUT_MAX tokens), one reply
   per message, a few a minute per notebook, inside the notebook's spending limit and tonight's budget. No usable key:
-  nothing happens. Hub keys are never used. Each call is recorded with the notebook's model spend (model_calls, as
-  quick:<task>), so it counts against the limit and shows in the head's costs.
+  nothing happens. Hub keys are never used. Each call reserves its worst case first, in one transaction, the way a
+  run's calls do (modelcalls.hold: a pending model_calls row, as quick:<task>), and is settled when it comes back; a
+  hub restart mid-call keeps it at its reservation. So it counts against the limit and shows in the head's costs.
+- pile up: the rate cap, PENDING_MAX waiting per notebook and WORKERS_MAX live across the hub are checked before a
+  worker starts; past any of them the question just goes to the agent as before.
 
 Pointers, not payloads: the digest is a few short lines with task numbers and run ids, rebuilt only when the notebook
 changed (a signature of a few MAX() reads), and only ever of this one notebook (a subnotebook's digest is its own).
@@ -38,11 +43,13 @@ PREFIX = "From the notebook so far:"
 PASSED = "Nothing in the notebook answers that yet, so I'm passing your question on. My own answer follows here."
 WAIT = 8.0                 # seconds an idle agent has to pick a question up before the quick reply is made
 OUT_MAX = 300              # output tokens of one reply
-TEXT_MAX = 900             # characters of one reply, kept
 DIGEST_MAX = 3500          # characters of the digest
 QUESTION_MAX = 400         # a longer message reads as a task of its own, not a quick question
 PER_MINUTE = 3             # quick replies one notebook gets a minute
 PER_HOUR = 30
+PENDING_MAX = 3            # quick replies one notebook may have under way at once
+WORKERS_MAX = 4            # quick-reply workers alive across the hub at once
+CITE_MAX = 3               # digest lines shown under one reply
 KEY_REST = 600.0           # seconds a key that failed (refused, out of credit) isn't tried again for quick replies
 CACHE_MAX = 64
 # the small model each company's key gets, in the order tried (the addressed agent's own company first)
@@ -53,8 +60,9 @@ SYSTEM = ("You are {agent}, an AI agent working in a research notebook. You are 
           "Rules:\n"
           "- Use only facts written in the digest. Never guess, estimate or invent a result, number, run, file or source.\n"
           "- Don't start, promise, plan, approve or change anything, and don't answer a question the work asked the person.\n"
-          "- Two to four short plain sentences, to the person as \"you\". Name a task or run (task 12, ex_…) only when it "
-          "helps them find it.\n"
+          "- Answer in exactly this form, two lines:\n"
+          "ANSWER: one short plain sentence, to the person as \"you\"\n"
+          "LINES: the numbers of the digest lines the sentence rests on, like 3, 7\n"
           "- If the digest doesn't answer the question, reply with exactly: PASS")
 
 # ---------------------------------------------------------------- a question, or something to do
@@ -70,16 +78,22 @@ DO = re.compile(r"^(?:(?:then|and|also|next|now|after that|so|ok|okay)[,]?\s+)*(
                 r"compute|measure|redo|retry|repeat|propose|check|inspect|look|find|search|read|open|plot|train|fix)\b", re.I)
 
 
+# an instruction after a clause break anywhere in the message ("status; rerun the baseline", "what's left, then stop")
+DO_ANY = re.compile(r"(?:[;:,\u2013\u2014]|\s-|\b(?:and|then|also|but|after that))\s*(?:please\s+|pls\s+)?(?:stop|cancel|pause|halt|"
+                    r"abort|kill|change|switch|set|remove|delete|drop|rename|skip|move|approve|reject|undo|revert|don't|dont|"
+                    r"do not|let's|lets|run|rerun|submit|launch|start|try|test|fetch|download|use|make|build|write|draft|add|"
+                    r"compute|measure|redo|retry|repeat|propose|inspect|plot|train|fix)\b", re.I)
+
+
 def question(text: str) -> bool:
-    """Does this message only ask (no model): a question the notebook may answer, and no instruction in it."""
+    """Does this message only ask (no model): a question the notebook may answer, and no instruction in it. The whole
+    message is read for action words first: a status question with an instruction in it is an instruction."""
     from .talk import actionish, go_ahead, status_question
     t = " ".join((text or "").split())
-    if not t or len(t) > QUESTION_MAX or go_ahead(t):
+    if not t or len(t) > QUESTION_MAX or go_ahead(t) or DO_ANY.search(t):
         return False
-    if status_question(t):
-        return True
     asked = False
-    for s in re.split(r"(?<=[.?!])\s+|\n", t):
+    for s in re.split(r"(?<=[.?!;])\s+|\n", t):
         s = s.strip()
         if not s:
             continue
@@ -93,7 +107,7 @@ def question(text: str) -> bool:
             return False
         if s.endswith("?") or ASK_START.match(s):
             asked = True
-    return asked
+    return asked or status_question(t)
 
 
 def numbers(text: str) -> set:
@@ -123,6 +137,35 @@ def text_of(provider: str, reply) -> str:
         return ""
 
 
+def numbered(lines: list) -> str:
+    return "\n".join(f"[{i}] {x}" for i, x in enumerate(lines, 1))
+
+
+def parse(text: str, n: int) -> Optional[tuple]:
+    """(the one sentence, the cited line numbers that exist, at most CITE_MAX) from "ANSWER: …\nLINES: 3, 7", or None:
+    PASS, no answer, or no real line cited."""
+    t = (text or "").strip()
+    if not t or t.upper().startswith("PASS"):
+        return None
+    m = re.search(r"ANSWER:\s*(.+?)\s*(?:\n|LINES:|$)", t, re.I | re.S)
+    k = re.search(r"LINES?:\s*([^\n]*)", t, re.I)
+    if not m or not k:
+        return None
+    sentence = " ".join(m.group(1).split())
+    if sentence.startswith(PREFIX):
+        sentence = sentence[len(PREFIX):].strip()
+    first = re.match(r"(.+?[.!?])(?:\s|$)", sentence)
+    sentence = (first.group(1) if first else sentence)[:300]
+    ids = []
+    for x in re.findall(r"\d+", k.group(1)):
+        i = int(x)
+        if 1 <= i <= n and i not in ids:
+            ids.append(i)
+    if not sentence or sentence.upper().startswith("PASS") or not ids:
+        return None
+    return sentence, ids[:CITE_MAX]
+
+
 def gist(text, n: int = 200) -> str:
     t = " ".join(str(text or "").split())
     return t if len(t) <= n else t[:n].rsplit(" ", 1)[0] + "…"
@@ -140,6 +183,8 @@ class Quick:
         self.made: dict = {}               # lab -> deque of reply times
         self.locks: dict = {}
         self.resting: dict = {}            # key id -> until
+        self.pending: dict = {}            # lab -> quick replies under way
+        self.live = 0                      # quick-reply workers alive
         self.guard = threading.Lock()
 
     # ------------------------------------------------------------ heard: a person's message, just recorded
@@ -149,11 +194,26 @@ class Quick:
         try:
             if not self.enabled or (me or {}).get("role") != "human" or not question(text):
                 return False
-            job = {"by": me["handle"], "task": int(task), "note": note, "text": " ".join(text.split()), "at": self.hub.now()}
+            with self.hub.store.ro() as c:
+                r = c.execute("SELECT lab FROM lab_tasks WHERE id=?", (int(task),)).fetchone()
+            if not r:
+                return False
+            lab = r["lab"]
+            with self.guard:                            # bounded before anything starts: else it goes as before
+                if not self._room_locked(lab) or self.pending.get(lab, 0) >= PENDING_MAX or self.live >= WORKERS_MAX:
+                    return False
+                self.pending[lab] = self.pending.get(lab, 0) + 1
+                self.live += 1
+            job = {"by": me["handle"], "task": int(task), "note": note, "text": " ".join(text.split()), "at": self.hub.now(),
+                   "lab": lab}
             if self.sync:
                 self.run(job)
             else:
-                threading.Thread(target=self.run, args=(job,), daemon=True, name=f"quick-{task}").start()
+                try:
+                    threading.Thread(target=self.run, args=(job,), daemon=True, name=f"quick-{task}").start()
+                except Exception:
+                    self._done(job)
+                    raise
             return True
         except Exception as e:                          # the message is the person's; a quick reply is only a courtesy
             print(f"[relay] quick answer for task {task} failed: {type(e).__name__}: {e}", flush=True)
@@ -165,6 +225,17 @@ class Quick:
         except Exception as e:
             print(f"[relay] quick answer for task {job.get('task')} failed: {type(e).__name__}: {e}", flush=True)
             return None
+        finally:
+            self._done(job)
+
+    def _done(self, job: dict) -> None:
+        lab = job.get("lab")
+        if lab is None:                                 # a job run by hand (tests): never counted in
+            return
+        with self.guard:
+            self.pending[lab] = max(0, self.pending.get(lab, 0) - 1)
+            self.live = max(0, self.live - 1)
+        job["lab"] = None
 
     # ------------------------------------------------------------ the reply
     def _state(self, c, job: dict) -> Optional[dict]:
@@ -219,21 +290,14 @@ class Quick:
                 pick = self._key(c, lab, agent)
                 if not pick:
                     return None                         # no usable key of the head's: today's behaviour
-                digest = self.digest(c, lab, agent, job["by"])
+                lines = self.digest(c, lab, agent, job["by"])
             provider, model, key, kid = pick
             system = SYSTEM.format(agent=agent)
-            user = f"Notebook digest:\n{digest}\n\nThe person's question:\n{job['text']}"
-            from .modelcalls import cost_of
-            worst = cost_of(model, (len(system) + len(user)) // 3 + 50, OUT_MAX)
-            with hub.store.ro() as c:
-                if not self._affords(c, lab, worst):
-                    return None
-            with self.guard:                            # counted when made: a reply dropped later still cost a call
-                self.made.setdefault(lab_id, deque()).append(time.monotonic())
-            text, _ = self._ask(lab, t, provider, model, key, kid, system, user, worst)
+            user = f"Notebook digest:\n{numbered(lines)}\n\nThe person's question:\n{job['text']}"
+            text = self._ask(lab, t, provider, model, key, kid, system, user)
             if text is None:
                 return None
-            reply = self._words(text, digest, job["text"])
+            reply = self._words(text, lines, job["text"])
             with hub.store.tx() as c:                   # the agent may have answered meanwhile: then it's dropped
                 st = self._state(c, job)
                 if not st:
@@ -243,26 +307,28 @@ class Quick:
                 hub.lab_changed(c, lab["thread"])
             return reply
 
-    def _words(self, text: str, digest: str, asked: str) -> str:
-        """The model's words as the reply: PASS (or a number the digest doesn't hold) is the plain pass-on."""
-        s = " ".join((text or "").split())
-        if s.startswith(PREFIX):
-            s = s[len(PREFIX):].strip()
-        if not s or s.upper().rstrip(".") == "PASS" or s.upper().startswith("PASS"):
+    def _words(self, text: str, lines: list, asked: str) -> str:
+        """The model's words as the reply: one sentence, and under it, verbatim, the digest lines it cites. PASS, no
+        valid line cited, or a figure none of the cited lines (or the question) holds: the plain pass-on."""
+        got = parse(text, len(lines))
+        if not got:
             return PASSED
-        if {x for x in numbers(s) - numbers(digest) - numbers(asked) if not (x.isdigit() and int(x) <= 10)}:
-            return PASSED                               # a figure nobody recorded: never shown as a result (a small count may be)
-        if len(s) > TEXT_MAX:
-            s = s[:TEXT_MAX].rsplit(" ", 1)[0] + "…"
-        return f"{PREFIX} {s}"
+        sentence, ids = got
+        cited = [lines[i - 1] for i in ids]
+        if {x for x in numbers(sentence) - numbers(" ".join(cited)) - numbers(asked) if not (x.isdigit() and int(x) <= 10)}:
+            return PASSED                               # a figure its lines don't hold: never shown as a result (a small count may be)
+        return f"{PREFIX} {sentence}\n" + "\n".join(f"“{x}”" for x in cited)
 
     def _room(self, lab_id: str) -> bool:
-        now = time.monotonic()
         with self.guard:
-            q = self.made.setdefault(lab_id, deque())
-            while q and now - q[0] > 3600:
-                q.popleft()
-            return sum(1 for x in q if now - x <= 60) < PER_MINUTE and len(q) < PER_HOUR
+            return self._room_locked(lab_id)
+
+    def _room_locked(self, lab_id: str) -> bool:
+        now = time.monotonic()
+        q = self.made.setdefault(lab_id, deque())
+        while q and now - q[0] > 3600:
+            q.popleft()
+        return sum(1 for x in q if now - x <= 60) < PER_MINUTE and len(q) < PER_HOUR
 
     def _key(self, c, lab, agent: str) -> Optional[tuple]:
         """(provider, model, key, key id): the head's own key for a small model, the agent's own company first. Keys
@@ -291,58 +357,54 @@ class Quick:
             return p, CHEAP[p], key, r["id"]
         return None
 
-    def _affords(self, c, lab, worst: float) -> bool:
-        from .modelcalls import lab_spent
-        budget = lab["budget"] if "budget" in lab.keys() and lab["budget"] is not None else None
-        if budget is not None and lab_spent(c, lab["id"]) + worst > budget + 1e-9:
-            return False
-        nights = getattr(self.hub, "nights", None)
-        left = nights.budget_left(c, lab["id"]) if nights else None
-        return left is None or worst <= left + 1e-9
-
-    def _ask(self, lab, t, provider: str, model: str, key: str, kid, system: str, user: str, worst: float) -> tuple:
-        """One call through the hub's model path (modelcalls: body, headers, send, usage, price), recorded with the
-        notebook's model spend. (text or None, cost)."""
+    def _ask(self, lab, t, provider: str, model: str, key: str, kid, system: str, user: str) -> Optional[str]:
+        """One call through the hub's model path: its worst case reserved first, in one transaction, against the
+        notebook's limit and tonight's budget (modelcalls.hold, as a run's call is), then sent (ModelCalls._forward),
+        then settled at what the provider reports (ModelCalls._settle). The reply's text, or None."""
         from . import modelcalls as mc
         hub = self.hub
         body, path = request(provider, model, system, user)
         data = json.dumps(body).encode()
-        started = time.monotonic()
-        state, status, cost, u, out, text, err = "failed", 0, 0.0, (0, 0, 0), b"", None, None
+        worst = mc.cost_of(model, (len(system) + len(user)) // 3 + 50, OUT_MAX)
+        try:
+            with hub.store.tx() as c:
+                fresh = c.execute("SELECT * FROM labs WHERE id=?", (lab["id"],)).fetchone()
+                row = mc.hold(c, getattr(hub, "nights", None), fresh, f"quick:{t['id']}", provider, model, path, len(data),
+                              hashlib.sha256(data).hexdigest(), worst, OUT_MAX, hub.now())
+        except mc.Refused:
+            return None                                 # past the limit or tonight's budget: as today
+        with self.guard:                                # counted when made: a reply dropped later still cost a call
+            self.made.setdefault(lab["id"], deque()).append(time.monotonic())
+        ctx, started = {"thread": lab["thread"]}, time.monotonic()
         try:
             status, out = hub.modelcalls._forward(provider, path, key, data)
         except mc.NotSent as e:
-            state, err = "unsent", mc.scrub(str(e), key)[:200]
-        except Exception as e:                          # it may have got there: counted at its most, as a run's would be
-            state, cost, err = "uncertain", worst, f"{type(e).__name__}: {mc.scrub(str(e), key)[:200]}"
+            hub.modelcalls._settle(ctx, row, "unsent", 502, 0.0, error=mc.scrub(str(e), key)[:200], started=started)
+            return None
+        except Exception as e:                          # it may have got there: kept at its most, as a run's would be
+            hub.modelcalls._settle(ctx, row, "uncertain", 502, worst, error=f"{type(e).__name__}: {mc.scrub(str(e), key)[:200]}",
+                                   started=started)
+            return None
+        out = mc.scrub_bytes(out or b"", key)
+        try:
+            reply = json.loads(out)
+        except ValueError:
+            reply = None
+        if not 200 <= status < 300:
+            err = mc.scrub(out[:300].decode("utf-8", "replace"), key)
+            hub.modelcalls._settle(ctx, row, "failed", status, 0.0, response=out, error=err, started=started)
+            from .hosted import classify
+            if classify("", err) in ("auth", "credit"):
+                self.resting[kid] = time.monotonic() + KEY_REST
+            return None
+        got = mc.usage_of(provider, reply)
+        if got is None:
+            hub.modelcalls._settle(ctx, row, "uncertain", status, worst, response=out, started=started,
+                                   error="The reply didn't say what it used, so it counts at its most.")
         else:
-            out = mc.scrub_bytes(out or b"", key)
-            try:
-                reply = json.loads(out)
-            except ValueError:
-                reply = None
-            if 200 <= status < 300:
-                got = mc.usage_of(provider, reply)
-                if got is None:
-                    state, cost = "uncertain", worst
-                else:
-                    state, u = "done", got
-                    cost = mc.cost_of(model, *got, cached=mc.cached_of(provider, reply))
-                text = text_of(provider, reply) or None
-            else:
-                err = mc.scrub(out[:300].decode("utf-8", "replace"), key)
-                from .hosted import classify
-                if classify("", err) in ("auth", "credit"):
-                    self.resting[kid] = time.monotonic() + KEY_REST
-        with hub.store.tx() as c:
-            c.execute("INSERT INTO model_calls(experiment,lab,provider,model,path,sent,status,request_bytes,request_sha256,"
-                      "response_bytes,response_sha256,tokens_in,tokens_out,cost,reserved,out_max,ms,error,created,state)"
-                      " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                      (f"quick:{t['id']}", lab["id"], provider, model, path, 0 if state == "unsent" else 1, status, len(data),
-                       hashlib.sha256(data).hexdigest(), len(out or b""), hashlib.sha256(out).hexdigest() if out else None,
-                       u[0], u[1], round(cost, 6), round(worst, 6), OUT_MAX, int((time.monotonic() - started) * 1000),
-                       err, hub.now(), state))
-        return text, cost
+            hub.modelcalls._settle(ctx, row, "done", status, mc.cost_of(model, *got, cached=mc.cached_of(provider, reply)),
+                                   tokens=got, response=out, started=started)
+        return text_of(provider, reply) or None
 
     # ------------------------------------------------------------ the digest
     def _sig(self, c, lab) -> tuple:
@@ -354,21 +416,22 @@ class Quick:
                 one("SELECT COUNT(*) FROM claims WHERE lab=?", lab["id"]) if has("claims") else None,
                 one("SELECT MAX(said_at) FROM narration WHERE lab=?", lab["id"]) if has("narration") else None)
 
-    def digest(self, c, lab, agent: str, person: str) -> str:
-        """A few short lines on this notebook, as both the agent and the person may see it; cached until it changes."""
+    def digest(self, c, lab, agent: str, person: str) -> list:
+        """A few short lines on this notebook, each standing on its own with its pointer (task N, ex_…, a claim's id), as
+        both the agent and the person may see it; cached until it changes."""
         key = (lab["id"], agent, person)
         sig = self._sig(c, lab)
         hit = self.cache.get(key)
         if hit and hit[0] == sig:
             self.cache.move_to_end(key)
             return hit[1]
-        text = self._build(c, lab, agent, person)
-        self.cache[key] = (sig, text)
+        lines = self._build(c, lab, agent, person)
+        self.cache[key] = (sig, lines)
         while len(self.cache) > CACHE_MAX:
             self.cache.popitem(last=False)
-        return text
+        return lines
 
-    def _build(self, c, lab, agent: str, person: str) -> str:
+    def _build(self, c, lab, agent: str, person: str) -> list:
         from .labs import step_of
         has = lambda n: bool(c.execute("SELECT 1 FROM sqlite_master WHERE name=?", (n,)).fetchone())
         hide_t, hide_r = set(), set()
@@ -394,21 +457,18 @@ class Quick:
         now = [t for t in c.execute(f"SELECT id, owner, status, what, {doing} FROM lab_tasks WHERE lab=? AND status IN ('working','waiting')"
                                     " ORDER BY status='working' DESC, id DESC LIMIT 8", (lab["id"],)) if t["id"] not in hide_t]
         if now:
-            out.append("Open tasks:")
-            out += [f"- task {t['id']}, {t['owner']}, {t['status']}: {gist(t['what'], 120)}"
+            out += [f"Open task {t['id']} ({t['owner']}, {t['status']}): {gist(t['what'], 120)}"
                     + (f" (now: {gist(t['doing'], 60)})" if t["doing"] else "") for t in now[:6]]
         done = [t for t in c.execute("SELECT id, owner, status, verdict, result FROM lab_tasks WHERE lab=? AND status IN ('done','stuck')"
                                      " ORDER BY COALESCE(finished, touched) DESC LIMIT 10", (lab["id"],)) if t["id"] not in hide_t]
         if done:
-            out.append("Recent results:")
-            out += [f"- task {t['id']}, {t['owner']}, {t['status']}" + (f" ({t['verdict']})" if t["verdict"] else "")
+            out += [f"Result of task {t['id']} ({t['owner']}, {t['status']}" + (f", {t['verdict']}" if t["verdict"] else "") + ")"
                     + f": {gist(t['result'], 220)}" for t in done[:5]]
         if has("claims"):
             cl = [x for x in c.execute("SELECT id, task, by, text, kind, evidence, status FROM claims WHERE lab=? ORDER BY created DESC LIMIT 12",
                                        (lab["id"],)) if x["task"] not in hide_t]
             if cl:
-                out.append("Claims:")
-                out += [f"- {x['id']} ({x['kind']}, {x['status']}, task {x['task']}): {gist(x['text'], 160)}"
+                out += [f"Claim {x['id']} ({x['kind']}, {x['status']}, task {x['task']}): {gist(x['text'], 160)}"
                         + (f" [evidence {gist(x['evidence'], 40)}]" if x["evidence"] else "") for x in cl[:6]]
         if has("experiments"):
             ecols = {r["name"] for r in c.execute("PRAGMA table_info(experiments)")}
@@ -417,15 +477,18 @@ class Quick:
                                          " ORDER BY status IN ('running','approved','queued','proposed') DESC, updated DESC LIMIT 10",
                                          (lab["thread"],)) if x["id"] not in hide_r and x["task"] not in hide_t]
             if runs:
-                out.append("Runs:")
-                out += [f"- {x['id']} “{gist(x['title'], 80)}”: {x['status']}"
+                out += [f"Run {x['id']} ({gist(x['title'], 80)}): {x['status']}"
                         + (f", exit {x['exit_code']}" if x["exit_code"] is not None else "")
                         + (f", error: {gist(x['error'], 100)}" if x["error"] else "") for x in runs[:5]]
         said = [x for x in c.execute("SELECT task, by, kind, text FROM task_notes WHERE lab=? AND kind IN ('note','ask','answer')"
                                      " ORDER BY id DESC LIMIT 12", (lab["id"],)) if x["task"] not in hide_t]
         if said:
-            out.append("Said lately (newest first):")
-            out += [f"- {x['by']} {'asked' if x['kind'] == 'ask' else 'answered' if x['kind'] == 'answer' else 'said'}"
+            out += [f"{x['by']} {'asked' if x['kind'] == 'ask' else 'answered' if x['kind'] == 'answer' else 'said'}"
                     f" on task {x['task']}: {gist(x['text'], 140)}" for x in said[:6]]
-        text = "\n".join(out)
-        return text if len(text) <= DIGEST_MAX else text[:DIGEST_MAX].rsplit("\n", 1)[0]
+        kept, size = [], 0
+        for x in out:                                   # whole lines only, up to DIGEST_MAX characters
+            size += len(x) + 6
+            if size > DIGEST_MAX:
+                break
+            kept.append(x)
+        return kept
