@@ -379,6 +379,12 @@ def test_a_start_button_is_answered_by_a_press_on_exactly_its_run(hub):
     assert c.post(f"/experiments/{cid}/approve", headers=H(t["kobby"]), json={}).status_code == 200
     app.state.talk.tidy_run_asks()
     assert last(m)["open"]
+    # a button for a run that already ran is refused when shown: it could never start anything
+    with app.state.store.tx() as db:
+        db.execute("UPDATE experiments SET status='failed' WHERE id=?", (cid,))
+    text, bad = mcp(c, t["codex"], "show", {"task": m, "blocks": [{"type": "choices", "prompt": "Start it again?", "options": [
+        {"label": "Start", "action": {"kind": "approve_run", "ref": cid}}, "Not yet"]}]})
+    assert bad and "is failed, not waiting for an OK" in text and "propose the new run" in text, text
     # A ended another way: the question stays for the person, and the agent may ask again
     with app.state.store.tx() as db:
         db.execute("UPDATE experiments SET status='failed' WHERE id=?", (a,))

@@ -526,9 +526,13 @@ class Show:
             for b in out:                        # an action's target is this lab's: a run proposed here, an idea drafted here
                 for o in b.get("options") or []:
                     a = o.get("action") or {}
-                    if a.get("kind") == "approve_run" and not c.execute(
-                            "SELECT 1 FROM experiments WHERE id=? AND thread=?", (a["ref"], lab["thread"])).fetchone():
+                    run = a.get("kind") == "approve_run" and c.execute(
+                        "SELECT status FROM experiments WHERE id=? AND thread=?", (a["ref"], lab["thread"])).fetchone()
+                    if a.get("kind") == "approve_run" and not run:
                         raise ShowError(f"No run {a['ref']} in this lab: propose it first (run_experiment), then show its Approve button.")
+                    if run and run["status"] != "proposed":  # a button that could never start anything: it would hang in Needs you
+                        raise ShowError(f"Run {a['ref']} is {run['status']}, not waiting for an OK, so a button can't start it. "
+                                        "To run it again, propose the new run (run_experiment) and show the button for that run's id.")
                     if a.get("kind") == "lock_idea" and not (c.execute("SELECT 1 FROM sqlite_master WHERE name='idea_drafts'").fetchone() and c.execute(
                             "SELECT 1 FROM idea_drafts WHERE id=? AND lab=?", (a["ref"], lab["id"])).fetchone()):
                         raise ShowError(f"No drafted idea {a['ref']} in this lab.")
