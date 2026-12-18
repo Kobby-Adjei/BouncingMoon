@@ -348,6 +348,15 @@ def pretend_bar(baseline) -> Optional[float]:
     return float(m.group(1)) if m else None
 
 
+def backwards_words(r) -> Optional[str]:
+    """A locked test that counts the unusual way round (a higher damage, a lower accuracy): said on the idea's card and to
+    the agent that locked it (ideas.backwards). Nothing is changed: a locked test stays as it was locked."""
+    if "metric" not in r.keys() or not r["metric"] or fixed_bar(r) is not None:
+        return None
+    from .ideas import backwards
+    return backwards({"metric": r["metric"], "higher": bool(r["higher"])})
+
+
 def fixed_bar(r) -> Optional[float]:
     """A stored idea's fixed bar (hypotheses.pass_bar), or None: a two-arm test, or a row from before version 4."""
     try:
@@ -1047,7 +1056,8 @@ class Hypotheses:
                           "predicted": r["predicted"] if "predicted" in r.keys() else None}
                          if "metric" in r.keys() and r["metric"] else None),
                 "prediction": self.prediction(r), "novelty": novelty(c, r),
-                "from": r["from_idea"] if "from_idea" in r.keys() else None}
+                "from": r["from_idea"] if "from_idea" in r.keys() else None,
+                "backwards": backwards_words(r)}
 
     @staticmethod
     def prediction(r) -> Optional[dict]:
