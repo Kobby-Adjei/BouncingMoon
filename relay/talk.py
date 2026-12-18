@@ -40,6 +40,8 @@ OPTIONS_MAX = 4            # quick answers to tap
 OPTION_MAX = 80
 ASKS_OPEN_MAX = 3          # questions one task may have waiting at once
 OPEN = ("waiting", "working")
+ASKABLE = OPEN + ("done",)        # an agent's question stays answerable after its task is done: the answer sends it back
+ASKABLE_SQL = "('waiting','working','done')"
 
 
 # a question that asks the person for an id the hub already has ("paste the run id", "which ex_…")
@@ -203,7 +205,7 @@ class Talk:
         waiting for an OK, or its finished work ending in an ask to go ahead that nobody answered. (task, question id or
         None), or None. A bare "go ahead" in the notebook's box goes there, rather than becoming a task to guess about."""
         q = c.execute("SELECT n.id, n.task FROM task_notes n JOIN lab_tasks t ON t.id=n.task WHERE n.lab=? AND n.by=? AND n.kind='ask'"
-                      " AND n.closed IS NULL AND t.status IN ('waiting','working') AND (n.ask_for=? OR n.ask_for IS NULL)"
+                      f" AND n.closed IS NULL AND t.status IN {ASKABLE_SQL} AND (n.ask_for=? OR n.ask_for IS NULL)"
                       " ORDER BY n.id DESC LIMIT 1", (lab_id, to, me)).fetchone()
         if q:
             return q["task"], q["id"]
@@ -432,6 +434,30 @@ class Talk:
                         f"{owner} reads it on its next step." if how in ("runs", "wakes") else
                         f"{owner} reads it the next time it checks BouncingMoon.")
                 return {"task": n, "note": note, "did": "note", "said": f"Sent to {owner}. {said}"}
+            q = None
+            if status == "done":                             # what it asked before it finished is still answerable (close_asks)
+                if ask is not None:
+                    q = c.execute("SELECT * FROM task_notes WHERE id=? AND task=? AND kind='ask' AND closed IS NULL", (int(ask), n)).fetchone()
+                    if not q:
+                        raise TalkError("That question was answered already, or a newer one replaced it.")
+                else:
+                    opens = self.asks_open(c, n)
+                    q = opens[-1] if opens else None
+            if q:                                            # the answer, and the task goes back to its agent with it
+                a = self._note(c, n, lab["id"], me, text, kind="answer", answers=q["id"])
+                c.execute("UPDATE task_notes SET closed=? WHERE id=?", (hub.now(), q["id"]))
+                hub.labs.event(c, lab, "task", f"{me} answered {owner} on task {n}: {gist(text, 30)}", by=me, ref=n)
+                try:
+                    tasks.back_in(c, me, n, f"your question “{gist(q['text'], 20)}” has its answer: {text}")
+                except Exception as e:
+                    if type(e).__name__ != "TaskError":
+                        raise
+                    hub.lab_changed(c, lab["thread"])            # kept on the task, so the app stops asking, and said plainly
+                    return {"task": n, "note": a, "did": "answered", "said": f"Answered, but {owner} can't take it up: {e}"}
+                hub.lab_changed(c, lab["thread"])
+                later = tasks.row(c, n)["held"]                  # only Stop everything holds a person's own word (loop.hold_for)
+                return {"task": n, "note": a, "did": "answered", "said": f"Answered. {owner} gets it "
+                        + ("once you resume." if later else "now.")}
             if status in ("done", "stuck"):
                 if not boss:
                     raise TalkError("Only the lab's head or whoever gave the task can send it back.")
@@ -646,6 +672,9 @@ class Talk:
                             (n, lab["id"], me, "ask", question, hub.now(), json.dumps(opts) if opts else None, 1 if blocking else 0, who,
                              json.dumps(proposal) if proposal else None)).lastrowid
             c.execute("UPDATE lab_tasks SET touched=? WHERE id=?", (hub.now(), n))
+            if not proposal:                             # a newer question from this agent replaces the ones its finished tasks left open
+                c.execute("UPDATE task_notes SET closed=? WHERE lab=? AND by=? AND kind='ask' AND closed IS NULL AND proposal IS NULL"
+                          " AND task IN (SELECT id FROM lab_tasks WHERE lab=? AND status='done')", (hub.now(), lab["id"], me, lab["id"]))
             hub.labs.event(c, lab, "task", f"{me} asks {who} on task {n}: {question}", by=me, ref=n)
             hub.lab_changed(c, lab["thread"])
         if night:
@@ -754,14 +783,17 @@ class Talk:
                    "the one they press comes back to you as the answer. Then finish the task.")
         return "\n".join(out)
 
-    def close_asks(self, c, n: int) -> None:
-        """The task ended: what it asked needs no answer now."""
-        c.execute("UPDATE task_notes SET closed=? WHERE task=? AND kind='ask' AND closed IS NULL", (self.hub.now(), n))
+    def close_asks(self, c, n: int, done: bool = False) -> None:
+        """The task ended: what it asked needs no answer now. done (finished with a result): its questions to the person
+        stay open, answerable with their buttons, until answered (the answer sends the task back, see reply) or a newer
+        question from the same agent replaces them (ask); only a proposed model for it is over."""
+        c.execute("UPDATE task_notes SET closed=? WHERE task=? AND kind='ask' AND closed IS NULL"
+                  + (" AND proposal IS NOT NULL" if done else ""), (self.hub.now(), n))
 
     def open_for(self, c, lab_id: str) -> list:
         """Questions in a lab still waiting for a person, with their task's owner and status."""
         return c.execute("SELECT n.*, t.owner, t.status FROM task_notes n JOIN lab_tasks t ON t.id=n.task WHERE n.lab=? AND n.kind='ask'"
-                         " AND n.closed IS NULL AND t.status IN ('waiting','working') ORDER BY n.id", (lab_id,)).fetchall()
+                         f" AND n.closed IS NULL AND t.status IN {ASKABLE_SQL} ORDER BY n.id", (lab_id,)).fetchall()
 
 
 def mount(app, hub, talk: Talk) -> None:

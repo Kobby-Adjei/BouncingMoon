@@ -351,6 +351,7 @@ class FileIn(BaseModel):
 
 class MoveIn(BaseModel):
     to: int
+    seen: Optional[list[str]] = None     # the stale-test warnings the person saw and signed off past (hypotheses.relock)
 
 
 class ArchiveIn(BaseModel):
@@ -1378,6 +1379,10 @@ class Labs:
             if tasks:
                 tasks._ended(c, t["id"])
             self.event(c, r, "task", f"Task {t['id']} coordinated a step the notebook has moved on from, so it was taken back.", ref=t["id"])
+        # what a finished coordinator of another step asked the person can't be taken up now (tasks.step_moved_on): it's over
+        if c.execute("SELECT 1 FROM sqlite_master WHERE name='task_notes'").fetchone():
+            c.execute("UPDATE task_notes SET closed=? WHERE kind='ask' AND closed IS NULL AND task IN (SELECT id FROM lab_tasks"
+                      " WHERE lab=? AND step!=? AND purpose IN ('kickoff','wrapup') AND status='done')", (self.hub.now(), r["id"], r["step"]))
         hook = getattr(self.hub, "on_step", None)
         if hook:
             hook(c, r)
@@ -1883,7 +1888,7 @@ class Labs:
             self.hub.lab_changed(c, r["thread"])
             return self.out(c, self.row(c, r["id"]), me)
 
-    def move(self, me: dict, ref, to: int, expect: Optional[int] = None) -> dict:
+    def move(self, me: dict, ref, to: int, expect: Optional[int] = None, seen: Optional[list] = None) -> dict:
         """Go to another step. People in the lab can go anywhere; an agent can't leave a sign-off step. With `expect`,
         only from that step and with nothing open in it (a lead moving on after its summary: no stale moves)."""
         hub = self.hub
@@ -1906,6 +1911,11 @@ class Labs:
                     held = next(s for s in steps[r["step"]:to] if s["signoff"])
                     raise LabError(f"“{held['name']}” needs {r['head']}'s sign-off before the lab moves on. Ask for it with "
                                    "next_step, with a summary of what was done.")
+            if seen is not None and to > r["step"] and now_step["signoff"]:   # a warning that came up after the person looked
+                from .hypotheses import relock
+                new = sorted(set(relock(c, r).values()) - set(seen))
+                if new:
+                    raise LabError(" ".join(new) + " Press OK, go again to sign off anyway.")
             c.execute("UPDATE labs SET step=?, updated=? WHERE id=?", (to, hub.now(), r["id"]))
             if getattr(hub, "tasks", None):
                 hub.tasks.close_signoffs(c, r["id"])
@@ -2383,7 +2393,7 @@ def mount(app, hub, labs: Labs) -> None:
 
     @app.post("/labs/{lab_id}/step")
     def step(lab_id: str, body: MoveIn, me: dict = Depends(auth)):
-        return guard(labs.move, who(me), lab_id, body.to)
+        return guard(labs.move, who(me), lab_id, body.to, None, body.seen)
 
     @app.get("/labs/{lab_id}/files")
     def files(lab_id: str, ids: Optional[str] = None, at: Optional[float] = None, me: dict = Depends(auth)):

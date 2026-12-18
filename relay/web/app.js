@@ -3321,7 +3321,7 @@ function answeredBefore(cells, by, text, not) {
 function asksFor(cells, me) {
   const out = [];
   for (const c of cells) {
-    if (!["waiting", "working"].includes(c.status)) continue;
+    if (!["waiting", "working", "done"].includes(c.status)) continue;     // asksLive: a done task's question stays answerable
     for (const q of c.thread || []) {
       if (q.kind !== "ask" || !q.open || q.to !== me) continue;
       const sh = (c.shows || []).find((s) => s.ask === q.id && s.open), b = sh && sh.blocks.find((k) => k.type === "choices");
@@ -3509,8 +3509,12 @@ function ideaCell(c, n) {
   return cell(c.id, { cls: "gap", run, n, mark: h("span", { class: "mk " + standing(x)[1], text: x.label }) },
     cmdBox(x.by, kw("idea"), x.bar ? " --key" : "", "\n", x.text, x.from && idea(x.from) ? ["\n", kw("refines:"), " ", cellLink(x.from, idea(x.from).label), ` ${iname(idea(x.from))}`] : null,
       x.why ? ["\n", h("span", { class: "c", text: `# ${x.why}` })] : null, spec),
-    lockLine, noTest, subnotebookLines(x.id));
+    lockLine, relockLine(x.relock), noTest, subnotebookLines(x.id));
 }
+const signOffAnyway = (relock, step) => sheet({ title: "Sign off with the old test?", yes: "Sign off anyway", busy: "Signing off…",
+  body: [...relock.map((w) => h("p", { text: w })), h("p", { class: "hint", text: "If you sign off now, the results are judged against the test as it was locked." })], run: step });
+// relay/hypotheses.py relock: the plan changed after this test was locked, and nothing has counted toward it yet
+const relockLine = (words) => words ? h("div", { class: "lock relock", role: "status" }, gmark("need", "need", "needs you"), h("span", { text: words })) : null;
 
 // ---- an idea whose test is being drafted: one sentence to approve, made from the fields alone (ideas.sentence on the hub)
 const gainNum = (v) => { v = Number(v); if (Number.isInteger(v) && Math.abs(v) < 1e15) return String(v); const a = Math.abs(v);
@@ -4398,7 +4402,10 @@ const stopNight = (c) => async () => {
 
 // ---- the plan waits for your OK: an agent can never move the notebook past a step that needs one
 function signoffCell(c) {
-  const go = NB.me.head && c.next ? h("button", { class: "btn primary", type: "button", "data-k": "ok-" + c.id, onclick: press(async () => { await api("POST", `/labs/${enc(LAB)}/step`, { to: c.step + 1 }); return `Now at ${c.next}`; }) }, "OK, go") : null;
+  const relock = c.relock || [], step = () => api("POST", `/labs/${enc(LAB)}/step`, { to: c.step + 1, seen: relock });
+  const go = NB.me.head && c.next ? h("button", { class: "btn primary", type: "button", "data-k": "ok-" + c.id, onclick: relock.length    // the locked test is older than this plan: asked first
+    ? () => signOffAnyway(relock, step)
+    : press(async () => { await step(); return `Now at ${c.next}`; }) }, "OK, go") : null;
   return cell(c.id, { cls: "gap", run: h("span", { class: "runbtn stop", "aria-hidden": "true" }, IC.stop()), mark: star() },
     cmdBox(c.by, kw("plan"), ` ${c.step_name}`, h("span", { class: "c", text: `   # step ${c.step + 1} of ${NB.lab.steps.length}, waits for ${NB.me.head ? "your" : NB.lab.head + "'s"} OK` })),
     h("div", { class: "outp" }, ...(() => {
@@ -4406,6 +4413,7 @@ function signoffCell(c) {
       const plan = planOf(text) || planGuess(text);
       return plan ? [planBlock(plan, c.id)] : foldProse(text, c.id);
     })()),
+    ...relock.map(relockLine),
     h("div", { class: "acts" }, go, NB.me.head ? h("button", { class: "btn", type: "button", "data-k": "change-" + c.id, onclick: () => askAgent({ to: c.by, what: "Change the plan: " }) }, "Change the plan") : null));
 }
 Object.assign(RENDER, { verdict: verdictCell, novelty: noveltyCell, paper: paperCell, night: nightCell, signoff: signoffCell });
@@ -5127,7 +5135,9 @@ function reliefRow(b) {
 const mayReply = (c) => isPerson() && NB.me.member && c.by !== ME.handle && !["prior_work", "source_says"].includes(c.purpose)
   && !(c.status === "stuck" && c.on_run && !c.on_run.next)           // it waits on its own run: a reply would start it again
   && (isHead() || c.giver === ME.handle || (AGENTS[c.by] && AGENTS[c.by].person === ME.handle));
-const openAsks = (c) => (c.thread || []).filter((x) => x.kind === "ask" && x.open && ["waiting", "working"].includes(c.status));
+// relay/talk.py ASKABLE: a question stays answerable after its task is done; the answer sends the task back
+const asksLive = (c) => ["waiting", "working", "done"].includes(c.status);
+const openAsks = (c) => (c.thread || []).filter((x) => x.kind === "ask" && x.open && asksLive(c));
 // relay/talk.py's actionish: a reply that asks for something to be done. On a task that can't act (a check, a drafted
 // test) the hub sends it on to one that can; the reply box says where before it's sent.
 const GO_WORDS = new Set(("ok okay yes yeah yep yup sure please now then great cool perfect thanks thank you sounds good fine alright all right "
@@ -5149,7 +5159,8 @@ function replyPlan(c, to, text) {
   if (via) return ["Send", `Goes to ${nm(via)}: ${c.kind === "check" ? `${w}'s check can't run things` : `${w}'s task takes one exact answer`}.`];
   if (other) return c.status === "done" ? [`Give to ${other}`, `${other} does it again, with your note. ${w}'s work stays.`]
     : [`Give to ${other}`, `${other} gets this task, with your note. It's taken back from ${w}.`];
-  if (q.length) return ["Answer", `${w} asked: it gets your answer ${q[q.length - 1].blocking ? "and carries on" : "with its next step"}.`];
+  if (q.length) return ["Answer", c.status === "done" ? `${w} asked: your answer goes back to it with the task, if it can still take it up.`
+    : `${w} asked: it gets your answer ${q[q.length - 1].blocking ? "and carries on" : "with its next step"}.`];
   if (c.status === "waiting") return ["Add to the task", `${w} reads it with the task when it starts.`];
   if (c.status === "working") return ["Send", who(c.by).person ? `${w} sees it on the task.` : c.reach === "asks" ? `${w} reads it the next time it checks BouncingMoon.` : `${w} reads it on its next step, while it works.`];
   if (c.status === "stuck") return /\?\s*$/.test(text || "") ? ["Ask", `It goes back to ${w} with your question.`] : ["Try again", `${w} tries again, with your note.`];
@@ -5158,11 +5169,11 @@ function replyPlan(c, to, text) {
 function threadItem(c, x, can) {
   const t = h("span", { class: "dim", text: `${hhmm(x.at)}${new Date(x.at * 1000).toDateString() === new Date().toDateString() ? "" : ", " + day(x.at)}` });
   if (x.kind === "ask") {
-    const mine = can && x.open && ["waiting", "working"].includes(c.status);
+    const mine = can && x.open && asksLive(c);
     return h("li", { class: "tmsg ask" + (x.open ? " open" : "") },
       h("div", { class: "thead" }, h("b", { text: `${nm(x.by)} asks ${x.to === ME.handle ? "you" : nm(x.to)}` }), t,
         x.open ? h("span", { class: x.to === ME.handle ? "need" : "dim", text: x.blocking ? "waits for the answer" : "carries on meanwhile" })
-          : !x.answer ? h("span", { class: "dim", text: "the task ended before an answer" }) : null),
+          : !x.answer ? h("span", { class: "dim", text: "closed without an answer" }) : null),
       h("p", { class: "ttext" }, ...tidy(x.text)),
       mine && (x.options || []).length && !(c.shows || []).some((sh) => sh.ask === x.id) ? h("div", { class: "topts" }, ...x.options.map((o, i) => h("button", { class: "btn small" + (x.proposal && i === 0 ? " primary" : ""), type: "button", "data-k": `opt-${x.id}-${i}`,
         onclick: x.proposal && o === "Pick another" ? () => taskModelSheet(c) : press(async () => { await api("POST", `/tasks/${c.task}/reply`, { text: o, ask: x.id }); return x.proposal ? (o === "Approve" ? `Approved ${x.proposal.label}` : o) : `Answered: ${o}`; }) }, o)),
@@ -7378,7 +7389,10 @@ function stepsSheet() {
   return sheet({ title: `The plan: ${lab.method}`, body: [methodDetail ? h("p", { text: methodDetail }) : null,
     h("p", { class: "hint", text: "Agents move the notebook from step to step. They can never move it past a step that waits for an OK." }), list,
     h("div", { class: "row" }, can ? h("button", { class: "btn", type: "button", onclick: () => { closeSheets(); runStep(); } }, `Run ${lab.current ? lab.current.name : "this step"} now`) : null,
-      isHead() && next ? h("button", { class: "btn", type: "button", onclick: async (e) => { e.currentTarget.disabled = true; try { await api("POST", `/labs/${enc(LAB)}/step`, { to: lab.step + 1 }); closeSheets(); await refresh(true); done(null, `Now at ${next.name}`); } catch (x) { toast(x.message); e.currentTarget.disabled = false; } } }, `Move on to ${next.name}`) : null)], yes: null, no: "Done" });
+      isHead() && next ? h("button", { class: "btn", type: "button", onclick: async (e) => {
+        const stale = lab.current && lab.current.signoff && NB.cells.find((k) => k.kind === "signoff" && (k.relock || []).length);
+        if (stale) { closeSheets(); return signOffAnyway(stale.relock, () => api("POST", `/labs/${enc(LAB)}/step`, { to: lab.step + 1, seen: stale.relock })); }   // as its OK, go: asked first
+        e.currentTarget.disabled = true; try { await api("POST", `/labs/${enc(LAB)}/step`, { to: lab.step + 1, seen: [] }); closeSheets(); await refresh(true); done(null, `Now at ${next.name}`); } catch (x) { toast(x.message); e.currentTarget.disabled = false; } } }, `Move on to ${next.name}`) : null)], yes: null, no: "Done" });
 }
 async function openSheet() {
   let all;

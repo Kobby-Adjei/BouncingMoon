@@ -174,6 +174,8 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
         hidden = set() if lab["head"] == viewer else hub.labs.blind_hidden(c, lab, viewer)["tasks"]
 
         tick("lab")
+        from .hypotheses import relock               # ideas whose locked test is older than the plan: said on the idea and the sign-off
+        stale = relock(c, r) if hy and has("hypotheses") and not public else {}
         # ---- tasks: what agents were asked and what they found; checks are second opinions; sign-offs wait for the head
         rows = c.execute("SELECT * FROM lab_tasks WHERE lab=? AND status!='dropped' ORDER BY id", (r["id"],)).fetchall() if has("lab_tasks") else []
         rows = [t for t in rows if t["id"] not in hidden]
@@ -207,7 +209,8 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                         if has("lab_step_notes") else None
                     cells.append({"kind": "signoff", "id": f"s{t['id']}", "time": t["created"], "by": t["giver"], "task": t["id"],
                                   "what": _clip(t["what"], 4000), "step": lab["step"], "step_name": lab["current"]["name"] if lab["current"] else "",
-                                  "summary": _clip(note["summary"], 6000) if note else None, "next": nxt, "yours": t["owner"] == name})
+                                  "summary": _clip(note["summary"], 6000) if note else None, "next": nxt, "yours": t["owner"] == name,
+                                  "relock": sorted(set(stale.values()))})
                 continue
             if col(t, "run") and people.get(t["owner"], {}).get("person"):
                 continue                                 # "read your run's output", given to a person: the output is right there in its cell
@@ -346,7 +349,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                 test = (o["gates"].get("code") or {}).get("test")
                 declared = x["declared_at"] if "declared_at" in x.keys() else None
                 o.update({"n": n, "label": f"H{n}", "declared_at": declared, "decided_why": x["decided_why"] if "decided_why" in x.keys() else None,
-                          "stats": stats(test), "counted": counted_runs(test)})
+                          "stats": stats(test), "counted": counted_runs(test), "relock": stale.get(o["id"])})
                 ideas.append(o)
                 cells.append({"kind": "idea", "id": o["id"], "idea": o["id"], "time": x["created"], "by": x["by"]})
                 refs = sorted({u["run"] for u in (test or {}).get("rows") or [] if u.get("run")})      # the runs its verdict was taken on
