@@ -233,7 +233,7 @@ def test_every_kind_of_cell_is_drawn():
         assert f'"kind": "{kind}"' in src, kind                              # the hub sends it
         assert f"{kind}: {kind}Cell" in js, kind                              # and the notebook draws it
     # a cell is its run button and count, what ran with who wrote it, then what came out
-    assert 'h("div", { class: "gut" }, run, gutNum(n, mark))' in js
+    assert 'h("div", { class: "gut" }, ...(run && run.classList.contains("stop") ? [gutNum(n, mark), run] : [run, gutNum(n, mark)]))' in js
     # its state sits raised beside the number, like an exponent: the number takes the state's colour, the mark keeps the word
     assert 'return tone ? h("span", { class: "nm " + tone, title: mark.title }, num, mark) : [num, mark];' in js
     html = open(os.path.join(WEB, "app.html")).read()
@@ -254,7 +254,7 @@ def test_only_what_the_hub_can_do_has_a_button():
                  "`/idea-drafts/${enc(id)}/change`", "`/idea-drafts/${enc(id)}/hub`", "`/idea-drafts/${enc(id)}`",
                  "`/hypotheses/${enc(x.id)}/test`", "`/hypotheses/${enc(x.id)}/prior-work/ask`", "`/hypotheses/${enc(x.id)}/decide`", "`/labs/${enc(d.lab)}/papers`",
                  "`/papers/${enc(c.id)}/dig`", "`/labs/${enc(d.lab)}/nights`", "`/nights/${enc(c.id)}/stop`", "`/code-runs/${c.run}/rerun${gone ? \"?rebuild=true\" : \"\"}`", "`/hypotheses/${enc(v.id)}/receipt`",
-                 "`/labs/${enc(LAB)}/step`", "`/labs/${enc(lab)}/run-step`", "`/labs/${enc(LAB)}/share`", "`/tasks/${c.task}/stop`",
+                 "`/labs/${enc(LAB)}/step`", "`/labs/${enc(lab)}/run-step`", "`/labs/${enc(LAB)}/share`", "`/tasks/${task}/stop`",
                  "`/tasks/${c.task}/finish`", "`/files/${enc(f.id)}/original`", "`/artifacts?name=", "`/labs/${enc(id)}/files`"):
         assert call in js, call
     # a lab file's bytes go up as an artifact and into the lab (POST /labs/{id}/files): the only use of /artifacts
@@ -1551,7 +1551,7 @@ def test_pr3_cells_hover_tools_and_cuts():
     # three voices and sheet chrome
     assert ".sayline { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13.5px;" in html
     assert ".outcome { margin: 4px 0 0; padding-left: 30px; font: 400 18px/1.45 var(--serif);" in html
-    assert ".outcome.s-need, .outcome.s-fail, .outcome.s-work, .outcome.s-paused, .outcome.held {" in html and "400 15px/1.5 var(--sans)" in html
+    assert ".outcome.s-need, .outcome.s-fail, .outcome.s-work, .outcome.s-paused, .outcome.s-stopped, .outcome.held {" in html and "400 15px/1.5 var(--sans)" in html
     assert ".tmsg.mine { border-left: 3px solid var(--ink); }" in html
     assert ".sheet .shead h2 { font: 400 24px/1.25 var(--serif); }" in html
     assert 'yes ? h("div", { class: "sacts" }' in js

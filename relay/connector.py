@@ -1494,6 +1494,16 @@ def mount(app, hub) -> None:
                         mark_refused(hub.store, where_, me, task_r)
                         raise ToolError(no)
                 scoped = True                          # refused by the wake's scope: no sign of life for any task
+                if named not in (None, "") and name not in ("my_tasks", "lab"):
+                    with store.ro() as c:              # a person stopped this task: every call on it says so (tasks.stop)
+                        try:
+                            st = c.execute("SELECT * FROM lab_tasks WHERE id=? AND owner=? AND status='stopped'", (int(named), me)).fetchone()
+                        except (TypeError, ValueError):
+                            st = None
+                    if st is not None:
+                        from .tasks import stop_words
+                        hub.tasks.stop_notices(me)     # heard now: not said again at the end of another call
+                        raise ToolError(stop_words(st))
                 if say and name in NARRATE.SAY_TOOLS and getattr(hub, "narration", None):
                     try:
                         task_n = int(args.get("task"))
@@ -1514,6 +1524,8 @@ def mount(app, hub) -> None:
                         hub.narration.after_tool(me, task_n, name, say, since,
                                                  made={"task": data} if name == "give_task" else data)
                 heard = talk.take(me, mode=CTX.mode, lab=CTX.lab)   # what a person told it since its last call: with this result
+                stops = hub.tasks.stop_notices(me)                  # a task of its that a person stopped meanwhile
+                heard = "\n\n".join(x for x in (stops, heard) if x)
                 if heard:
                     text = f"{text}\n\n{heard}"
                 content = [{"type": "text", "text": text}]
@@ -1525,6 +1537,8 @@ def mount(app, hub) -> None:
                 result = {"content": content, "structuredContent": data, "isError": False}
             except ToolError as e:
                 heard = talk.take(me, mode=CTX.mode, lab=CTX.lab)
+                stops = hub.tasks.stop_notices(me)
+                heard = "\n\n".join(x for x in (stops, heard) if x)
                 result = {"content": [{"type": "text", "text": str(e) + (f"\n\n{heard}" if heard else "")}], "isError": True}
             except HTTPException as e:
                 result = {"content": [{"type": "text", "text": str(e.detail)}], "isError": True}

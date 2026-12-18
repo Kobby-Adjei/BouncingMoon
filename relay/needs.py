@@ -66,6 +66,14 @@ def dollars(v: float) -> str:
     return f"${v:.0f}" if abs(v - round(v)) < 0.005 else f"${v:.2f}"
 
 
+def chain_line(ch: dict) -> str:
+    """The question chain paused at a limit, in the words Needs you shows (the app says the same, relay/web/app.js)."""
+    h = ch["hours"]
+    at = (f"{round(h * 60)}-minute" if h < 1 else f"{h:g}-hour") if ch["kind"] == "time" else dollars(ch["budget"])
+    n = ch["waiting"]
+    return f"The question chain paused at its {at} limit. {n} question{'' if n == 1 else 's'} wait" + ("s" if n == 1 else "") + "."
+
+
 # ------------------------------------------------------------ a person's choices
 def prefs(c, h: str) -> dict:
     """Which kinds this person wants, and their quiet hours (local hours, from start to end)."""
@@ -190,6 +198,11 @@ class Needs:
                     out.append(it("stuck", f"stuck:{t['id']}", cell=f"t{t['id']}", at=t["touched"] or now, actor=t["owner"],
                                   who=name(t["owner"]), what=t["what"], cause=q.get("cause"), owner=t["owner"]))
 
+        if head:                                    # the question chain stopped picking at its hours or money (chain.py)
+            from .chain import limit_reached
+            ch = limit_reached(c, r, now)
+            if ch:
+                out.append(it("limit", f"chain:{r['id']}:{ch['kind']}:{ch['started']}", fix="chain", limit="chain_" + ch["kind"], chain=ch))
         if head and not col(r, "paused"):           # autopilot off: a step's first task, or a hand-off, waits for their OK (loop.py);
                                                     # stopped everything: nothing to OK until Resume, so none of it needs them
             for t in tasks.values():
@@ -281,6 +294,8 @@ class Needs:
             return f"{x['who']} offers their {'cloud' if x['machine'].startswith('cloud:') else 'computer ' + x['machine']} for runs"
         if k == "spend":
             return f"Autopilot has spent {dollars(x['spent'])} of its {dollars(x['cap'])} AI budget ({x['pct']}%)"
+        if k == "limit" and x.get("chain"):
+            return chain_line(x["chain"])
         if k == "limit":
             return (f"Reached its {dollars(x['cap'])} AI budget" if x["limit"] == "budget"
                     else f"Used its {x['cap']} minute{'' if x['cap'] == 1 else 's'} of cloud time")

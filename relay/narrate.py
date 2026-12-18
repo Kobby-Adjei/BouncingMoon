@@ -433,6 +433,8 @@ def state_of(x: dict) -> str:
             return "need"
         if st == "working":
             return "work"
+        if st == "stopped":                       # a person stopped it: grey, it waits for nothing until they pick what's next
+            return "paused"
         if st == "stuck":
             card = stuck_card(x) or {}
             return card.get("state") or ("paused" if limit_of(x.get("result")) else "fail")
@@ -484,6 +486,8 @@ def fallback(x: dict) -> Optional[str]:
             return summary or (f"Done in {duration(x['seconds'])}" if x.get("seconds") is not None else "Done")
         if st == "stuck":
             return line("Stuck: " + (first_line(x.get("result")) or "it says why below"))
+        if st == "stopped":
+            return line(f"Stopped by {x.get('stopped_by') or 'a person'}. What it wrote so far is kept.")
         if st == "working":
             if x.get("asking"):
                 return line(f"Waiting for {x['asking'].get('to')}'s answer")

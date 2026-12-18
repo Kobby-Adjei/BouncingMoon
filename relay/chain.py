@@ -64,6 +64,18 @@ STATE_WORDS = {"queued": "Queued", "working": "Working on it", "running": "Runni
                "failed": "Didn't work", "asks": "Waits on you", "stuck": "Waits on you", "parked": "Not yet", "dropped": "Dropped",
                "open": "Open"}
 RIVALS = ("skeptic", "fact-checker")
+HELPERS_MAX = 3                           # parts a lead may split one question into, working at once
+FOLLOW_MAX = 60                           # tasks followed down from one question's work
+# a partial answer raises "what explains the rest?": a share short of 100% said with what it closes, or "mostly"/"partly"
+PCT = re.compile(r"(?<![\d.])(\d{1,2}(?:\.\d+)?)\s?(?:%|per ?cent)", re.I)
+CLOSES = re.compile(r"\b(clos\w*|recover\w*|explain\w*|accounts? for|fix\w*|restor\w*|removes?|gets? back|brings? back|"
+                    r"of the (?:gap|damage|loss|difference|drop|effect))\b", re.I)
+SOME = re.compile(r"\b(mostly|partly|partially|in part|only part)\b", re.I)
+EXPLAINS = re.compile(r"^(?:Where is the missing \d+(?:\.\d+)?%|What explains the rest)\?$")
+LOOP_RULE = ("Answer it with one batched run that loops over the variants (layers, parts, fixes, seeds) and prints one METRIC "
+             "line per variant, not one run per idea.")
+SPLIT_RULE = (f"To split it, give_task up to {HELPERS_MAX} parts (to teammates, or to yourself if you run sub-agents): their "
+              "results come back here as notes; you gather them and finish.")
 LIMITS = {"budget": "Keep going with another as much money", "time": "Keep going for another as long",
           "checkin": "Look over the results and keep going"}     # what a person's Go can't step past
 
@@ -94,6 +106,89 @@ DEAD_END_SCHEMA = {"type": "boolean", "description": (
 
 class ChainError(Exception):
     pass
+
+
+def missing_part(answer: Optional[str]) -> Optional[str]:
+    """The question a partial answer raises, or None. Deterministic: a share short of 100% in a sentence that says what it
+    closes ("closes about 82% of the damage" asks where the missing 18% is), else "mostly", "partly" or a partial verdict."""
+    text = " ".join(str(answer or "").split())
+    for sent in re.split(r"(?<=[.!?;])\s+", text):
+        if CLOSES.search(sent):
+            got = [float(m.group(1)) for m in PCT.finditer(sent) if 0 < float(m.group(1)) < 100]
+            if got:
+                left = round(100 - max(got), 1)
+                return f"Where is the missing {left:g}%?"
+    if SOME.search(text):
+        return "What explains the rest?"
+    return None
+
+
+def work_from(c, n: int) -> list:
+    """Every task the work of task n led to, oldest first: the hand-offs it gave (from_task), where it was given on
+    (moved_to), and the tasks that read its runs, and so on from each of those. Pointers only; n itself is left out."""
+    runs = bool(c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone())
+    seen, out, todo = {n}, [], [n]
+    while todo and len(out) < FOLLOW_MAX:
+        t = todo.pop(0)
+        q = "SELECT * FROM lab_tasks WHERE from_task=? OR id=(SELECT moved_to FROM lab_tasks WHERE id=?)"
+        args = [t, t]
+        if runs:
+            q += " OR run IN (SELECT id FROM experiments WHERE task=?)"
+            args.append(t)
+        for r in c.execute(q + " ORDER BY id", args).fetchall():
+            if r["id"] not in seen and r["kind"] == "work":
+                seen.add(r["id"])
+                out.append(r)
+                todo.append(r["id"])
+    return out
+
+
+def came_from(c, t) -> list:
+    """The tasks whose work led to task t, nearest first (the other way along work_from): who handed it on, the task it
+    was given on from, the task whose run it reads."""
+    out, seen, cur = [], {t["id"]}, t
+    for _ in range(FOLLOW_MAX):
+        k = cur.keys()
+        up = cur["from_task"] if "from_task" in k and cur["from_task"] else None
+        if up is None:
+            prev = c.execute("SELECT id FROM lab_tasks WHERE moved_to=?", (cur["id"],)).fetchone()
+            up = prev["id"] if prev else None
+        if up is None and "run" in k and cur["run"] and c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
+            x = c.execute("SELECT task FROM experiments WHERE id=?", (cur["run"],)).fetchone()
+            up = x["task"] if x and x["task"] else None
+        if up is None or up in seen:
+            break
+        seen.add(up)
+        cur = c.execute("SELECT * FROM lab_tasks WHERE id=?", (up,)).fetchone()
+        if cur is None:
+            break
+        out.append(cur)
+    return out
+
+
+def limit_reached(c, lab, now: float) -> Optional[dict]:
+    """The chain stopped picking at its hours or money limit with questions still waiting: what Needs you says, with an
+    estimate from what the waiting questions say they need (minutes of GPU, dollars), or None."""
+    if not c.execute("SELECT 1 FROM sqlite_master WHERE name='chain_limits'").fetchone():
+        return None
+    lim = c.execute("SELECT * FROM chain_limits WHERE lab=?", (lab["id"],)).fetchone()
+    from .autopilot import on
+    from .loop import paused
+    if not lim or not lim["started"] or lim["paused"] or paused(lab) or not on(lab):
+        return None
+    from .modelcalls import lab_spent
+    spent = max(0.0, lab_spent(c, lab["id"]) - (lim["spent0"] or 0))
+    kind = "budget" if spent >= lim["budget"] else "time" if (now - lim["started"]) / 60 >= lim["hours"] * 60 else None
+    if not kind:
+        return None
+    rows = c.execute("SELECT needs FROM questions WHERE lab=? AND state IN ('queued','asks')", (lab["id"],)).fetchall()
+    if not rows:
+        return None
+    mins = sum(float(m.group(1)) for r in rows for m in re.finditer(r"(\d+(?:\.\d+)?)\s*(?:min|minutes?)\b", r["needs"] or "", re.I))
+    mins += 60 * sum(float(m.group(1)) for r in rows for m in re.finditer(r"(\d+(?:\.\d+)?)\s*(?:h|hours?)\b", r["needs"] or "", re.I))
+    cash = sum(float(m.group(1)) for r in rows for m in re.finditer(r"\$\s?(\d+(?:\.\d+)?)", r["needs"] or ""))
+    return {"kind": kind, "hours": lim["hours"], "budget": lim["budget"], "waiting": len(rows), "started": lim["started"],
+            "minutes": round(mins) if mins or cash else None, "dollars": round(cash, 2) if mins or cash else None}
 
 
 def clean(s, n: int) -> str:
@@ -138,7 +233,7 @@ class Chain:
         with such a question are touched; a failed pick never rolls the write back."""
         labs = [r[0] for r in c.execute(
             "SELECT DISTINCT q.lab FROM questions q JOIN lab_tasks t ON t.id=q.task WHERE q.state IN ('working','stuck') AND ("
-            "(q.state='working' AND t.status NOT IN ('waiting','working')) OR (q.state='stuck' AND t.status!='stuck'))")]
+            "(q.state='working' AND t.status NOT IN ('waiting','working')) OR (q.state='stuck' AND t.status NOT IN ('stuck','stopped')))")]
         for lab_id in labs:
             self.sync(c, lab_id)
             try:
@@ -241,8 +336,9 @@ class Chain:
         k = c.execute("SELECT COUNT(*) FROM questions WHERE parent=?", (parent["id"],)).fetchone()[0]
         return parent["label"] + (letters(k) if depth == 2 else f".{k + 1}")   # 2a, 2b… then 2a.1, 2a.2…
 
-    def add(self, c, lab, parent, items, by: Optional[str], auto: bool = False) -> tuple:
-        """Add up to RAISE_MAX children under `parent`. Returns (added rows, words for what was left out)."""
+    def add(self, c, lab, parent, items, by: Optional[str], auto: bool = False, first: bool = False) -> tuple:
+        """Add up to RAISE_MAX children under `parent`. Returns (added rows, words for what was left out). auto: the hub's
+        own "Why did that fail?"; first: the hub's own "what explains the rest?", ranked ahead of the rest."""
         if not isinstance(items, list):
             raise ChainError("raises: a list of {text, why, needs}.")
         added, left = [], []
@@ -269,7 +365,7 @@ class Chain:
             if c.execute("SELECT COUNT(*) FROM questions WHERE lab=? AND state IN ('queued','asks')", (lab["id"],)).fetchone()[0] >= OPEN_MAX:
                 left.append(f"{OPEN_MAX} questions wait already: answer some first")
                 break
-            if not auto and c.execute("SELECT COUNT(*) FROM questions WHERE lab=? AND created>? AND why_fail=0 AND parent IS NOT NULL",
+            if not auto and not first and c.execute("SELECT COUNT(*) FROM questions WHERE lab=? AND created>? AND why_fail=0 AND parent IS NOT NULL",
                                       (lab["id"], lim["seen_at"] or 0)).fetchone()[0] >= ROUND_MAX:
                 left.append(f"{ROUND_MAX} questions were raised since {lab['head']} last looked")
                 break
@@ -278,7 +374,7 @@ class Chain:
             cur = c.execute("INSERT INTO questions(lab,parent,label,depth,text,why,rank,state,needs,by,why_fail,created,updated) "
                             "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                             (lab["id"], parent["id"], self._label(c, lab["id"], parent), parent["depth"] + 1, text,
-                             clean(it.get("why"), WHY_MAX) or None, -1 if auto else i, "asks" if needs else "queued", needs, by,
+                             clean(it.get("why"), WHY_MAX) or None, -1 if auto or first else i, "asks" if needs else "queued", needs, by,
                              1 if auto else 0, now, now))
             added.append(c.execute("SELECT * FROM questions WHERE id=?", (cur.lastrowid,)).fetchone())
         if len(items) > RAISE_MAX and not auto:
@@ -301,13 +397,18 @@ class Chain:
         if q is not None and q["state"] not in ("working", "stuck", "queued"):
             q = None
         raises = raises if isinstance(raises, list) else []
+        later = self.followed(c, t, lesson) if q is None else None
+        if later is not None:                         # later work the question started: its answer follows it (Q8 at 82%)
+            q = later
         if q is None and not raises:
             return None
         lab = self.lab_of(c, t["lab"])
         now = self.hub.now()
         answer = clean(t["summary"] or t["result"], ANSWER_MAX) or None
         said = []
-        if q is None:                                 # work that wasn't on a question: what it raised goes under the root
+        if later is not None:
+            pass                                      # followed() wrote its answer already
+        elif q is None:                               # work that wasn't on a question: what it raised goes under the root
             q = self.root(c, lab, t["owner"])
             if q["state"] == "open" and t["status"] == "done":
                 c.execute("UPDATE questions SET state='answered', answer=?, lesson=?, task=?, tasks=?, done=?, updated=? WHERE id=?",
@@ -335,7 +436,88 @@ class Chain:
                                                   for r in added) + ".")
             if left:
                 said.append("Left out: " + "; ".join(left) + ".")
+        if q["state"] == "answered" and t["status"] == "done":
+            got = self.chase_rest(c, lab, q, t["owner"])          # after its own raises, so their numbers stay as given
+            if got:
+                said.append(f"It closed only part of it: question {got['label']} asks “{got['text']}” and goes first.")
         return " ".join(said) or None
+
+    def followed(self, c, t, lesson: Optional[str] = None):
+        """Task t finished with a real result and came from the work a question started (a hand-off, a run it reads, a
+        task given on): that question takes this newer answer, its state and lesson with it. The question, or None."""
+        if t["status"] != "done" or t["kind"] != "work" or not (t["summary"] or t["result"] or "").strip():
+            return None
+        for up in came_from(c, t):
+            q = self.of_task(c, up["id"]) or c.execute(
+                "SELECT q.* FROM questions q, json_each(q.tasks) j WHERE q.lab=? AND j.value=? ORDER BY q.id DESC LIMIT 1",
+                (t["lab"], up["id"])).fetchone()
+            if q is None:
+                continue
+            if q["state"] not in ("answered", "failed") or (q["done"] or 0) > (t["finished"] or 0):
+                return None                           # still being worked on (its own task answers it), or already newer
+            now = self.hub.now()
+            ts = json.loads(q["tasks"] or "[]")
+            ts = ts if t["id"] in ts else ts + [t["id"]]
+            c.execute("UPDATE questions SET state='answered', answer=?, lesson=COALESCE(?, lesson), tasks=?, done=?, updated=? WHERE id=?",
+                      (clean(t["summary"] or t["result"], ANSWER_MAX), clean(lesson, LESSON_MAX) or None, json.dumps(ts), now, now, q["id"]))
+            if q["state"] == "failed":                # it worked after all: asking why it failed is moot now
+                c.execute("UPDATE questions SET state='dropped', updated=? WHERE parent=? AND why_fail=1 AND state='queued'", (now, q["id"]))
+            lab = self.lab_of(c, t["lab"])
+            self.hub.labs.event(c, lab, "task", f"Question {q['label']} answered by later work (task {t['id']}): "
+                                f"{clean(t['summary'] or t['result'], 160)}", by=t["owner"], ref=t["id"])
+            return c.execute("SELECT * FROM questions WHERE id=?", (q["id"],)).fetchone()
+        return None
+
+    def chase_rest(self, c, lab, q, by: Optional[str]):
+        """An answer that closes only part of the effect raises "Where is the missing N%?" (or "What explains the rest?")
+        under it, ranked first, once per question. The new question, or None."""
+        ask = missing_part(q["answer"])                # (the notebook's own question isn't chased: its first answer
+        if not ask or not q["parent"]:                 # raises its own ranked next questions, which would be pushed back)
+            return None
+        if any(EXPLAINS.match(r["text"] or "") for r in c.execute("SELECT text FROM questions WHERE parent=?", (q["id"],))):
+            return None
+        got, _ = self.add(c, lab, q, [{"text": ask, "why": f"Question {q['label']} closed only part of it; the rest is the next thing to explain."}],
+                          by, first=True)
+        return got[0] if got else None
+
+    def helper_of(self, c, n: int):
+        """The lead's task that task n helps with (a part of a chain question it split off), or None."""
+        r = c.execute("SELECT from_task FROM lab_tasks WHERE id=?", (n,)).fetchone()
+        if not r or not r["from_task"]:
+            return None
+        return c.execute("SELECT t.* FROM lab_tasks t JOIN questions q ON q.task=t.id WHERE t.id=?", (r["from_task"],)).fetchone()
+
+    def helpers(self, c, n: int) -> list:
+        """The parts the lead split task n into: each a task it gave while doing n."""
+        return c.execute("SELECT * FROM lab_tasks WHERE from_task=? AND kind='work' AND status!='dropped' AND giver="
+                         "(SELECT owner FROM lab_tasks WHERE id=?) ORDER BY id", (n, n)).fetchall()
+
+    def split_ok(self, c, lead_task: int) -> Optional[str]:
+        """Why the lead can't split off another part of task lead_task now, or None."""
+        open_ = [h for h in self.helpers(c, lead_task) if h["status"] in ("waiting", "working")]
+        if len(open_) >= HELPERS_MAX:
+            return f"Task {lead_task} already has {HELPERS_MAX} parts working. Wait for one to finish, then split off the next."
+        return None
+
+    def helper_given(self, c, lead_task: int, n: int) -> None:
+        """A part of a chain question: its runs are exploring, like the question's own (task_set)."""
+        q = self.of_task(c, lead_task)
+        if q is not None:
+            ts = json.loads(q["tasks"] or "[]")
+            if n not in ts:
+                c.execute("UPDATE questions SET tasks=?, updated=? WHERE id=?", (json.dumps(ts + [n]), self.hub.now(), q["id"]))
+
+    def helper_back(self, c, t) -> None:
+        """A part ended: what it found goes back to the lead's task as a note, so the lead gathers it (talk.take)."""
+        lead = self.helper_of(c, t["id"])
+        if lead is None or t["giver"] != lead["owner"] or t["status"] not in ("done", "stuck", "stopped"):
+            return
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='task_notes'").fetchone():
+            return
+        how = {"done": "found", "stuck": "got stuck", "stopped": "was stopped"}[t["status"]]
+        text = f"Part (task {t['id']}, {t['owner']}) {how}: {clean(t['summary'] or t['result'] or t['what'], 300)}"
+        by = self.hub.SYSTEM if t["owner"] == lead["owner"] else t["owner"]
+        c.execute("INSERT INTO task_notes(task,lab,by,kind,text,at) VALUES (?,?,?,?,?,?)", (lead["id"], t["lab"], by, "note", text, self.hub.now()))
 
     def sync(self, c, lab_id: str) -> None:
         """Questions follow their tasks, by whatever path the task changed: taken back and given on (it follows the new
@@ -358,6 +540,8 @@ class Chain:
                 c.execute("UPDATE questions SET task=?, tasks=?, updated=? WHERE id=?", (t["id"], json.dumps(ts), now, q["id"]))
             if t["status"] == "dropped":
                 c.execute("UPDATE questions SET state='queued', task=NULL, updated=? WHERE id=?", (now, q["id"]))
+            elif t["status"] == "stopped" and q["state"] != "stuck":     # a person stopped it: the question waits on them
+                c.execute("UPDATE questions SET state='stuck', updated=? WHERE id=?", (now, q["id"]))
             elif t["status"] == "stuck" and q["state"] != "stuck":
                 c.execute("UPDATE questions SET state='stuck', answer=?, updated=? WHERE id=?", (clean(t["summary"] or t["result"], ANSWER_MAX), now, q["id"]))
             elif t["status"] in ("waiting", "working") and q["state"] == "stuck":
@@ -372,6 +556,7 @@ class Chain:
         """Any task in the lab ended (tasks._finished): bring the chain up to date, and on autopilot go on to the next."""
         if not c.execute("SELECT 1 FROM questions WHERE lab=? LIMIT 1", (t["lab"],)).fetchone():
             return
+        self.helper_back(c, t)
         self.sync(c, t["lab"])
         self.pick(c, t["lab"])
 
@@ -425,7 +610,8 @@ class Chain:
         brief = (f"This task answers question {q['label']} of the notebook's question chain"
                  + (f", raised by question {parent['label']} (“{clean(parent['text'], 120)}”: {clean(parent['answer'], 200) or 'no answer yet'})" if parent else "")
                  + (f". Why it's asked: {q['why']}" if q["why"] else "") + (f". {lab['head']} said yes to what it needs: {q['needs']}" if q["approved"] and q["needs"] else "")
-                 + ". " + RULE + " Start the result with the plain answer and its key numbers.")
+                 + ". " + RULE + (" " + LOOP_RULE if EXPLAINS.match(q["text"] or "") else "") + " " + SPLIT_RULE
+                 + " Start the result with the plain answer and its key numbers.")
         from .tasks import TaskError
         try:
             given = self.hub.tasks.give(c, by or self.hub.SYSTEM, lab_id, owner, what, brief=brief)
@@ -558,6 +744,7 @@ class Chain:
                 runs = [x for n in ts for x in runs_of.get(n, [])]
                 if state == "working" and any(x["status"] == "running" for x in runs_of.get(r["task"], [])):
                     state = "running"
+                progress = self.progress(c, r["task"]) if state in ("working", "running") and t else None
                 out.append({"id": r["id"], "parent": r["parent"], "label": r["label"], "depth": r["depth"], "text": r["text"],
                             "why": r["why"], "state": state, "word": STATE_WORDS.get(state, state),
                             "answer": r["answer"] if r["task"] not in hidden else None,
@@ -565,7 +752,7 @@ class Chain:
                             "task": r["task"] if t else None, "owner": t["owner"] if t else None,
                             "since": (t["started"] or t["created"]) if t and state in ("working", "running") else None,
                             "runs": runs[-4:], "checks": [k for n in ts for k in checks.get(n, [])][-3:], "why_fail": bool(r["why_fail"]),
-                            "rank": r["rank"], "approved": bool(r["approved"])})
+                            "rank": r["rank"], "approved": bool(r["approved"]), "progress": progress})
             nxt = self.top(c, lab["id"])
             talk = self.talk(c, lab, me, hidden, {n: r["label"] for r in rows for n in json.loads(r["tasks"] or "[]")})
             live = [{"who": q["owner"], "label": q["label"], "state": q["state"]} for q in out if q["state"] in ("working", "running") and q["owner"]]
@@ -575,6 +762,20 @@ class Chain:
                     "limits": {"budget": lim["budget"], "hours": lim["hours"], "every": lim["every"], "paused": bool(lim["paused"]),
                                "started": lim["started"], **u},
                     "blocked": why, "explore_tasks": sorted(n for n in self.task_set(c, lab["id"]) if n not in hidden)}
+
+    def progress(self, c, n: int) -> Optional[str]:
+        """A run going now in the work of task n (its own, its parts', what they handed on), in its own numbers: its title
+        and the last "12 of 90" it printed. None when nothing runs."""
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
+            return None
+        ids = [n] + [t["id"] for t in work_from(c, n)]
+        x = c.execute("SELECT title, log FROM experiments WHERE status='running' AND task IN (%s) ORDER BY started DESC LIMIT 1"
+                      % ",".join("?" * len(ids)), ids).fetchone()
+        if not x:
+            return None
+        done = re.findall(r"\b(\d+)\s*(?:of|/)\s*(\d+)\b", (x["log"] or "")[-4000:])
+        done = [d for d in done if 0 < int(d[1]) and int(d[0]) <= int(d[1])]
+        return clean(x["title"], 120) + (f" · {done[-1][0]} of {done[-1][1]} done" if done else " · running")
 
     def talk(self, c, lab, me: str, hidden: set, label_of: dict, limit: int = 40) -> list:
         """What the team said, newest last: each hand-off (who asked whom, in the giver's own line or the ask), each

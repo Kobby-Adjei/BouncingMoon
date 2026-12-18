@@ -1279,17 +1279,12 @@ class Hosted:
                                                         + (f" Already working: {', '.join(busy)}." if busy else ""))}
 
     def stop(self, me: str, n: int) -> dict:
-        with self.hub.store.tx() as c:
-            r = c.execute("SELECT * FROM lab_tasks WHERE id=?", (n,)).fetchone()
-            if not r:
-                raise HostedError(f"No task {n}.")
-            lab = self.hub.labs.row(c, r["lab"])
-            if me not in (lab["head"], r["giver"], self.hub.person_of(c, r["owner"])):
-                raise HostedError("Only the lab's head, whoever gave the task, or the agent's person can stop it.")
-            if r["status"] not in ("waiting", "working"):
-                raise HostedError(f"Task {n} isn't running.")
-            c.execute("UPDATE lab_tasks SET stop_requested=1 WHERE id=?", (n,))
-        return {"task": n, "stopping": True}
+        """One Stop for every task, whoever runs it (tasks.stop): this agent's turn ends at its next step."""
+        from .tasks import TaskError
+        try:
+            return self.hub.tasks.stop(me, n)
+        except TaskError as e:
+            raise HostedError(str(e)) from None
 
     def rerun(self, me: str, n: int) -> dict:
         with self.hub.store.tx() as c:
@@ -2327,6 +2322,11 @@ class Hosted:
                 t = c.execute("SELECT step FROM lab_tasks WHERE id=?", (task,)).fetchone() if task else None
                 if t and t["step"] != fresh["step"]:
                     raise HostedError("The lab already moved on since this task began. Finish your task.")
+                chain = getattr(hub, "chain", None)
+                lead = chain.helper_of(c, task) if chain and task else None
+                if lead is not None:                   # a part of a split question: only its lead gathers and moves on
+                    raise HostedError(f"Task {task} is one part of task {lead['id']}: only {lead['owner']} gathers the parts "
+                                      "and moves the step on. Finish your part.")
                 from .loop import waits
                 held = waits(c, c.execute("SELECT * FROM lab_tasks WHERE id=?", (task,)).fetchone()) if task else None
                 if held or ("paused" in fresh.keys() and fresh["paused"]):
@@ -2522,10 +2522,6 @@ def mount(app, hub, hosted: Hosted) -> None:
     @app.put("/hosted/agents/{handle}")
     def set_model(handle: str, body: dict, me: dict = Depends(auth)):
         return guard(hosted.set_model, person(me), handle, str((body or {}).get("model") or ""))
-
-    @app.post("/tasks/{n}/stop")
-    def stop(n: int, me: dict = Depends(auth)):
-        return guard(hosted.stop, me["handle"], n)
 
     @app.post("/tasks/{n}/run")
     def rerun(n: int, me: dict = Depends(auth)):
