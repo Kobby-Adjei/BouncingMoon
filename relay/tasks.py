@@ -157,6 +157,15 @@ def handed_off(c, task: Optional[int], me: str) -> Optional[str]:
 
 RUN_ABOUT = re.compile(r"\b(runs|results?|outputs?|logs?|experiments?|ex_[0-9a-f]+)\b", re.I)    # a task that may need the lab's runs
 RUN_WORDS = re.compile(r"\b(read|reads|look at|go through|open|say what)\b[^.]{0,50}\b(results?|outputs?|logs?|run)\b", re.I)   # reading a run, not "run the tests"
+# a task that reviews a run's code before it runs (Dec 18: "recheck v5 (ex_…) before it runs" waited for v5 to end, and v5
+# waited for that review: neither moved)
+BEFORE_RUN = re.compile(
+    r"\bbefore (?:it|they|the runs?|anyone|we|you|kobby|the person|the head|the run is|it is|it's) ?(?:runs?|starts?|approves?|is approved|"
+    r"locks?|executes?|run it|start it|approve it|lock it)\b"
+    r"|\bbefore (?:approv\w*|locking|running|execution|it'?s? approved|it goes)\b"
+    r"|\b(?:waiting|waits) for (?:approval|an ok|your ok|kobby'?s ok|the person'?s ok)\b"
+    r"|\bpoke holes\b|\bcode\s*=\s*true\b|\b(?:check|inspect|review|read|open|audit) (?:the|its) code\b|\bthe code of\b", re.I)
+AFTER_RUN = re.compile(r"\b(?:when|once|after) (?:it|the run|the runs|they|ex_\w+) (?:has |have |is |are )?(?:ends?|ended|finish(?:es|ed)?|done|run|completes?|completed)\b", re.I)
 
 
 def runs_text(ctx: dict) -> Optional[str]:
@@ -802,9 +811,11 @@ class Tasks:
         ids = {x["run"] for x in c.execute("SELECT run FROM task_waits WHERE task=?", (r["id"],))}
         if "run" in r.keys() and r["run"]:
             ids.add(r["run"])
-        for rid in sorted(ids):
+        what = (r["what"] if "what" in r.keys() else None) or (c.execute("SELECT what FROM lab_tasks WHERE id=?", (r["id"],)).fetchone() or {"what": ""})["what"] or ""
+        before = bool(BEFORE_RUN.search(what)) and not AFTER_RUN.search(what)   # a review of its code before it runs: a run still waiting for its
+        for rid in sorted(ids):                             # OK doesn't hold it (that run waits for this review)
             x = c.execute("SELECT id, title, status FROM experiments WHERE id=?", (rid,)).fetchone()
-            if x and x["status"] in ("proposed", "approved", "running"):
+            if x and x["status"] in ("proposed", "approved", "running") and not (before and x["status"] == "proposed"):
                 return dict(x)
         return None
 
