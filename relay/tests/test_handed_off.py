@@ -81,3 +81,11 @@ def test_coordinating_briefs_say_dont_run_what_you_handed_off():
     src = inspect.getsource(hosted.Hosted.kickoff) + inspect.getsource(hosted.Hosted.wrapup_task)
     assert src.count("DONT_RUN_HANDED") == 2
     assert DONT_RUN_HANDED.startswith("Don't run what you handed off")
+
+
+def test_a_run_naming_no_task_is_held_by_any_coordinating_task_of_the_agent(lab):
+    c, app, t, thread = lab
+    w, p = setup(c, app, t, thread)
+    c.post(f"/labs/{thread}/tasks", headers=H(t["kobby"]), json={"to": "claude", "what": "Run the baseline."})   # a second open task
+    res = run(c, t, thread)
+    assert res["isError"] and f"Task {p} (codex" in res["content"][0]["text"] and "name the task a run is for" in res["content"][0]["text"]

@@ -74,7 +74,7 @@ GATES_VERSION = 4            # bump when the rules change: stored verdicts are w
 VERIFIABLE = (3, 4)
 # a baseline that was a made-up arm standing for a fixed number (bar_80, bar-0.8): before version 4 a lab had no other
 # way to say "above 80", and nothing measures such an arm. Rows printed for it are a number someone typed, never a baseline.
-PRETEND_BAR = re.compile(r"(?i)bar[\s_-]*[+-]?(\d+(?:\.\d+)?)%?")
+PRETEND_BAR = re.compile(r"(?i)bar(?:[\s_]+|-)?([+-]?\d+(?:\.\d+)?)%?")    # bar_80, bar-0.8, bar_-3 (a sign after the separator)
 # fixes inside GATES_VERSION 3, each worked out again once on start (meta 'gate_rules'), without a new version: a signed
 # receipt names its version, and a new one would make every receipt already issued fail to verify. 1: a grouped test's line
 # without group= can't count; no run prints more groups than recordings it read; every data format goes through the data
@@ -422,7 +422,8 @@ def clean_test(t: Optional[dict]) -> Optional[dict]:
         raise HypothesisError("The arm and the baseline must be different.")
     elif pretend_bar(b) is not None:
         raise HypothesisError(f"{b} reads as a fixed number, not an arm a run measures. To test against a fixed bar, leave "
-                              f"baseline out and give bar: {bar_words(pretend_bar(b))}.")
+                              f"baseline out and give bar: {bar_words(pretend_bar(b))}. If {b} is a real arm your runs measure, "
+                              "give it a name that isn't a bar (say, the setting it stands for).")
     if t.get("higher") not in (True, False):
         raise HypothesisError("Say which way is better: higher true if a higher metric is better, false if lower is.")
     n = t.get("seeds")
@@ -1610,6 +1611,8 @@ class Hypotheses:
         r = self.row(c, hid)
         if r["status"] == "withdrawn":            # out of play: nothing moves it, and it moves nothing
             return "withdrawn"
+        if not r["decided_by"] and r["status"] == "inconclusive" and (r["reason"] or "").startswith("Replaced by "):
+            return "inconclusive"                 # replaced by a newer lock: its old tasks ending can't judge it again
         g = self.gates(c, r)
         status, reason = r["status"], r["reason"]
         if not r["decided_by"]:

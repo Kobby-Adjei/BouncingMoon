@@ -189,3 +189,25 @@ def test_agents_are_told_the_bar_in_words(board):
     assert '"bar_value": {"type": "number"' in src and '"bar": {"type": "number"' in src
     from relay import hosted
     assert '"bar_value": {"type": "number"' in open(hosted.__file__).read()
+
+
+def test_a_bar_name_keeps_its_sign_and_decimals():
+    from relay.hypotheses import Hypotheses, pretend_bar
+    assert [pretend_bar(x) for x in ("bar_80", "bar-0.8", "bar_0.8", "bar_-3", "bar--3", "bar80", "barrier")] == [80, 0.8, 0.8, -3, -3, 80, None]
+    old = {"metric": "loss", "arm": "new", "baseline": "bar_-3", "higher": False, "pass_bar": None}
+    assert Hypotheses.relocks_bar(old, {"metric": "loss", "arm": "new", "bar": -3.0, "higher": False})
+    assert not Hypotheses.relocks_bar(old, {"metric": "loss", "arm": "new", "bar": 3.0, "higher": False})
+    with pytest.raises(HypothesisError, match="give it a name that isn't a bar"):
+        clean_test({"metric": "gap", "arm": "matched_swap", "baseline": "bar_0.8", "higher": True})
+
+
+def test_a_replaced_idea_stays_replaced_when_its_old_task_finishes(board):
+    c, app, kobby, labx = board
+    text = "Short-first helps at 7B"
+    h = c.post(f"/labs/{labx['id']}/hypotheses", headers=H(kobby), json={"text": text}).json()           # no test yet
+    n = give(app, labx["id"], "claude", "Look for it.", hypothesis=h["id"])
+    new = c.post(f"/labs/{labx['id']}/hypotheses", headers=H(kobby), json={"text": text, "metric": "acc", "arm": "new",
+                                                                            "baseline": "base", "higher": True}).json()
+    app.state.tasks.finish("claude", n, "Found nothing either way.", [], finding="refutes")
+    old = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
+    assert old["status"] == "inconclusive" and old["reason"].startswith(f"Replaced by {new['id']}") and old["status_words"] == "Replaced"
