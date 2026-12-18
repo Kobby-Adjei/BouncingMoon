@@ -19,10 +19,12 @@ Only for people in the notebook (its head and its members), and only for the not
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import os
 import re
+import shutil
 import threading
 import urllib.error
 import urllib.request
@@ -532,7 +534,8 @@ class Report:
                       " chars=excluded.chars, audio=NULL, parts=NULL, error=NULL, started=excluded.started, made=NULL",
                       (r["id"], lab["id"], me["handle"], VOICE, len(parts), chars, hub.now()))
             a = c.execute("SELECT * FROM report_audio WHERE file=?", (r["id"],)).fetchone()
-        threading.Thread(target=self._make, args=(lab["id"], r["id"], r["name"], r["version"] or 1, me["handle"], kid, parts),
+        threading.Thread(target=self._make, args=(lab["id"], r["id"], r["name"], r["version"] or 1, me["handle"], kid, parts,
+                                                  lab["head"]),
                          name="report-audio", daemon=True).start()
         return self._audio_out(a, me["handle"])
 
@@ -543,10 +546,38 @@ class Report:
             a = c.execute("SELECT * FROM report_audio WHERE file=?", (r["id"],)).fetchone()
         return self._audio_out(a, me["handle"], parts=True)
 
-    def _make(self, lab_id: str, fid: str, name: str, version: int, who: str, kid: Optional[str], parts: list) -> None:
+    def _parts_dir(self, fid: str) -> str:
+        return os.path.join(self.hub.store.dir, "tts-parts", re.sub(r"[^A-Za-z0-9_-]", "_", fid))
+
+    def _said(self, fid: str, text: str, secret: str):
+        """One batch read aloud. A batch ElevenLabs already read for this version (before a later one failed) is kept here
+        by its text's hash and used again, so pressing Listen after a failure never pays twice for the same words."""
+        folder = self._parts_dir(fid)
+        path = os.path.join(folder, hashlib.sha256((VOICE + "\n" + text).encode()).hexdigest() + ".json")
+        try:
+            with open(path) as f:
+                kept = json.load(f)
+            return base64.b64decode(kept["mp3"]), kept["alignment"]
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        mp3, alignment = speak(secret, text)
+        try:
+            os.makedirs(folder, exist_ok=True)
+            with open(path + ".part", "w") as f:
+                json.dump({"mp3": base64.b64encode(mp3).decode(), "alignment": alignment}, f)
+            os.replace(path + ".part", path)
+        except OSError:
+            pass                                      # not kept: a retry reads it again, nothing else changes
+        return mp3, alignment
+
+    def _make(self, lab_id: str, fid: str, name: str, version: int, who: str, kid: Optional[str], parts: list,
+              owner: Optional[str] = None) -> None:
+        """`owner`: the notebook's head keeps the audio file, so it stays the notebook's: someone who pressed Listen and
+        later left the notebook can't still fetch it as their own file."""
         hub = self.hub
         from .vault import scrub
         secret = None
+        owner = owner or who
         try:
             secret, _ = hub.vault.held_for(who, KEY_KIND)
             if not secret:
@@ -554,7 +585,7 @@ class Report:
             audio, at = bytearray(), 0.0
             words: list = [[] for _ in parts]
             for text, spans in batches(pieces(parts)):
-                mp3, alignment = speak(secret, text)
+                mp3, alignment = self._said(fid, text, secret)
                 body = mp3[id3_end(mp3):]                 # one file: each piece's tag would play as noise in the middle
                 st, en = timings(text, alignment, mp3_seconds(body))
                 secs = mp3_seconds(body) or (max(en) if en else 0.0)
@@ -570,14 +601,15 @@ class Report:
             for p, w in zip(parts, words):
                 out.append({**p, "start": w[0][0] if w else None, "end": w[-1][1] if w else None, "words": [] if p["said"] else w})
             root = re.sub(r"\.md$", "", name, flags=re.I)
-            m = hub.files.from_bytes(who, f"{root}-read-aloud-v{version}.mp3", bytes(audio), "audio/mpeg")
+            m = hub.files.from_bytes(owner, f"{root}-read-aloud-v{version}.mp3", bytes(audio), "audio/mpeg")
             with hub.store.tx() as c:
-                hub.labs.attach(c, lab_id, who, [m["id"]])
+                hub.labs.attach(c, lab_id, owner, [m["id"]])
                 c.execute("UPDATE report_audio SET status='ready', done=total, audio=?, parts=?, made=?, error=NULL WHERE file=?",
                           (m["id"], json.dumps(out, separators=(",", ":")), hub.now(), fid))
                 lab = hub.labs.row(c, lab_id)
                 if lab:
                     hub.lab_changed(c, lab["thread"])
+            shutil.rmtree(self._parts_dir(fid), ignore_errors=True)   # made: the kept batches aren't needed again
         except VoiceError as e:
             why = scrub(str(e), secret)
             if e.code == "bad_key" and kid:

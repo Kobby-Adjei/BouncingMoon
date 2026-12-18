@@ -3,6 +3,7 @@ revision is the report's next version, the old one kept; and the report is read 
 key, made once per version, tables, charts and code announced, never read. ElevenLabs is never called here."""
 import base64
 import json
+import os
 import time
 
 import pytest
@@ -276,3 +277,52 @@ console.log(JSON.stringify(%s.map((t) => mdNodes(t).map((n) => n.tag))));
         assert len(mine) == len(tags), (mine, tags)
         for (k, _), tag in zip(mine, tags):
             assert any(tag.startswith(x) for x in kinds[k].split("|")), (k, tag)
+
+
+def test_listen_after_a_failure_never_pays_twice_for_words_already_read(hub, monkeypatch):
+    app, c, t, lab = hub
+    lid = lab["id"]
+    monkeypatch.setattr(R, "_http", FakeEleven())
+    long = REPORT + "\n\n" + "\n\n".join(f"Paragraph {k} says something plain about the result in a full sentence. " * 6
+                                         for k in range(12))
+    _, v1 = write_report(app, lab, text=long, c=c, t=t)
+    assert c.post("/me/keys/elevenlabs", headers=H(t["kobby"]), json={"key": "sk_test_listen_123456"}).status_code == 200
+    first = FakeEleven()
+    n = {"k": 0}
+
+    def flaky(method, path, key, body=None, timeout=90):
+        if method == "POST":
+            n["k"] += 1
+            if n["k"] == 2:                                   # the second request fails, after the first was read (and paid)
+                raise R.said(500, {"status": "server_error"})
+        return first(method, path, key, body, timeout)
+    monkeypatch.setattr(R, "_http", flaky)
+    c.post(f"/labs/{lid}/report/listen", headers=H(t["kobby"]), json={"file": v1})
+    assert until_ready(c, t["kobby"], lid, v1)["status"] == "failed"
+    read = [k[3]["text"] for k in first.calls if k[0] == "POST"]
+    assert len(read) == 1
+    again = FakeEleven()
+    monkeypatch.setattr(R, "_http", again)
+    c.post(f"/labs/{lid}/report/listen", headers=H(t["kobby"]), json={"file": v1})
+    x = until_ready(c, t["kobby"], lid, v1)
+    assert x["status"] == "ready", x
+    sent = [k[3]["text"] for k in again.calls if k[0] == "POST"]
+    assert sent and read[0] not in sent                        # the batch already read wasn't sent again
+    assert not os.path.exists(app.state.report._parts_dir(v1))   # made: the kept batches are gone
+
+
+def test_audio_stays_the_notebooks_after_the_person_who_pressed_listen_leaves(hub, monkeypatch):
+    app, c, t, lab = hub
+    lid = lab["id"]
+    monkeypatch.setattr(R, "_http", FakeEleven())
+    _, v1 = write_report(app, lab, c=c, t=t)
+    ama = person(c, t["kobby"], "ama")
+    c.post(f"/labs/{lid}/members", headers=H(t["kobby"]), json={"handle": "ama", "role": "researcher"})
+    assert c.post("/me/keys/elevenlabs", headers=H(ama), json={"key": "sk_test_listen_654321"}).status_code == 200
+    c.post(f"/labs/{lid}/report/listen", headers=H(ama), json={"file": v1})
+    x = until_ready(c, ama, lid, v1)
+    assert x["status"] == "ready"
+    assert c.get(f"/files/{x['audio']}/original", headers=H(ama)).status_code == 200
+    assert c.delete(f"/labs/{lid}/members/ama", headers=H(t["kobby"])).status_code == 200
+    assert c.get(f"/files/{x['audio']}/original", headers=H(ama)).status_code in (400, 403, 404)   # refused, as any file not theirs
+    assert c.get(f"/files/{x['audio']}/original", headers=H(t["kobby"])).status_code == 200

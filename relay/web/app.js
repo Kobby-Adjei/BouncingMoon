@@ -4215,6 +4215,7 @@ function moments() {
       momentEye.unobserve(e.target);
       if (!c || !momentWait.has(c.idea)) continue;
       momentWait.delete(c.idea);
+      if (!heldUp(idea(c.idea))) continue;            // overruled (or no longer held) while it waited out of sight: still
       const s_ = seenHeld(LAB); if (s_.has(c.idea)) continue;
       s_.add(c.idea); keepHeld(LAB, s_);
       if (!document.hidden && celebrate() && !stillMotion()) playMoment(e.target, c);
