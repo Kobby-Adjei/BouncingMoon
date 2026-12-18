@@ -36,6 +36,7 @@ from pydantic import BaseModel, Field
 
 from . import hfjobs, lambdacloud
 from .autopilot import runs_code
+from .remote import RemoteError
 
 CLOUD = "cloud"                    # a lab's runtime when it runs in the cloud
 KEY_NAME, KEY_HOST = "cloud-modal", "api.modal.com"
@@ -802,9 +803,10 @@ class Cloud:
                 if row["revoked"]:                         # removed since it was listed
                     continue
                 path = hub.files.blob(row["artifact"])
+                size = os.path.getsize(path) if path else (hub.files.pointer(row["artifact"]) or {}).get("size")
             except Exception:
                 continue
-            if not path or os.path.getsize(path) > STAGE_FILE_MAX or total + os.path.getsize(path) > STAGE_MAX:
+            if size is None or size > STAGE_FILE_MAX or total + size > STAGE_MAX:
                 left.append(name)
                 continue
             safe = os.path.basename(str(name)).replace("/", "_")
@@ -812,8 +814,17 @@ class Cloud:
                 safe = mid
             if safe in names:                              # two files, one name: keep both, the second under its id
                 safe = f"{mid}-{safe}"
-            with open(path, "rb") as f:
-                data = f.read()
+            try:
+                if path:
+                    with open(path, "rb") as f:
+                        data = f.read()
+                else:                                      # a file kept on Hugging Face: fetched and checked first
+                    with hub.files.local(row["artifact"], STAGE_FILE_MAX) as there:
+                        with open(there, "rb") as f:
+                            data = f.read()
+            except Exception:
+                left.append(name)
+                continue
             box.put(safe, data)
             total += len(data)
             names.append(safe)
@@ -862,17 +873,18 @@ class Cloud:
                 state.setdefault("removed", []).append({"name": f"models/{folder}", "cell": cell})
                 state["model_bytes"] = used
                 held.pop(folder, None)
-            copied, complete = 0, True
+            copied, complete, down = 0, True, False
             for mid, path, artifact, fsize, sha in mdl["files"]:
-                blob = self.hub.files.blob(artifact)
-                if not blob or not safe_path(path) or not sha:
+                if not safe_path(path) or not sha:
                     complete = False
                     continue
                 rel = f"models/{folder}/{path}"
-                try:
-                    put_path(box, rel, blob)
+                try:                                  # weights kept on Hugging Face: streamed, checked, then put in
+                    with self.hub.files.local(artifact) as blob:
+                        put_path(box, rel, blob)
                 except Exception as e:
-                    print(f"[relay] couldn't copy {rel} into a cloud machine: {type(e).__name__}", flush=True)
+                    down = down or bool(getattr(e, "down", False))
+                    print(f"[relay] couldn't copy {rel} into a cloud machine: {type(e).__name__}: {str(e)[:160]}", flush=True)
                     complete = False
                     continue
                 out.append({"media": mid, "name": rel, "sha256": sha, "model": True, "commit": mdl["commit"], "cell": cell})
@@ -880,7 +892,8 @@ class Cloud:
             held[folder] = {"commit": mdl["commit"], "bytes": copied, "complete": complete}
             state["model_bytes"] = used + copied
             if not complete:
-                state["short"].append(f"{folder} (not all its files: the next cell that names it tries again)")
+                state["short"].append(f"{folder} (" + ("Hugging Face didn't answer" if down else "not all its files")
+                                      + ": the next cell that names it tries again)")
         return out
 
     def staged_note(self, staged: list, short=(), left: str = "") -> str:
@@ -1220,8 +1233,13 @@ class Cloud:
                                        f"run ({', '.join(differ[:3])}{', …' if len(differ) > 3 else ''}), so it can't be run again exactly.")
             files, removed = m.get("files") or [], m.get("removed") or []
             for f in files:                          # every file it read is checked by content before anything runs
-                path = hub.files.blob(hub.files.row(f["media"])["artifact"])
-                if not path or file_sha256(path) != f["sha256"]:
+                art = hub.files.row(f["media"])["artifact"]
+                path = hub.files.blob(art)
+                ptr = None if path else hub.files.pointer(art)
+                if ptr:                              # kept on Hugging Face at a commit: checked by its sha256 as it goes in
+                    if ptr["sha256"] != f["sha256"]:
+                        raise SandboxError(f"{f['name']} isn't the file it read any more (its content changed), so it can't be run again exactly.")
+                elif not path or file_sha256(path) != f["sha256"]:
                     raise SandboxError(f"{f['name']} isn't the file it read any more (its content changed), so it can't be run again exactly.")
             diverged = False                         # an earlier cell that ended differently from its first run
             for i, (code, first_exit) in enumerate(cells):   # each file goes in where it first did: before the cell that named it
@@ -1235,12 +1253,16 @@ class Cloud:
                 for f in files:
                     if f.get("cell", 0) != i:
                         continue
-                    path = hub.files.blob(hub.files.row(f["media"])["artifact"])
-                    if f.get("model"):
-                        put_path(box, f["name"], path)
-                    else:
-                        with open(path, "rb") as fh:
-                            box.put(f["name"], fh.read())
+                    try:
+                        with hub.files.local(hub.files.row(f["media"])["artifact"]) as path:
+                            if f.get("model"):
+                                put_path(box, f["name"], path)
+                            else:
+                                with open(path, "rb") as fh:
+                                    box.put(f["name"], fh.read())
+                    except RemoteError as e:         # a model file kept on Hugging Face that didn't come, or wasn't the same
+                        raise SandboxError(f"{f['name']} couldn't go in: " + ("Hugging Face didn't answer. Run it again in a few minutes."
+                                                                             if getattr(e, "down", False) else str(e))) from None
                 result = box.run(code, CALL_SECONDS)
                 if result["exit_code"] == -1:         # the machine failed under a cell (even if it did the first time too):
                     raise SandboxError(f"Cell {i + 1} of {len(cells)} didn't finish: "      # the replay didn't happen
