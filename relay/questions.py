@@ -91,6 +91,8 @@ class Questions:
                 runs += [(x["task"], x["created"], f"code_run:{x['id']}") for x in c.execute(
                     "SELECT id, task, created FROM code_runs WHERE lab=? AND task IS NOT NULL", (lid,))]
             out, kept = [], {}
+            from .notebook import Followed
+            fol = Followed(c, lid, hidden)             # where a "running it now" answer's work ended up
 
             def follow(t):                             # taken back and given on (tasks.move): the work's answer is where it went
                 for _ in range(10):
@@ -116,7 +118,7 @@ class Questions:
                     if k in kept:
                         out.remove(kept[k])
                     w = follow(t)
-                    x = self.one(w, rows if w is t else said.get(w["id"], []), r["at"], r["id"], chain, runs, seen.get(f"n{r['id']}", since), now)
+                    x = self.one(w, rows if w is t else said.get(w["id"], []), r["at"], r["id"], chain, runs, fol, seen.get(f"n{r['id']}", since), now)
                     x.update(key=f"n{r['id']}", kind="note", text=clip(r["text"], TEXT_MAX), at=r["at"], read=r["delivered"],
                              on=clip(t["what"], 140))
                     kept[k] = x
@@ -131,7 +133,7 @@ class Questions:
                 if any(r["kind"] == "note" and r["by"] == me and (r["effect"] or "").startswith("from ") for r in rows):
                     continue                           # given on with a note from another task: the note is the question
                 w = follow(t)
-                x = self.one(w, rows if w is t else said.get(w["id"], []), t["created"], None, chain, runs, seen.get(f"t{t['id']}", since), now)
+                x = self.one(w, rows if w is t else said.get(w["id"], []), t["created"], None, chain, runs, fol, seen.get(f"t{t['id']}", since), now)
                 x.update(key=f"t{t['id']}", kind="given", text=clip(t["what"], TEXT_MAX), at=t["created"], read=t["started"], on=None)
                 put(x)
             # an agent's question to the person that it went ahead without: kept here too, to answer or change
@@ -144,7 +146,7 @@ class Questions:
                         continue
                     a = next((r for r in rows if r["kind"] == "answer" and r["answers"] == q["id"]), None)
                     if a:                              # answered since: the task went back with it, and answers it again
-                        x = self.one(t, rows, a["at"], None, chain, runs, seen.get(f"a{q['id']}", since), now)
+                        x = self.one(t, rows, a["at"], None, chain, runs, fol, seen.get(f"a{q['id']}", since), now)
                         x.update(mine=clip(a["text"], TEXT_MAX), mine_at=a["at"])
                     else:
                         x = {"state": "went_ahead", "answer": None, "said": None, "run": None, "led_to": [], "earlier": None,
@@ -159,7 +161,7 @@ class Questions:
         return {"items": out, "new": sum(1 for x in out if x["state"] == "new"), "total": len(out),
                 "waiting": sum(1 for x in out if x["state"] in WAITING)}
 
-    def one(self, t, rows, at: float, note: Optional[int], chain, runs, seen_at: float, now: float) -> dict:
+    def one(self, t, rows, at: float, note: Optional[int], chain, runs, fol, seen_at: float, now: float) -> dict:
         """What became of a question asked on task t at `at`: its answer, its state, what it led to."""
         owner, n = t["owner"], t["id"]
         results = [r for r in rows if r["kind"] == "result"]
@@ -173,6 +175,13 @@ class Questions:
             q = next((r for r in rows if r["kind"] == "quick" and r["answers"] == note), None)
             if q:
                 ans = {"by": q["by"], "at": q["at"], "text": q["text"], "how": "quick"}
+        if ans and ans["how"] == "result" and fol is not None:
+            # the answer was "running it now": the work went on in other tasks (its runs, hand-offs, the tasks that read
+            # them), and the result it ended in is the answer, said where it came in
+            w = fol.where(n)
+            if w and w["at"] > ans["at"]:
+                ans = {"by": w["by"], "at": w["at"], "text": fol.tasks[w["task"]]["result"], "how": "followed", "cell": w["cell"],
+                       "first": clip(ans["text"], 600)}
         if ans:
             ans["text"] = clip(ans["text"], ANSWER_MAX)
         before = [r for r in results if r["at"] < at]
