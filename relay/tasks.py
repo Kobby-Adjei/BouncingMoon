@@ -1045,6 +1045,42 @@ class Tasks:
                 + " Tell your user that in one line, then stop: my_tasks shows when something is yours.")
         return {"task": n, "status": status, "next": nxt[0]["id"] if nxt else None, "said": " ".join(said)}
 
+    def _review_back(self, c, r, lead) -> None:
+        """The lead finished its task, but a run it proposed still waits for an OK and work it handed on about that run
+        came back: the answer is the lead's to act on, as a task (Dec 18: a recheck said "fix the timer first" after the lead
+        had finished, and nobody read it). A check that holds needs nothing from it (the person approves), and one that
+        fails already gives the lead its fix."""
+        if r["kind"] == "check" and r["verdict"] in ("holds", "fails"):
+            return
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
+            return
+        lab = self.hub.labs.row(c, r["lab"])
+        about = {t for t in (r["checks"], r["from_task"]) if t}          # the run it is about: named by id, or proposed in the
+        runs = [x for x in c.execute("SELECT id, title, task FROM experiments WHERE thread=? AND proposed_by=? AND status='proposed' "
+                                     "ORDER BY created DESC", (lab["thread"], lead["owner"]))      # task it checks or came from
+                if x["id"] in (r["what"] or "") or x["id"] in (r["result"] or "") or x["task"] in about]
+        if not runs:
+            return                                    # a pipeline hand-off, or about nothing still waiting: nothing to act on
+        run = runs[0]
+        how = "got stuck" if r["status"] == "stuck" else "answered"
+        said = f"Task {r['id']} you gave {r['owner']} {how}: {(r['result'] or r['summary'] or '').strip()[:REPORT_MAX]}"
+        mark = f"({run['id']}) waits for an OK"
+        open_ = c.execute("SELECT id FROM lab_tasks WHERE lab=? AND owner=? AND giver=? AND status IN ('waiting','working') AND what LIKE ? "
+                          "ORDER BY id DESC LIMIT 1", (lab["id"], lead["owner"], self.hub.SYSTEM, f"%{mark}%")).fetchone()
+        if open_:                                     # one follow-up per run: a second answer joins the first as a note
+            self.taint(c, open_["id"], r["owner"])
+            from .talk import RETURNED_EFFECT
+            c.execute("INSERT INTO task_notes(task,lab,by,kind,text,at,effect) VALUES (?,?,?,?,?,?,?)",
+                      (open_["id"], r["lab"], r["owner"], "note", said, self.hub.now(), f"{RETURNED_EFFECT}{r['id']}"))
+            return
+        what = (f"Your run “{run['title']}” {mark}, and work you handed on about it came back. {said}\nIf it asks for changes, "
+                f"make them in a new version and withdraw {run['id']} with stop_experiment; if the run stands as it is, say so in one line.")
+        try:                                          # with autopilot off it waits for the head's OK, as any hand-off does
+            n = self.give(c, self.hub.SYSTEM, lab["id"], lead["owner"], what, hold="handoff")["task"]["id"]
+            self.taint(c, n, r["owner"])
+        except TaskError:
+            pass
+
     def fix_rounds(self, c, t) -> int:
         """How many fixes of failed checks led to task t: each a task handed on from a failing check (from_task), or one
         taken back and given to someone else (move keeps from_task), so a reassigned fix still counts."""
@@ -1470,7 +1506,14 @@ class Tasks:
             return
         if self.reach(c, x["proposed_by"])[0] == "person":
             return                                # a person's own run: its result is in its cell, not a task for them
-        if status == "declined":
+        newer = c.execute("SELECT id, title FROM experiments WHERE thread=? AND proposed_by=? AND status='proposed' AND id!=? AND created>=? "
+                          "ORDER BY created DESC LIMIT 1", (x["thread"], x["proposed_by"], x["id"], x["created"])).fetchone() \
+            if status == "declined" else None
+        if newer:                                 # an older run declined while a newer one waits: said as just that (on Dec 18
+            what = (f"Your run “{x['title']}” ({x['id']}) {said}. Your newer run “{newer['title']}” ({newer['id']}) still "   # "or propose
+                    "waits for an OK. If the newer one replaces it, nothing else is needed; if this run mattered on its own, "     # a smaller
+                    "say why in one line.")                                                                                       # run" read as the
+        elif status == "declined":                                                                                                # plan turned down)
             what = (f"Your run “{x['title']}” ({x['id']}) {said}. Finish your part without it, or propose a smaller run "
                     "and say why it matters.")
         else:
@@ -1700,9 +1743,15 @@ class Tasks:
         if r["status"] not in ("done", "stuck") or "from_task" not in r.keys() or not r["from_task"]:
             return
         lead = c.execute("SELECT * FROM lab_tasks WHERE id=?", (r["from_task"],)).fetchone()
-        if (not lead or lead["owner"] != r["giver"] or lead["owner"] == r["owner"] or lead["status"] not in ("waiting", "working")
+        if (not lead or lead["owner"] != r["giver"] or lead["owner"] == r["owner"]
                 or not c.execute("SELECT 1 FROM agents WHERE handle=? AND role='agent'", (lead["owner"],)).fetchone()
                 or not c.execute("SELECT 1 FROM sqlite_master WHERE name='task_notes'").fetchone()):
+            return
+        from .labs import step_of                   # a blind step: what it can't see yet isn't copied to it
+        if r["id"] in self.hub.labs.blind_hidden(c, step_of(self.hub.labs.row(c, r["lab"])), lead["owner"])["tasks"]:
+            return
+        if lead["status"] not in ("waiting", "working"):
+            self._review_back(c, r, lead)
             return
         from .talk import RETURNED_EFFECT
         self.taint(c, lead["id"], r["owner"])         # words from another's agent: the lead's task runs locked down from now on
