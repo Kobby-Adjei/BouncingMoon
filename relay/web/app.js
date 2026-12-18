@@ -4764,9 +4764,9 @@ const signOffAnyway = (relock, step) => sheet({ title: "Sign off with the old te
 // relay/hypotheses.py relock: the plan changed after this test was locked, and nothing has counted toward it yet
 const relockLine = (words) => words ? h("div", { class: "lock relock", role: "status" }, gmark("need", "need", "needs you"), h("span", { text: words })) : null;
 // relay/hypotheses.py backwards_words: the locked test counts the unusual way round (a higher damage wins). A locked test
-// never changes, so the way out is to withdraw it and lock it again the other way
+// never changes and can't be withdrawn: the way out is a new idea locked the right way round, and its verdict says which way counted
 const backLine = (x) => x.backwards && x.status !== "withdrawn" ? h("div", { class: "lock relock", role: "status", "data-k": "backwards-" + x.id },
-  gmark("need", "need", "needs you"), h("span", { text: `${x.backwards} If that's not what you meant, withdraw it and lock it again the other way.` })) : null;
+  gmark("need", "need", "needs you"), h("span", { text: `${x.backwards} A locked test can't change: if that's not what you meant, lock a new idea the other way round. This one's result will say which way it counted.` })) : null;
 
 // ---- an idea whose test is being drafted: one sentence you change in place. Each part is a dropdown of the run's own
 // arms and metrics, said in plain words (the hub's `words`: what the drafter said, else what the run's code says, else

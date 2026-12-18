@@ -733,7 +733,7 @@ def drafted_test(scripts: dict, claim: Optional[dict]) -> tuple:
     """(fields, guessed): the claim's test, drafted from the METRIC lines the imported runs printed. The metric the most
     runs printed; the arm the claim names (else the first); the baseline, the closest rival in the imported numbers;
     lower is better when the claim or the metric says so. Nothing here is checked: the person checks it before locking."""
-    from .ideas import LOWER, SEEDS, heuristic
+    from .ideas import SEEDS, heuristic, name_direction
     count, arms_of = {}, {}
     for s in scripts.values():
         for r in s["runs"]:
@@ -755,8 +755,9 @@ def drafted_test(scripts: dict, claim: Optional[dict]) -> tuple:
     metric = rank[0]
     tied = len(rank) > 1 and score[rank[1]] == score[metric] and count[rank[1]] == count[metric]
     arms = sorted(arms_of.get(metric) or [])
-    lower = bool(re.search(r"\b(lowest|lower|less|least|smaller|smallest|fewer|reduc\w*|error|loss|mise|mse|rmse|mae|wer|cer|perplexity)\b",
-                           words + " " + metric.replace("_", " "), re.I)) or metric.lower() in LOWER
+    said = name_direction(metric)                 # the metric's own name first ("error_reduction" is better higher)
+    lower = (said is False) if said is not None else bool(re.search(
+        r"\b(lowest|lower|less|least|smaller|smallest|fewer|reduc\w*|error|loss|mise|mse|rmse|mae|wer|cer|perplexity)\b", words, re.I))
     at = {a: re.search(r"(?<![\w-])" + re.escape(a.replace("_", " ")) + r"(?![\w-])", words.replace("_", " "), re.I) for a in arms}
     named = sorted((a for a in arms if at[a]), key=lambda a: at[a].start())          # the arm the claim names first
     arm = named[0] if named else (arms[0] if arms else "new")

@@ -49,26 +49,42 @@ METRICS = ["exact match", "error rate", "win rate", "word error rate", "pass@1",
            "score", "speed", "cost", "runtime", "memory"]
 LOWER = {"ece", "loss", "perplexity", "error", "error_rate", "wer", "word_error_rate", "cer", "mse", "mae", "rmse", "latency",
          "calibration_error", "cost", "runtime", "memory"}
-# a metric whose name says lower is better, word by word ("damage", "swap_loss", "added error"), and the few whose name says
-# higher is: a locked test that counts the other way is said on its card and asked about before a person locks it
+# a metric whose name says lower is better, word by word ("damage", "swap_loss", "added error"), and the words that say
+# higher is ("accuracy", or a reduction of something bad: "error_reduction"). The last such word decides, as the head of
+# the name does in English ("accuracy_loss" is a loss, "loss_reduction" a reduction). A test that counts the other way is
+# said on its draft and asked about before a person locks it.
 LOWER_WORDS = {"loss", "losses", "error", "errors", "err", "damage", "harm", "perplexity", "ppl", "nll", "bpb", "bpc", "wer", "cer",
                "mse", "mae", "rmse", "ece", "latency", "runtime", "cost", "regret", "divergence", "kl", "distance", "degradation"}
 HIGHER_WORDS = {"accuracy", "acc", "f1", "auroc", "auc", "bleu", "rouge", "reward", "recall", "precision", "match", "similarity",
-                "agreement", "win", "wins", "pass", "success", "recovered", "closed"}
+                "agreement", "win", "wins", "pass", "success", "recovered", "closed", "reduction", "reductions", "reduced",
+                "improvement", "gain", "gains", "saved", "savings", "score"}
 
 
-def _name_words(metric: str) -> set:
+def _name_words(metric: str) -> list:
     m = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", str(metric or ""))
-    return {w for w in re.split(r"[^a-z0-9]+", m.lower()) if w}
+    return [w for w in re.split(r"[^a-z0-9]+", m.lower()) if w]
+
+
+def name_direction(metric: str) -> Optional[bool]:
+    """What a metric's name says: True when higher is better, False when lower is, None when it says neither."""
+    if str(metric or "").lower().replace("-", "_") in LOWER:
+        return False
+    for w in reversed(_name_words(metric)):
+        if w in LOWER_WORDS:
+            return False
+        if w in HIGHER_WORDS:
+            return True
+    return None
 
 
 def said_direction(metric: str, text: str = "") -> Optional[bool]:
-    """True/False when the run's code or printout says which way is better for this metric ("damage, lower is better"),
-    near the metric's name; None when it doesn't say."""
+    """True/False when the run's code or printout says which way is better right after this metric's own name
+    ("damage, lower is better", "skill (higher is better)"); None when it doesn't say."""
     m = str(metric or "")
     if not m or not text:
         return None
-    hit = re.search(re.escape(m) + r"[^\n]{0,60}?\b(lower|smaller|less|higher|larger|bigger|more)\s+is\s+better", str(text), re.I)
+    hit = re.search(r"(?<![\w.])" + re.escape(m) + r"(?![\w.])[\s:=,(\-\u2013\u2014]{0,4}"
+                    r"(lower|smaller|less|higher|larger|bigger|more)\s+is\s+better", str(text), re.I)
     return None if not hit else hit.group(1).lower() in ("higher", "larger", "bigger", "more")
 
 
@@ -77,9 +93,7 @@ def lower_better(metric: str, text: str = "") -> bool:
     said = said_direction(metric, text)
     if said is not None:
         return not said
-    m = str(metric or "").lower().replace("-", "_")
-    words = _name_words(metric)
-    return m in LOWER or (bool(words & LOWER_WORDS) and not words & HIGHER_WORDS)
+    return name_direction(metric) is False
 
 
 def backwards(f: Optional[dict], text: str = "") -> Optional[str]:
@@ -88,16 +102,14 @@ def backwards(f: Optional[dict], text: str = "") -> Optional[str]:
         return None
     if f.get("fixed") is not None or f.get("bar") is not None:
         return None                               # a fixed bar to clear: its direction is the bar's own
-    metric, said = str(f["metric"]), said_direction(f["metric"], text)
-    words = _name_words(metric)
-    low = lower_better(metric, text)
-    high = said if said is not None else bool(words & HIGHER_WORDS) and not words & LOWER_WORDS
+    metric = str(f["metric"])
+    said = said_direction(metric, text)
+    better_high = said if said is not None else name_direction(metric)
+    if better_high is None or better_high == f["higher"]:
+        return None
     name = humanise(metric)
-    if f["higher"] and low:
-        return f"A higher {name} counts as the win in this test, but {name} is usually better lower."
-    if not f["higher"] and high:
-        return f"A lower {name} counts as the win in this test, but {name} is usually better higher."
-    return None
+    return (f"A {'higher' if f['higher'] else 'lower'} {name} counts as the win in this test, but {name} is usually better "
+            f"{'higher' if better_high else 'lower'}.")
 
 
 DOWN = r"lowers?|reduces?|decreases?|cuts?|shrinks?|lessens?|less|fewer|smaller|lower|drops?|hurts?|worsens?|slows?"
@@ -909,7 +921,7 @@ class Ideas:
                 test["baseline"] = None
             warn = test and not direction_ok and self.out(c, r).get("backwards")
             if warn:                                  # the unusual way round: the person says so before it's locked for good
-                raise DraftError(f"{warn} Make the other way the win, or lock it as it is.")
+                raise DraftError(f"{warn} On its draft, make the other way the win, or lock it there as it is.")
             try:
                 x = self.hub.hypotheses.propose(c, me, lab["id"], r["text"], None, bool(r["bar"]), test, refines=r["refines"])
             except HypothesisError as e:
@@ -926,6 +938,9 @@ class Ideas:
                 x = {**self.hub.hypotheses.out(c, same), "already": True}
             self._drop_task(c, r)
             c.execute("UPDATE idea_drafts SET status='locked', hypothesis=?, updated=? WHERE id=?", (x["id"], self.hub.now(), did))
+            if test and not x.get("already"):         # its direction was checked against the run's own words here: the card trusts it
+                c.execute("UPDATE hypotheses SET direction_seen=1 WHERE id=?", (x["id"],))
+                x["backwards"] = None
             run = r["run"] if "run" in r.keys() else None
             if run and test and not run.startswith("code_run:"):   # the run it was drafted for counts toward it, if it hasn't run yet
                 st = c.execute("SELECT status FROM experiments WHERE id=?", (run,)).fetchone()

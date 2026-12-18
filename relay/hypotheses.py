@@ -353,6 +353,8 @@ def backwards_words(r) -> Optional[str]:
     the agent that locked it (ideas.backwards). Nothing is changed: a locked test stays as it was locked."""
     if "metric" not in r.keys() or not r["metric"] or fixed_bar(r) is not None:
         return None
+    if "direction_seen" in r.keys() and r["direction_seen"]:
+        return None                               # locked from a draft that checked it against its run's own words
     from .ideas import backwards
     return backwards({"metric": r["metric"], "higher": bool(r["higher"])})
 
@@ -997,7 +999,8 @@ class Hypotheses:
             for col, kind in (("metric", "TEXT"), ("arm", "TEXT"), ("baseline", "TEXT"), ("higher", "INTEGER NOT NULL DEFAULT 1"),
                               ("declared_at", "REAL"), ("seeds", "INTEGER"), ("decided_why", "TEXT"), ("gates_version", "INTEGER"),
                               ("predicted", "REAL"), ("from_idea", "TEXT"),    # from_idea: the idea this one refines
-                              ("pass_bar", "REAL")):    # a test against a fixed bar instead of a baseline arm (version 4)
+                              ("pass_bar", "REAL"),    # a test against a fixed bar instead of a baseline arm (version 4)
+                              ("direction_seen", "INTEGER")):   # its direction checked when a person locked it (ideas.backwards)
                 if col not in hcols:                   # the declared test (directed_test)
                     c.execute(f"ALTER TABLE hypotheses ADD COLUMN {col} {kind}")
             if "grp" not in {r["name"] for r in c.execute("PRAGMA table_info(metrics)")}:

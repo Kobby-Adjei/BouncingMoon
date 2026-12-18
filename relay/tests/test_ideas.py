@@ -370,6 +370,15 @@ def test_metric_names_that_say_lower_is_better_are_read_word_by_word():
         assert not ID.lower_better(m), m
     assert not ID.lower_better("damage", "print('damage, higher is better')")     # what the run itself says wins
     assert ID.lower_better("skill", "skill (lower is better)")
+    assert ID.said_direction("loss", "loss, accuracy (higher is better)") is None and ID.lower_better("loss", "loss, accuracy (higher is better)")
+    assert ID.said_direction("loss", "loss_reduction (higher is better)") is None   # another metric's name, not this one's
+    for m in ("error_reduction", "loss_reduction", "error_reduced_pct"):           # a reduction of something bad: higher wins
+        assert not ID.lower_better(m), m
+    for m in ("accuracy_loss", "precision_error", "acc_drop_loss"):                # a loss of something good: lower wins
+        assert ID.lower_better(m), m
+    assert ID.backwards({"metric": "accuracy_loss", "higher": True}).startswith("A higher accuracy loss")
+    assert ID.backwards({"metric": "error_reduction", "higher": False}).startswith("A lower error reduction")
+    assert ID.backwards({"metric": "damage", "higher": True}, "damage (higher is better)") is None   # the run said so
     code = "for s in range(5):\n  print(f'METRIC name=damage value={d} arm=rotate_both seed={s}')\n  print(f'METRIC name=damage value={r} arm=remove_layer seed={s}')"
     f = ID.from_code(code)
     assert f["metric"] == "damage" and f["higher"] is False                       # the run's draft: less damage wins
@@ -398,6 +407,11 @@ def test_a_backwards_test_is_said_before_the_lock_and_on_the_locked_idea(chatlab
     d2 = c.post(f"/labs/{lab['id']}/idea-drafts", headers=H(kobby), json={"text": "More damage means the layer is doing work"}).json()
     c.put(f"/idea-drafts/{d2['id']}", headers=H(kobby), json={"metric": "damage", "arm": "real", "baseline": "fake", "higher": True})
     hy2 = c.post(f"/idea-drafts/{d2['id']}/lock", headers=H(kobby), json={"direction_ok": True}).json()["hypothesis"]
-    assert hy2["test"]["higher"] is True and hy2["backwards"].startswith("A higher damage counts as the win")
-    on_card = next(x for x in nb(c, kobby, lab)["ideas"] if x["id"] == hy2["id"])
-    assert on_card["backwards"] == hy2["backwards"]
+    assert hy2["test"]["higher"] is True and hy2["backwards"] is None              # the person chose it: the card doesn't nag
+    # an idea locked another way (an agent's own test) says it on its card, and to the agent that locked it
+    r3 = c.post(f"/labs/{lab['id']}/hypotheses", headers=H(kobby), json={"text": "Rotating both sides does more harm than deleting",
+                "metric": "damage", "arm": "rotate_both", "baseline": "remove_layer", "higher": True, "seeds": 5})
+    assert r3.status_code == 200, r3.text
+    assert r3.json()["backwards"].startswith("A higher damage counts as the win")
+    on_card = next(x for x in nb(c, kobby, lab)["ideas"] if x["id"] == r3.json()["id"])
+    assert on_card["backwards"] == r3.json()["backwards"]
