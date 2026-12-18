@@ -1384,7 +1384,8 @@ class Labs:
             self.event(c, r, "task", f"Task {t['id']} coordinated a step the notebook has moved on from, so it was taken back.", ref=t["id"])
         # what a finished coordinator of another step asked the person can't be taken up now (tasks.step_moved_on): it's over
         if c.execute("SELECT 1 FROM sqlite_master WHERE name='task_notes'").fetchone():
-            c.execute("UPDATE task_notes SET closed=? WHERE kind='ask' AND closed IS NULL AND task IN (SELECT id FROM lab_tasks"
+            c.execute("UPDATE task_notes SET closed=?, effect=COALESCE(effect, 'closed without an answer: the notebook moved on to another step')"
+                      " WHERE kind='ask' AND closed IS NULL AND task IN (SELECT id FROM lab_tasks"
                       " WHERE lab=? AND step!=? AND purpose IN ('kickoff','wrapup') AND status='done')", (self.hub.now(), r["id"], r["step"]))
         hook = getattr(self.hub, "on_step", None)
         if hook:

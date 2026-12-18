@@ -184,15 +184,16 @@ TOOLS = [
     {
         "name": "ask_person",
         "title": "Ask a person",
-        "description": "Ask the person behind your task one question, when only they can decide: which data to use, whether "
-                       "to go on, what they meant. Give up to 4 short `options` they can tap. With blocking true you stop and "
-                       "wait: end your turn, and when they answer, the task is yours again with the answer. Without it, carry "
-                       "on: the answer comes with a later tool result. Don't ask what you can find out yourself.",
+        "description": "Ask the person behind your task one question. A question always waits for them: your task stops "
+                       "on it (end your turn), and when they answer, the task is yours again with the answer. During an "
+                       "overnight run only this task parks; the night's other tasks go on. So ask only when you truly need "
+                       "the person (which data to use, whether to go on, what they meant), never what you can find out "
+                       "yourself. Propose a default: give up to 4 short `options` to tap, your pick first.",
         "inputSchema": {"type": "object", "properties": {
             "task": {"type": "integer", "description": "Your open task this is about"},
             "question": {"type": "string", "description": "One question, in a sentence or two"},
             "options": {"type": "array", "items": {"type": "string"}, "maxItems": 4, "description": "Optional: short answers to tap"},
-            "blocking": {"type": "boolean", "description": "Optional: true to stop until they answer (default false)"}},
+            "blocking": {"type": "boolean", "description": "Ignored: a question to a person always waits for the answer"}},
             "required": ["task", "question"], "additionalProperties": False},
     },
     {

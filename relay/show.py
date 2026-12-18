@@ -79,14 +79,14 @@ DESCRIPTION = (
     "before?: {label?, points}, after_label?, caption?} (x2, y2: the same point in a second set, joined by a line; "
     "before: the points before a change, behind a Before/After switch); "
     + DRAWING.LINE + "; "
-    "Text fields are plain text, no HTML (a drawing's html is the one exception). With choices, blocking true stops you until they press one, like ask_person.")
+    "Text fields are plain text, no HTML (a drawing's html is the one exception). Choices are a question to the person, like ask_person: your task stops until they press one.")
 ARGS = {"type": "object", "properties": {
     "task": {"type": "integer", "description": "Your open task this is on"},
     "blocks": {"type": "array", "minItems": 1, "maxItems": 6,
                "items": {"type": "object", "properties": {"type": {"type": "string", "enum": list(TYPES)}},
                          "required": ["type"]},
                "description": "The blocks, as described above"},
-    "blocking": {"type": "boolean", "description": "With choices: true to stop until the person presses one (default false)"}},
+    "blocking": {"type": "boolean", "description": "Ignored: with choices, you always stop until the person presses one"}},
     "required": ["task", "blocks"], "additionalProperties": False}
 
 RUN_ID = re.compile(r"^(ex_[0-9a-f]{10}|code_run:\d{1,9})$")

@@ -1,0 +1,224 @@
+"""Your questions: everything a person asked in one notebook, and where each was answered.
+
+A person asks in two ways: a note on an agent's task (a reply on its cell, a send-back included), or a task they give
+from the Ask box (their words are the task's `what`). The answer to a note is the task's result at the finish that
+followed it (its current result, or the earlier result kept when a later send-back came: tasks.back_in), else a quick
+answer the notebook gave in the agent's name (quick.py); a given task's answer is its result. While the task is open,
+or its answer raised a question of the chain that is still being worked on (chain.py), it is being worked on.
+
+Approve-style replies ("go ahead", "approve": talk.go_ahead) aren't questions. An agent's question to the person lives in
+Needs you, except one the agent went ahead without (talk.close_asks): that one is here too, so the person can still
+answer it, and the answer reaches the agent as a correction.
+
+Read state is the person's own (question_seen): an answer that came after they last opened that question is new. The
+first read of the list marks the line everything before it counts from, so nothing old shows as new.
+
+Only for the app (GET /labs/{id}/questions): agents never get this list. One notebook only: a subnotebook is its own.
+A blind step hides the others' work here as it does in the notebook (labs.blind_hidden).
+"""
+from __future__ import annotations
+
+import json
+import re
+from typing import Optional
+
+from fastapi import Depends, HTTPException
+from pydantic import BaseModel, Field
+
+SCHEMA = """
+-- when a person last opened each of their questions in Your questions (key '*': the line before which nothing is new)
+CREATE TABLE IF NOT EXISTS question_seen(person TEXT NOT NULL, lab TEXT NOT NULL, key TEXT NOT NULL, at REAL NOT NULL,
+  PRIMARY KEY(person, lab, key));
+"""
+ANSWER_MAX = 6000              # characters of an answer sent to the app
+TEXT_MAX = 2000
+BUTTON_WORDS = {"not yet", "approve", "try again", "approve and run", "yes, run it"}
+NOT_ASKING = re.compile(r"^(?:OK'd|approved|already approved|nothing left to approve|go ahead|sent to )", re.I)
+
+
+class SeenIn(BaseModel):
+    key: str = Field(min_length=2, max_length=40)
+
+
+def clip(s: Optional[str], n: int) -> str:
+    s = (s or "").strip()
+    return s if len(s) <= n else s[:n].rstrip() + "…"
+
+
+class Questions:
+    def __init__(self, hub):
+        """hub: store, now, labs, talk, chain (optional)."""
+        self.hub = hub
+        with hub.store.tx() as c:
+            for stmt in SCHEMA.split(";"):
+                if stmt.strip():
+                    c.execute(stmt)
+
+    @staticmethod
+    def asking(text: str, effect: Optional[str]) -> bool:
+        """Is a note a question the person asked (not an Approve, a button's word or a bare "try again")?"""
+        from .talk import go_ahead, RETRY_ONLY
+        t = " ".join((text or "").split())
+        if not t or go_ahead(t) or RETRY_ONLY.match(t) or t.lower().rstrip(".!") in BUTTON_WORDS:
+            return False
+        return not (effect and NOT_ASKING.match(effect))
+
+    def items(self, me: str, lab_ref) -> dict:
+        hub = self.hub
+        from .labs import step_of
+        with hub.store.tx() as c:
+            lab = hub.labs.find(c, me, lab_ref)
+            lid, now = lab["id"], hub.now()
+            base = c.execute("SELECT at FROM question_seen WHERE person=? AND lab=? AND key='*'", (me, lid)).fetchone()
+            if not base:                               # the first look: what was answered before it isn't news
+                c.execute("INSERT INTO question_seen(person,lab,key,at) VALUES (?,?,?,?)", (me, lid, "*", now))
+            since = base["at"] if base else now
+            seen = {r["key"]: r["at"] for r in c.execute("SELECT key, at FROM question_seen WHERE person=? AND lab=?", (me, lid))}
+            hidden = set() if me == lab["head"] else hub.labs.blind_hidden(c, step_of(lab), me)["tasks"]
+            tasks = {t["id"]: t for t in c.execute("SELECT * FROM lab_tasks WHERE lab=?", (lid,))}
+            said: dict = {}
+            for r in c.execute("SELECT * FROM task_notes WHERE lab=? ORDER BY at, id", (lid,)):
+                said.setdefault(r["task"], []).append(r)
+            chain = c.execute("SELECT * FROM questions WHERE lab=? AND parent IS NOT NULL AND state!='dropped' ORDER BY id", (lid,)).fetchall() \
+                if c.execute("SELECT 1 FROM sqlite_master WHERE name='questions'").fetchone() else []
+            runs = []
+            if c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
+                runs += [(x["task"], x["created"], x["id"]) for x in c.execute(
+                    "SELECT id, task, created FROM experiments WHERE thread=? AND task IS NOT NULL", (lab["thread"],))]
+            if c.execute("SELECT 1 FROM sqlite_master WHERE name='code_runs'").fetchone():
+                runs += [(x["task"], x["created"], f"code_run:{x['id']}") for x in c.execute(
+                    "SELECT id, task, created FROM code_runs WHERE lab=? AND task IS NOT NULL", (lid,))]
+            out, kept = [], {}
+
+            def put(item):
+                out.append(item)
+
+            # (a) the person's notes on tasks: a reply on a cell, a send-back. A note carried to another task with the work
+            # (tasks.move) is said once, where the work went
+            for n, rows in said.items():
+                t = tasks.get(n)
+                if not t or n in hidden:
+                    continue
+                for r in rows:
+                    if r["kind"] != "note" or r["by"] != me or not self.asking(r["text"], r["effect"]):
+                        continue
+                    k = (" ".join(r["text"].split()), round(r["at"], 3))
+                    if k in kept:
+                        out.remove(kept[k])
+                    x = self.one(t, rows, r["at"], r["id"], chain, runs, seen.get(f"n{r['id']}", since), now)
+                    x.update(key=f"n{r['id']}", kind="note", text=clip(r["text"], TEXT_MAX), at=r["at"], read=r["delivered"],
+                             on=clip(t["what"], 140))
+                    kept[k] = x
+                    put(x)
+            # (b) tasks the person gave from the Ask box, in their own words
+            for t in tasks.values():
+                if t["giver"] != me or t["id"] in hidden or t["kind"] == "signoff" or t["status"] == "dropped" and not t["result"]:
+                    continue
+                if ("purpose" in t.keys() and t["purpose"]) or ("run" in t.keys() and t["run"]) or not self.asking(t["what"], None):
+                    continue
+                rows = said.get(t["id"], [])
+                if any(r["kind"] == "note" and r["by"] == me and (r["effect"] or "").startswith("from ") for r in rows):
+                    continue                           # given on with a note from another task: the note is the question
+                x = self.one(t, rows, t["created"], None, chain, runs, seen.get(f"t{t['id']}", since), now)
+                x.update(key=f"t{t['id']}", kind="given", text=clip(t["what"], TEXT_MAX), at=t["created"], read=t["started"], on=None)
+                put(x)
+            # an agent's question to the person that it went ahead without: kept here too, to answer or change
+            for n, rows in said.items():
+                t = tasks.get(n)
+                if not t or n in hidden:
+                    continue
+                for q in rows:
+                    if q["kind"] != "ask" or not q["went_ahead"] or q["proposal"] or (q["ask_for"] or lab["head"]) != me:
+                        continue
+                    a = next((r for r in rows if r["kind"] == "answer" and r["answers"] == q["id"]), None)
+                    if a:                              # answered since: the task went back with it, and answers it again
+                        x = self.one(t, rows, a["at"], None, chain, runs, seen.get(f"a{q['id']}", since), now)
+                        x.update(mine=clip(a["text"], TEXT_MAX), mine_at=a["at"])
+                    else:
+                        x = {"state": "went_ahead", "answer": None, "said": None, "run": None, "led_to": [], "earlier": None,
+                             "owner": t["owner"], "task": n, "cell": f"t{n}", "status": t["status"]}
+                    x.update(key=f"a{q['id']}", kind="agent_ask", ask=q["id"], open=q["closed"] is None, text=clip(q["text"], TEXT_MAX),
+                             at=q["at"], went_ahead=q["went_ahead"], read=None, on=clip(t["what"], 140),
+                             options=json.loads(q["options"] or "[]"))
+                    put(x)
+        out.sort(key=lambda x: -(x["at"] or 0))
+        for x in out:
+            x["seen"] = seen.get(x["key"])
+        return {"items": out, "new": sum(1 for x in out if x["state"] == "new"), "total": len(out),
+                "waiting": sum(1 for x in out if x["state"] in ("working", "waiting", "went_ahead"))}
+
+    def one(self, t, rows, at: float, note: Optional[int], chain, runs, seen_at: float, now: float) -> dict:
+        """What became of a question asked on task t at `at`: its answer, its state, what it led to."""
+        owner, n = t["owner"], t["id"]
+        results = [r for r in rows if r["kind"] == "result"]
+        later = [r for r in results if r["at"] > at]
+        ans = None
+        if later:                                      # it finished after, and was sent back since: that finish's result
+            ans = {"by": later[0]["by"], "at": later[0]["at"], "text": later[0]["text"], "how": "result"}
+        elif t["status"] == "done" and (t["finished"] or 0) > at and (t["result"] or "").strip():
+            ans = {"by": owner, "at": t["finished"], "text": t["result"], "how": "result"}
+        elif note is not None:
+            q = next((r for r in rows if r["kind"] == "quick" and r["answers"] == note), None)
+            if q:
+                ans = {"by": q["by"], "at": q["at"], "text": q["text"], "how": "quick"}
+        if ans:
+            ans["text"] = clip(ans["text"], ANSWER_MAX)
+        before = [r for r in results if r["at"] < at]
+        earlier = {"by": before[-1]["by"], "text": clip(before[-1]["text"], 600)} if before else \
+            {"by": owner, "text": clip(t["result"], 600)} if t["finished"] and t["finished"] < at and (t["result"] or "").strip() and not ans else None
+        upto = (ans["at"] if ans else now) + 5
+        led = [{"label": q["label"], "state": q["state"], "text": clip(q["text"], 200)} for q in chain
+               if q["by"] == owner and at <= q["created"] <= upto]
+        ran = [r for r in runs if r[0] == n and at <= r[1] <= upto]
+        run = max(ran, key=lambda r: r[1])[2] if ran else None
+        st, line = None, None
+        if ans and any(q["state"] in ("queued", "working") for q in led):
+            st = "working"
+            line = f"{owner} turned it into Question {next(q['label'] for q in led if q['state'] in ('queued', 'working'))}."
+        elif ans:
+            st = "new" if ans["at"] > (seen_at or 0) else "answered"
+        elif t["status"] in ("waiting", "working"):
+            st = "working"
+            line = f"{owner} is on it." if t["status"] == "working" else f"{owner} has it, and starts on it next."
+        else:
+            st = "waiting"
+            line = (f"{owner} got stuck: {clip(t['summary'] if 'summary' in t.keys() and t['summary'] else t['result'], 200)}"
+                    if t["status"] == "stuck" else "The task was taken back." if t["status"] == "dropped" else None)
+        return {"state": st, "answer": ans, "said": line, "run": run, "led_to": led[:3], "earlier": earlier, "owner": owner,
+                "task": n, "cell": f"t{n}", "status": t["status"]}
+
+    def seen(self, me: str, lab_ref, key: str) -> dict:
+        hub = self.hub
+        if not re.fullmatch(r"[nta]\d{1,12}", key):
+            raise HTTPException(400, "key: a question's key, like n12.")
+        with hub.store.tx() as c:
+            lab = hub.labs.find(c, me, lab_ref)
+            at = hub.now()
+            c.execute("INSERT INTO question_seen(person,lab,key,at) VALUES (?,?,?,?) ON CONFLICT(person,lab,key) DO UPDATE SET at=excluded.at",
+                      (me, lab["id"], key, at))
+        return {"key": key, "seen": at}
+
+
+def mount(app, auth, qs: Questions) -> None:
+    def person(me):
+        if me["role"] != "human":
+            raise HTTPException(403, "Your questions are a person's own view of a notebook.")
+        return me["handle"]
+
+    def run(fn, *a):
+        try:
+            return fn(*a)
+        except Exception as e:
+            if type(e).__name__ in ("LabError", "TaskError"):
+                raise HTTPException(400, str(e)) from None
+            raise
+
+    @app.get("/labs/{lab_id}/questions")
+    def questions(lab_id: str, me: dict = Depends(auth)):
+        """Everything you asked in this notebook, newest first, each with its answer and whether that answer is new to you."""
+        return run(qs.items, person(me), lab_id)
+
+    @app.post("/labs/{lab_id}/questions/seen")
+    def seen(lab_id: str, body: SeenIn, me: dict = Depends(auth)):
+        """You opened this question in Your questions: its answer isn't new to you any more."""
+        return run(qs.seen, person(me), lab_id, body.key)

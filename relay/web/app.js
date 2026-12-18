@@ -1377,6 +1377,7 @@ async function refresh(force, woke) {
     const json = JSON.stringify(got);
     fillLean(got);
     if (force || json !== lastJson) { if (json !== lastJson) lastChange = Date.now(); NB = got; lastJson = json; store.last(id); draw(force ? undefined : { live: true }); if (force) showViewer();
+      loadQuestions(id);                       // Your questions: an answer may have come with this change
       if (ui.side === "files" || atLastStep()) loadFiles(id); if (ui.side === "activity" && ui.acts) { ui.acts.lab = null; } }      // something changed: Files and Activity again
     else if (pendingDraw) draw({ live: true });
   } catch (x) {
@@ -1583,7 +1584,7 @@ function topRow() {
       // on a phone the name is a button: it opens what the narrow top has no room for (Agents, Help, the commands, you)
       h("button", { class: "fname-ph", type: "button", "data-k": "phone-menu", "aria-haspopup": "menu", "aria-expanded": "false", title: [name, saved].filter(Boolean).join(" · "), onclick: (e) => menu(e.currentTarget, phoneMenu()) },
         h("span", { text: name }), h("span", { class: "caret", "aria-hidden": "true", text: "▾" })), bar),
-    faces(), meButton());
+    questionsButton(), faces(), meButton());
 }
 // The agents in this notebook, as faces. Their state is the ring and nothing else at rest: dashed amber is working, red
 // is stuck. The words are in the label and each face's title; the sheet they open says what each is doing.
@@ -1644,6 +1645,177 @@ function autopilotSheet() {
   return sheet({ title: "Autopilot", body: [body, err], yes: null, no: "Done" });
 }
 // ------------------------------------------------------------------ the question chain (relay/chain.py)
+// ------------------------------------------------------------------ Your questions (relay/questions.py)
+// Everything you asked in this notebook, and where each was answered: your notes on agents' cells and the tasks you gave
+// from the Ask box, with each one's state, as a word and a dot. Opened from the top bar, where a blue dot and "1 new
+// answer" say an answer came since you last looked. A wide sheet from the right; the notebook stays still behind it.
+const QSTATE = { new: ["New answer", "blue"], working: ["Working on it", "amber"], answered: ["Answered", "green"],
+  waiting: ["No answer yet", "grey"], went_ahead: ["Went ahead without you", "blue"] };
+let qsLoading = null;
+async function loadQuestions(id) {
+  if (!isPerson() || !id || qsLoading === id) return;
+  qsLoading = id;
+  try {
+    const x = await api("GET", `/labs/${enc(id)}/questions`);
+    if (id !== LAB) return;
+    const before = ui.qs && ui.qsLab === id ? JSON.stringify([ui.qs.new, ui.qs.total]) : "";
+    ui.qs = x; ui.qsLab = id;
+    if (before !== JSON.stringify([x.new, x.total])) draw();
+    if (ui.qsPaint) ui.qsPaint();
+  } catch { /* the button waits for the next read */ }
+  finally { if (qsLoading === id) qsLoading = null; }
+}
+function questionsButton() {
+  const q = NB && isPerson() && ui.qsLab === LAB ? ui.qs : null;
+  if (!q || !q.total) return null;
+  const n = q.new;
+  return h("button", { class: "yq-btn" + (n ? " has" : ""), type: "button", "data-k": "your-questions", "aria-haspopup": "dialog",
+    "aria-label": n ? `Your questions, ${n} new answer${n === 1 ? "" : "s"}` : "Your questions", onclick: () => questionsSheet() },
+    n ? h("span", { class: "yq-dot blue", "aria-hidden": "true" }) : null, h("span", { text: "Your questions" }),
+    n ? h("b", { text: `${n} new answer${n === 1 ? "" : "s"}` }) : null);
+}
+const qsDay = (t) => { const d = new Date(t * 1000), now = new Date(), y = new Date(now); y.setDate(now.getDate() - 1);
+  return d.toDateString() === now.toDateString() ? "Today" : d.toDateString() === y.toDateString() ? "Yesterday"
+    : fmt(undefined, { weekday: "long", month: "short", day: "numeric" }).format(d); };
+const qsCell = (x) => ui.nums && ui.nums.get(x.cell);
+function qsState(x, fresh) {
+  const st = fresh && x.state === "answered" ? "new" : x.state, [word, tone] = QSTATE[st] || QSTATE.waiting;
+  return h("span", { class: `yq-st ${tone}` + (st === "new" ? " strong" : "") }, h("span", { class: `yq-dot ${tone}`, "aria-hidden": "true" }), word);
+}
+function questionsSheet(key) {
+  if (!NB || !LAB || !ui.qs) return;
+  const lab = LAB, fresh = new Set();           // opened during this look: still said as new until the sheet closes
+  let filter = "all", pick = key || (ui.qs.items.find((x) => x.state === "new") || {}).key || null, openEarlier = false;   // a new answer first
+  const titleId = `yq-title-${++uid}`;
+  const d = h("dialog", { class: "sheet yq", "aria-labelledby": titleId, "data-k": "questions-sheet" });
+  const pickBox = h("span", { class: "yq-filter" }), list = h("div", { class: "yq-list", "data-k": "yq-list" });
+  const detail = h("div", { class: "yq-main" }), follow = h("div", { class: "yq-follow" }), side = h("div", { class: "yq-detail" }, detail, follow);
+  const all = () => (ui.qsLab === lab && ui.qs ? ui.qs.items : []);
+  const isNew = (x) => x.state === "new" || fresh.has(x.key);
+  const shown = () => all().filter((x) => filter === "all" || (filter === "new" ? isNew(x) : ["working", "waiting", "went_ahead"].includes(x.state)));
+  let counts = "";
+  function paintFilter() {
+    const q = ui.qs || { total: 0, new: 0, waiting: 0 }, nNew = all().filter(isNew).length, k = JSON.stringify([q.total, nNew, q.waiting, filter]);
+    if (k === counts) return;
+    counts = k;
+    const sel = select([["all", `All ${q.total}`], ["new", `New answers (${nNew})`], ["waiting", `Still waiting (${q.waiting})`]], filter,
+      { "aria-label": "Show", "data-k": "yq-filter" });
+    sel.addEventListener("change", () => { filter = sel.value; counts = ""; paint(); });
+    fill(pickBox, sel);
+  }
+  function seen(x) {
+    if (x.state !== "new") return;
+    fresh.add(x.key);
+    api("POST", `/labs/${enc(lab)}/questions/seen`, { key: x.key }).catch(() => {});
+  }
+  function row(x) {
+    const no = qsCell(x), ans = x.answer, led = (x.led_to || []).find((q) => ["queued", "working"].includes(q.state));
+    const meta = [x.kind === "agent_ask" ? `From ${nm(x.owner)}` : `To ${nm(x.owner)}`, hhmm(x.at),
+      ans && !led ? `answered ${hhmm(ans.at)}` : led ? `became Question ${led.label}` : x.read ? `read ${hhmm(x.read)}` : null,
+      no ? `on cell [${no}]` : null].filter(Boolean).join(" · ");
+    const line = x.kind === "agent_ask" && x.state === "went_ahead" ? `${nm(x.owner)} went ahead: ${x.went_ahead}` : x.said || (ans ? ans.text : "");
+    return h("button", { class: "yq-item" + (x.key === pick ? " on" : ""), type: "button", "data-k": "yq-" + x.key, "aria-current": x.key === pick ? "true" : null,
+      onclick: () => { pick = x.key; openEarlier = false; paint(true); } },
+      h("span", { class: "yq-q", text: `“${x.text}”` }), qsState(x, fresh.has(x.key)),
+      line ? h("span", { class: "yq-a", text: line.replace(/\n\s*(?:[-*•]|\d+[.)])\s+/g, " ").replace(/\s+/g, " ") }) : null, h("span", { class: "yq-m", text: meta }));
+  }
+  function goCell(x) {
+    d.close();
+    requestAnimationFrame(() => jump(x.cell));
+  }
+  function body(x) {
+    const no = qsCell(x), ans = x.answer, owner = nm(x.owner);
+    const on = x.on ? `on cell${no ? ` [${no}]` : ""}, “${short(x.on, 70)}”` : no ? `on cell [${no}]` : null;
+    const you = x.kind === "agent_ask"
+      ? h("div", { class: "yq-you agent" }, h("div", { class: "yq-hd" }, h("b", { text: `${owner} asked you` }), ` · ${hhmm(x.at)}` + (on ? ` · ${on}` : "")),
+        h("p", { text: x.text }))
+      : h("div", { class: "yq-you" }, h("div", { class: "yq-hd" }, h("b", { text: "You" }), ` · ${hhmm(x.at)} · to ${owner}` + (on ? ` · ${on}` : "")),
+        h("p", { text: x.text }));
+    const mine = x.mine ? h("div", { class: "yq-you" }, h("div", { class: "yq-hd" }, h("b", { text: "You answered" }), ` · ${hhmm(x.mine_at)}`), h("p", { text: x.mine })) : null;
+    const runCell = x.run && NB.cells.find((c) => c.ref === x.run || (c.versions || []).some((v) => v.ref === x.run));
+    const runLabel = runCell && (((runCell.versions || []).find((v) => v.ref === x.run) || runCell).label || runCell.label);
+    const led = (x.led_to || [])[0];
+    const where = h("div", { class: "yq-where" },
+      h("button", { class: "btn", type: "button", "data-k": "yq-go", onclick: () => goCell(x) }, no ? `Go to cell [${no}]` : "Go to the cell"),
+      runCell ? h("span", null, `From ${runLabel || "a run"} · `, h("button", { class: "link", type: "button", "data-k": "yq-run", onclick: () => { d.close(); requestAnimationFrame(() => jump(runCell.id)); } }, "the numbers")) : null,
+      led ? h("span", null, "Led to ", h("button", { class: "link", type: "button", "data-k": "yq-led", onclick: () => { d.close(); openChain(); } }, `Question ${led.label}`)) : null);
+    const answer = ans ? h("div", { class: "yq-ans" }, avatar(ans.by),
+      h("div", null, h("div", { class: "yq-hd" }, h("b", { text: nm(ans.by) }), ` ${ans.how === "quick" ? "answered from the notebook" : "answered"} · ${hhmm(ans.at)}`,
+        isNew(x) ? h("span", { class: "yq-st blue strong" }, h("span", { class: "yq-dot blue", "aria-hidden": "true" }), "New") : null),
+        h("div", { class: "yq-text" }, ...foldProse(ans.text, "yq-" + x.key)), where))
+      : x.state === "went_ahead" ? h("div", { class: "yq-ans" }, avatar(x.owner),
+        h("div", null, h("div", { class: "yq-hd" }, h("b", { text: owner }), h("span", { class: "yq-st blue strong" }, h("span", { class: "yq-dot blue", "aria-hidden": "true" }), "went ahead without your answer")),
+          h("p", { class: "yq-text", text: x.went_ahead }), where))
+      : h("div", { class: "yq-ans" }, avatar(x.owner),
+        h("div", null, h("div", { class: "yq-hd" }, h("b", { text: owner }), " ", qsState(x)),
+          x.said ? h("p", { class: "yq-text", text: x.said }) : null, where));
+    const e = x.earlier;
+    const earlier = e ? h("p", { class: "yq-earlier" }, `Before you asked, ${nm(e.by)} had said: “${openEarlier ? e.text : short(e.text, 160)}” `,
+      e.text.length > 160 ? h("button", { class: "link", type: "button", "data-k": "yq-earlier", onclick: () => { openEarlier = !openEarlier; paint(); } }, openEarlier ? "Less" : "Show") : null) : null;
+    return [you, mine, answer, earlier];
+  }
+  let followFor = null;
+  function composer(x) {
+    if (followFor === x.key) return;
+    followFor = x.key;
+    const ask = x.kind === "agent_ask" && x.open;
+    const ta = area({ rows: "1", maxlength: "2000", "data-k": "yq-text", placeholder: ask ? "Your answer…" : "Write a follow-up…", "aria-label": ask ? `Answer ${nm(x.owner)}` : `Ask ${nm(x.owner)} more about this` });
+    const send = h("button", { class: "btn primary", type: "button", "data-k": "yq-send" }, ask ? "Answer" : "Ask");
+    const err = h("p", { class: "err", role: "alert" });
+    const go = async (text) => {
+      const t = String(text || "").trim();
+      if (!t) { ta.focus(); return; }
+      send.disabled = true; err.textContent = "";
+      try { const r = await api("POST", `/tasks/${x.task}/reply`, ask ? { text: t, ask: x.ask } : { text: t });
+        ta.value = ""; done(send, r && r.said ? r.said : "Sent", !!(r && r.said)); await refresh(true); await loadQuestions(lab); }
+      catch (x2) { err.textContent = x2.message || "That didn't work."; }
+      finally { send.disabled = false; }
+    };
+    send.addEventListener("click", () => go(ta.value));
+    ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); go(ta.value); } });
+    const opts = ask && (x.options || []).length ? h("div", { class: "yq-opts" }, ...x.options.map((o, i) =>
+      h("button", { class: "btn" + (i === 0 ? " primary" : ""), type: "button", "data-k": `yq-opt-${i}`, onclick: () => go(o) }, o))) : null;
+    fill(follow, h("div", { class: "yq-hd" }, ask ? `Answer ${nm(x.owner)}, or change what it did` : `Ask ${nm(x.owner)} more about this`), opts,
+      h("div", { class: "yq-box" }, ta, send), err);
+  }
+  function paint(picked) {
+    if (!d.isConnected) return;
+    paintFilter();
+    const items = shown();
+    if (!items.some((x) => x.key === pick)) pick = items.length ? items[0].key : null;
+    const groups = [];
+    for (const x of items) { const g = qsDay(x.at); if (!groups.length || groups[groups.length - 1][0] !== g) groups.push([g, []]); groups[groups.length - 1][1].push(x); }
+    const top = list.scrollTop;
+    fill(list, ...(items.length ? groups.flatMap(([g, xs]) => [h("div", { class: "yq-group", text: g }), ...xs.map(row)])
+      : [h("p", { class: "yq-none", text: filter === "new" ? "No new answers." : filter === "waiting" ? "Nothing waits for an answer." : "Nothing asked here yet." })]));
+    list.scrollTop = top;
+    const x = items.find((k) => k.key === pick);
+    if (!x) { fill(detail); fill(follow); followFor = null; return; }
+    seen(x);
+    fill(detail, ...body(x));
+    composer(x);
+    if (picked) { const b = list.querySelector(`[data-k="yq-${CSS.escape(x.key)}"]`); if (b) b.focus({ preventScroll: true }); side.scrollTop = 0; }
+  }
+  d.append(h("div", { class: "yq-head" }, h("h2", { id: titleId, text: "Your questions" }),
+    h("span", { class: "yq-sub", text: "Everything you asked in this notebook, and where each was answered." }), h("span", { class: "grow" }), pickBox,
+    h("button", { class: "x", type: "button", "aria-label": "Close", title: "Close", "data-k": "yq-close", onclick: () => d.close() }, IC.x())),
+    h("div", { class: "yq-body" }, list, side));
+  const repaint = () => paint();
+  liveSheets.add(repaint);
+  ui.qsPaint = repaint;
+  const opener = document.activeElement;
+  d.addEventListener("close", () => { liveSheets.delete(repaint); if (ui.qsPaint === repaint) ui.qsPaint = null; d.remove();
+    document.documentElement.classList.remove("yqopen");
+    if (LAB === lab) loadQuestions(lab);
+    if (opener && opener.isConnected && opener.focus && !document.querySelector("dialog[open]")) opener.focus({ preventScroll: true }); });
+  d.addEventListener("click", (e) => { if (e.target === d) d.close(); });        // a press on the shade closes it
+  document.documentElement.classList.add("yqopen");      // the top bar stays in place above the shade (app.html)
+  document.body.append(d);
+  d.showModal();
+  paint();
+  const first = list.querySelector(".yq-item.on") || list.querySelector(".yq-item");
+  if (first) first.focus({ preventScroll: true });
+}
 // View › Question chain: the questions the agents keep raising on the left, what the team says on the right, and the
 // chain's limits across the top. Colour is state only, always with its word: amber working, green answered, red didn't
 // work, blue waits on you, grey queued or set aside.
@@ -2379,6 +2551,7 @@ function draw(opts) {
   const act = document.activeElement, k = act && act.dataset && act.dataset.k;
   const keepFind = act && act.id === "find" ? [act.selectionStart, act.selectionEnd] : null;
   let n = 0;
+  const nums = ui.nums = new Map();             // each cell's [n], for what points at a cell from outside it (Your questions)
   const pick = barPick();
   ui.pick = pick;                               // the need line above the Ask box shows its first decision
   ui.held = barHolds(pick);                     // what the Needs you bar holds: its cells say so in one line, without the controls
@@ -2425,7 +2598,7 @@ function draw(opts) {
       if (g) { if (g[0] === c) ++n; continue; }
       const mine = chores[c.step || 0];
       if (mine && mine.includes(c)) continue;
-      if (!["signoff", "discussion", "note", "draft"].includes(c.kind)) ++n;
+      if (!["signoff", "discussion", "note", "draft"].includes(c.kind)) nums.set(c.id, ++n);
       continue;
     }
     flushStep();
@@ -2451,6 +2624,7 @@ function draw(opts) {
     const dt = dets.get(c.id);
     if (dt) {                                   // an idea that didn't hold, with its work: one line where it began; open, each cell
       const num = ++n;                          // where it happened, numbered as it always is (folded, open or not folded at all)
+      nums.set(c.id, num);
       if (!rowAt.has(dt.key)) { rowAt.set(dt.key, cells.length); cells.push(mark(detourLine(dt), traced && dt.cells.some((k) => traced.has(k.id)))); }
       if (!ui.open.has(dt.key)) continue;
       const el = put(c, num); if (el) el.classList.add("indetour");
@@ -2464,7 +2638,9 @@ function draw(opts) {
       if (ui.open.has("chores-" + (c.step || 0))) for (const k of mine) { const el = put(k, null); if (el) el.classList.add("inchore"); }
       continue;
     }
-    if (!put(c, ["signoff", "discussion", "note", "draft"].includes(c.kind) ? null : ++n)) continue;
+    const no = ["signoff", "discussion", "note", "draft"].includes(c.kind) ? null : ++n;
+    if (no != null) nums.set(c.id, no);
+    if (!put(c, no)) continue;
     // a new version being written goes under the code it is a version of; a new cell goes under the focused cell
     for (const d of ui.drafts) if ((d.data && d.data.replaces && baseOf(d.data.replaces) === c) || d.after === c.id) { placed.add(d); cells.push(stand(d.node)); }
   }
@@ -5497,9 +5673,10 @@ function threadItem(c, x, can) {
     const mine = can && x.open && asksLive(c);
     return h("li", { class: "tmsg ask" + (x.open ? " open" : "") },
       h("div", { class: "thead" }, h("b", { text: `${nm(x.by)} asks ${x.to === ME.handle ? "you" : nm(x.to)}` }), t,
-        x.open ? h("span", { class: x.to === ME.handle ? "need" : "dim", text: x.blocking ? "waits for the answer" : "carries on meanwhile" })
-          : !x.answer ? h("span", { class: "dim", text: "closed without an answer" }) : null),
+        x.open ? h("span", { class: x.to === ME.handle ? "need" : "dim", text: x.went_ahead ? "went ahead without the answer" : x.blocking ? "waits for the answer" : "carries on meanwhile" })
+          : !x.answer ? h("span", { class: "dim", text: x.effect && /^closed without an answer/.test(x.effect) ? x.effect.replace(/^closed without an answer: /, "closed without an answer, ") : "closed without an answer" }) : null),
       h("p", { class: "ttext" }, ...tidy(x.text)),
+      x.went_ahead ? h("p", { class: "tmeta", "data-k": "went-" + x.id, text: `${nm(x.by)} went ahead without ${x.to === ME.handle ? "your" : nm(x.to) + "'s"} answer: ${x.went_ahead}` }) : null,
       mine && (x.options || []).length && !(c.shows || []).some((sh) => sh.ask === x.id) ? h("div", { class: "topts" }, ...x.options.map((o, i) => h("button", { class: "btn small" + (x.proposal && i === 0 ? " primary" : ""), type: "button", "data-k": `opt-${x.id}-${i}`,
         onclick: x.proposal && o === "Pick another" ? () => taskModelSheet(c) : press(async () => { await api("POST", `/tasks/${c.task}/reply`, { text: o, ask: x.id }); return x.proposal ? (o === "Approve" ? `Approved ${x.proposal.label}` : o) : `Answered: ${o}`; }) }, o)),
         x.proposal && autoOffer() ? h("button", { class: "link", type: "button", "data-k": `opt-${x.id}-auto`, title: "Approve this model, and let agents pick their models from now on, inside the budget",

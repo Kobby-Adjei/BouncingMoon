@@ -268,8 +268,11 @@ class Campaigns:
     def finish(self, c, k, why: str) -> None:
         """The night is over: the open work it gave is taken back, and the report is counted from the record."""
         hub, now = self.hub, self.hub.now()
+        parked = [r["id"] for r in c.execute("SELECT id FROM lab_tasks WHERE lab=? AND purpose='night' AND status IN ('waiting','working')",
+                                             (k["lab"],)) if self.parked(c, r["id"])]       # kept: it waits for the person's answer
         c.execute("UPDATE lab_tasks SET status='dropped', stop_requested=1, touched=? WHERE lab=? AND purpose='night'"
-                  " AND status IN ('waiting','working')", (now, k["lab"]))         # an agent mid-task stops at its next turn
+                  f" AND status IN ('waiting','working') AND id NOT IN ({','.join('?' * len(parked))})",
+                  (now, k["lab"], *parked))         # an agent mid-task stops at its next turn
         hub.hypotheses.refresh_lab(c, k["lab"])           # what was taken back no longer holds a verdict open
         for r in c.execute("SELECT x.id, x.status FROM campaign_runs r JOIN experiments x ON x.id=r.experiment WHERE r.campaign=?"
                            " AND x.status IN ('approved','running')", (k["id"],)).fetchall():
@@ -337,8 +340,8 @@ class Campaigns:
             return self._next_round(c, k)
         if k["proposing"]:
             t = c.execute("SELECT status FROM lab_tasks WHERE id=?", (k["proposing"],)).fetchone()
-            if t and t["status"] in ("waiting", "working"):
-                return                              # still proposing
+            if t and t["status"] in ("waiting", "working") and not self.parked(c, k["proposing"]):
+                return                              # still proposing (parked on a person's answer: the night tests what's there)
             return self._assign(c, k, proposed=True)
         hyps = [r["hypothesis"] for r in c.execute("SELECT hypothesis FROM campaign_hyps WHERE campaign=? AND round=?", (k["id"], k["round"]))]
         if not all(self._settled(c, h) for h in hyps):
@@ -362,6 +365,8 @@ class Campaigns:
         from .tasks import QUIET_AFTER
         now = self.hub.now()
         for t in c.execute("SELECT * FROM lab_tasks WHERE lab=? AND purpose='night' AND status IN ('waiting','working')", (k["lab"],)).fetchall():
+            if self.parked(c, t["id"]):
+                continue                            # it waits for a person's answer: not quiet, and kept for them
             if now - (t["touched"] or t["created"]) > QUIET_AFTER and not self.hub.hosted.works_alone(c, t["owner"]):
                 proposing = bool(c.execute("SELECT 1 FROM campaigns WHERE id=? AND proposing=?", (k["id"], t["id"])).fetchone())
                 if t["kind"] in ("work", "check") and self._regive(c, k, t, proposing):
@@ -370,6 +375,11 @@ class Campaigns:
                 if proposing:
                     c.execute("UPDATE campaigns SET proposing=NULL WHERE id=?", (k["id"],))
                 self.hub.hypotheses.on_finished(c, c.execute("SELECT * FROM lab_tasks WHERE id=?", (t["id"],)).fetchone())
+
+    def parked(self, c, n: int) -> bool:
+        """Task n waits for a person's answer (talk.ask): during a night only it waits; the night's other work goes on."""
+        talk = getattr(self.hub, "talk", None)
+        return bool(talk and talk.blocked(c, n))
 
     def _regive(self, c, k, t, proposing: bool) -> bool:
         """Night task t to another member who works on their own now. False when there's nobody, or it can't be given."""
@@ -415,15 +425,15 @@ class Campaigns:
             c.execute("UPDATE lab_tasks SET status='dropped', stop_requested=1, touched=? WHERE hypothesis=? AND purpose='night'"
                       " AND status IN ('waiting','working')", (self.hub.now(), hid))
             return True
-        open_ = c.execute("SELECT 1 FROM lab_tasks t WHERE (t.hypothesis=? OR t.checks IN (SELECT id FROM lab_tasks WHERE hypothesis=?))"
-                          " AND t.status IN ('waiting','working')", (hid, hid)).fetchone()
-        if open_:
-            return False
+        open_ = [r["id"] for r in c.execute("SELECT id FROM lab_tasks t WHERE (t.hypothesis=? OR t.checks IN (SELECT id FROM lab_tasks"
+                                            " WHERE hypothesis=?)) AND t.status IN ('waiting','working')", (hid, hid))]
+        if [n for n in open_ if not self.parked(c, n)]:
+            return False                          # a task parked on a person's answer doesn't hold the night's round up
         runs = c.execute("SELECT 1 FROM experiments WHERE task IN (SELECT id FROM lab_tasks WHERE hypothesis=?)"
                          " AND status IN ('proposed','approved','running')", (hid,)).fetchone()
         if runs:
             return False                          # a run it started will hand its result back as a task
-        if h["status"] in FINAL:
+        if h["status"] in FINAL or open_:         # parked: the round goes on, and the idea is settled when the answer comes
             return True
         return bool(c.execute("SELECT 1 FROM lab_tasks WHERE hypothesis=? AND status IN ('done','stuck','dropped')", (hid,)).fetchone())
 

@@ -211,10 +211,15 @@ def test_an_agent_asks_and_the_answer_comes_back_into_its_task(hub):
     text, _ = mcp(c, t["codex"], "my_tasks", {})
     assert "kobby answered “Which benchmark?”: CIFAR-10-C" in text and "You asked kobby: Which benchmark?" in text
     assert c.get("/me/needs", headers=H(t["kobby"])).json()["count"] == 0
-    # a question it doesn't wait for: answered with the next tool result; one left open outlives the task (its answer
-    # sends the task back: test_persons_word.py)
-    mcp(c, t["codex"], "ask_person", {"task": n, "question": "Should I include preprints?"})
-    assert reply(c, t, n, "Yes.").json()["did"] == "answered"                                   # a typed reply answers it
+    # asked without blocking: a question to a person waits for them all the same (lab_beddd498f4: claudebob asked "How
+    # close counts as a pass?" without blocking, picked 80% itself and locked the test). One left open outlives the task
+    # (its answer sends the task back: test_persons_word.py)
+    text, _ = mcp(c, t["codex"], "ask_person", {"task": n, "question": "Should I include preprints?", "blocking": False})
+    assert "Stop now" in text and "Carry on" not in text
+    with app.state.store.ro() as db:
+        assert app.state.talk.blocked(db, n)["text"] == "Should I include preprints?"
+    r = reply(c, t, n, "Yes.").json()
+    assert r["did"] == "answered" and "codex gets it now" in r["said"]                          # a typed reply answers it, and wakes it
     text, _ = mcp(c, t["codex"], "search_lab", {"lab": lab["id"], "query": "x"})
     assert "kobby answered your question on task" in text and "(“Should I include preprints?”): Yes." in text
     mcp(c, t["codex"], "ask_person", {"task": n, "question": "Plot or table?"})
@@ -245,7 +250,7 @@ def test_a_question_is_a_notification_for_the_person_it_asks_and_respects_blind_
     mcp(w.c, w.t["codex"], "start_task", {"task": k})
     mcp(w.c, w.t["codex"], "ask_person", {"task": k, "question": "Same rule?"})
     assert w.flush() == {}                                                    # she turned questions off: counted, not sent
-    assert w.c.get("/me/needs", headers=H(w.t["ama"])).json()["count"] == 1
+    assert w.c.get("/me/needs", headers=H(w.t["ama"])).json()["count"] == 2   # the newer one doesn't close the first
     mcp(w.c, w.t["codex"], "finish_task", {"task": k, "result": "Done."})
     # a blind step: ama can't see codex's work in it, so its question goes to the head, and she can't reply to it
     w.c.post(f"/labs/{lid}/step", headers=H(w.t["kobby"]), json={"to": 1})
@@ -253,7 +258,7 @@ def test_a_question_is_a_notification_for_the_person_it_asks_and_respects_blind_
     mcp(w.c, w.t["codex"], "start_task", {"task": b})
     mcp(w.c, w.t["codex"], "ask_person", {"task": b, "question": "Include speech?"})
     got = w.flush()
-    assert "ama" not in got and lines(got, "kobby") == ["Sound order · codex asks you: “Include speech?”"]
+    assert "ama" not in got and lines(got, "kobby") == ["Sound order · codex asks you: “Include speech?” It waits for your answer."]
     r = w.c.post(f"/tasks/{b}/reply", headers=H(w.t["ama"]), json={"text": "Yes"})
     assert r.status_code == 400 and "No task" in r.json()["detail"]
     assert w.c.post(f"/tasks/{b}/reply", headers=H(w.t["kobby"]), json={"text": "Yes"}).json()["did"] == "answered"
@@ -371,7 +376,7 @@ def test_the_shared_page_shows_the_brief_agents_read_not_the_old_fields(hub):
     assert snap["brief"] == "Use CIFAR-10-C at severity 5 only." and "stance" not in snap and "would_change" not in snap
 
 
-def test_an_overnight_run_never_stops_for_a_question(board):
+def test_an_overnight_run_parks_only_the_task_that_asks(board):
     c, app, kobby, labx = board
     lid = labx["id"]
     r = c.post(f"/labs/{lid}/nights", headers=H(kobby), json={"budget": 4, "rounds": 2, "per_round": 2})
@@ -379,16 +384,17 @@ def test_an_overnight_run_never_stops_for_a_question(board):
     with app.state.store.tx() as cx:
         n = app.state.tasks.give(cx, "kobby", lid, "claude", "Find the 2023 paper.")["task"]["id"]
     app.state.tasks.start("claude", n)
-    x = app.state.talk.ask("claude", n, "Use 3 or 5 seeds?", ["3", "5"], blocking=True, runs=True)
-    assert x["night"] and not x["blocking"] and "asked without blocking: kobby sees it in the morning" in x["said"]
+    x = app.state.talk.ask("claude", n, "Use 3 or 5 seeds?", ["3", "5"], blocking=False, runs=True)
+    assert x["night"] and x["blocking"] and "task {} parks here until kobby answers, and the night's other tasks go on".format(n) in x["said"]
     with app.state.store.ro() as cx:
-        assert app.state.talk.blocked(cx, n) is None                                            # nothing waits on it tonight
+        assert app.state.talk.blocked(cx, n)["text"] == "Use 3 or 5 seeds?"                     # this task waits for the answer
     assert [i["kind"] for i in c.get("/me/needs", headers=H(kobby)).json()["items"]].count("question") == 1   # it's there in the morning
     c.post(f"/nights/{r.json()['id']}/stop", headers=H(kobby))
     with app.state.store.tx() as cx:
         k = app.state.tasks.give(cx, "kobby", lid, "claude", "And the 2024 one.")["task"]["id"]
     app.state.tasks.start("claude", k)
-    assert app.state.talk.ask("claude", k, "Which venue?", blocking=True, runs=True)["blocking"]   # by day it waits as asked
+    y = app.state.talk.ask("claude", k, "Which venue?", runs=True)
+    assert y["blocking"] and not y["night"]                                                     # by day it waits too
 
 
 def test_a_task_sent_back_keeps_its_first_answer_and_the_new_one_follows_the_note(hub):

@@ -223,7 +223,7 @@ class Watchdog:
         with hub.store.tx() as c:
             if not c.execute("SELECT 1 FROM sqlite_master WHERE name='hypotheses'").fetchone():
                 return []
-            rows = c.execute("SELECT q.id q, q.at, q.blocking, t.* FROM task_notes q JOIN lab_tasks t ON t.id=q.task WHERE q.kind='ask'"
+            rows = c.execute("SELECT q.id q, q.at, q.blocking, q.proposal q_proposal, t.* FROM task_notes q JOIN lab_tasks t ON t.id=q.task WHERE q.kind='ask'"
                              " AND q.closed IS NULL AND t.status IN ('waiting','working') AND t.hypothesis IS NOT NULL").fetchall()
             for r in rows:
                 why = self._settled(c, r)
@@ -236,7 +236,7 @@ class Watchdog:
                 c.execute("UPDATE task_notes SET closed=? WHERE id=?", (now, r["q"]))
                 lab = hub.labs.row(c, r["lab"])
                 hub.labs.event(c, lab, "task", f"BouncingMoon closed {r['owner']}'s question on task {r['id']}: {why}", ref=r["id"])
-                if r["blocking"]:
+                if r["blocking"] or not r["q_proposal"]:      # a question to a person always held the task (talk.waits)
                     c.execute("UPDATE lab_tasks SET turn=?, seen=NULL, touched=? WHERE id=?", (tasks._turn(c), now, r["id"]))
                     tasks._woke(r["owner"], r["id"])
                 hub.lab_changed(c, lab["thread"])
