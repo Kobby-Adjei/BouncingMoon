@@ -6078,7 +6078,7 @@ function nextSteps() {
     if (picks.length) {                                  // a choice: the agent's first option leads, the others beside it
       const pick = (o) => here(id, press(async () => { const x = await api("POST", `/tasks/${task}/reply`, choiceBody(o)); return x.said || `Sent: ${o.label}`; }));
       const or = picks.map((o, i) => (i ? o.label[0].toLowerCase() + o.label.slice(1) : o.label)).join(picks.length > 2 ? ", " : " or ").replace(/, ([^,]*)$/, ", or $1");
-      out.push({ why: `${nm(c.by)} asks you to choose: ${or}.`, label: can ? picks[0].label : null, k: "proposal", at: cid,
+      out.push({ why: `${nm(c.by)} asks you to choose: ${or}${/[.…?!]$/.test(or) ? "" : "."}`, label: can ? picks[0].label : null, k: "proposal", at: cid,
         run: pick(picks[0]),
         shown: can ? picks.slice(1).map((o) => ({ label: o.label, k: `pick${o.n}`, run: pick(o) })) : [],      // every option in view
         alt: can ? [{ label: "Not yet", k: "notyet", run: () => markNotYet(id, task) }, { label: "See it", k: "see", run: () => jump(cid) }] : null });

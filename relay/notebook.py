@@ -255,6 +255,15 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
             cells.append({**base, "kind": "task", "finding": col(t, "finding"), "claims": claims,
                           "checks": [{"task": k["id"], "by": k["owner"], "status": k["status"], "verdict": k["verdict"]} for k in o["checked_by"]]})
 
+        # an agent's newest ask is what it wants now: its older closing asks (already done another way, or asked again
+        # since) leave Needs you, so a stale Approve never leads above the question the agent is really asking
+        newest = {}
+        for x in cells:
+            if x.get("closing_ask") and (x["finished"] or 0) >= (newest.get(x["by"], {}).get("finished") or 0):
+                newest[x["by"]] = x
+        for x in cells:
+            if x.get("closing_ask") and newest.get(x["by"]) is not x:
+                del x["closing_ask"]
         tick("tasks")
         # runs counted toward an idea, whatever linked them (a task testing it, a claim citing them, locked with it)
         ran_for = {u["run"]: u["hypothesis"] for u in c.execute(
