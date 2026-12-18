@@ -67,7 +67,7 @@ def test_every_block_type_validates_and_bad_ones_say_what_to_fix():
             S.validate(blocks)
         assert says in str(e.value), (blocks, str(e.value))
     with pytest.raises(S.ShowError, match="too big"):
-        S.validate([{"type": "table", "columns": ["a"] * 6, "rows": [["y" * 120] * 6] * 20}] * 2)
+        S.validate([{"type": "table", "columns": ["a"] * 6, "rows": [["y" * 120] * 6] * 20}] * 4)
 
 
 # ------------------------------------------------------------------ choices: a press is the answer to that task
@@ -193,3 +193,131 @@ def test_the_tool_is_offered_everywhere_and_briefings_say_when_to_use_it(hub):
     assert set(cli.HELPER_TOOLS) <= names                                             # every helper tool exists on the hub
     text, _ = mcp(c, t["codex"], "lab", {"lab": lab["id"]})
     assert "use show for decisions (choices), plans (checklist) and results (metric, table, chart)" in text
+
+
+# ------------------------------------------------------------------ pictures: a run's own file, a heatmap, a scatter
+def png(w=4, h=3) -> bytes:
+    import struct
+    import zlib
+    chunk = lambda k, d: struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d) & 0xffffffff)
+    raw = b"".join(b"\0" + bytes([(x * 60 + y * 40) % 256 for x in range(w)]) for y in range(h))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 0, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+def lab_file(c, t, lab_id, name, data, who="kobby"):
+    art = c.post("/artifacts", params={"name": name}, content=data, headers=H(t[who])).json()["id"]
+    r = c.post(f"/labs/{lab_id}/files", headers=H(t[who]), json={"artifact": art})
+    assert r.status_code == 200, r.text
+    return next(f["id"] for f in c.get(f"/labs/{lab_id}/files", headers=H(t[who])).json()["files"] if f["name"] == name)
+
+
+def heat(n_rows=10, n_cols=24, pair=True):
+    vals = [[round((r * 7 + k * 3) % 11 / 10, 2) for k in range(n_cols)] for r in range(n_rows)]
+    return {"type": "heatmap", "title": "Unit activity for 10 words, layer 6", "rows": [f"w{r}" for r in range(n_rows)],
+            "x_label": "units 1–24", "name": "Model A (seed 1)", "values": vals,
+            **({"pair": {"name": "Model B (seed 2), reordered", "values": [list(reversed(r)) for r in vals]}} if pair else {}),
+            "caption": "Match between the two: 0.81."}
+
+
+def scat(n=14, before=True):
+    pts = [{"label": f"word{i}", "x": i / n, "y": (i * 7 % n) / n, "x2": i / n + 0.02, "y2": (i * 7 % n) / n - 0.02} for i in range(n)]
+    return {"type": "scatter", "title": "Word map, layer 6", "name": "Model A", "name2": "Model B, reordered", "points": pts,
+            **({"before": {"label": "Before", "points": [{**p, "x2": 1 - p["x"], "y2": p["y"] / 2} for p in pts]}, "after_label": "After reordering"} if before else {}),
+            "caption": "Average gap between a word's two places: 0.12 after reordering, 0.94 before."}
+
+
+def test_heatmap_and_scatter_shapes_are_numbers_only_with_size_limits():
+    out = S.validate([heat(), scat()])
+    assert out[0]["pair"]["values"][0][0] == out[0]["values"][0][-1] and out[1]["before"]["label"] == "Before"
+    assert S.validate([heat(64, 64, pair=False)])[0]["rows"][63] == "w63"                       # one 64 x 64 grid fits
+    assert S.validate([{"type": "heatmap", "rows": ["a"], "values": [[1, None]]}])[0]["values"] == [[1, None]]
+    assert S.validate([{"type": "scatter", "points": [{"x": 1, "y": 2}]}])[0]["points"] == [{"label": None, "x": 1, "y": 2}]
+    assert "heatmap" in S.DESCRIPTION and "scatter" in S.DESCRIPTION and "picture" in S.DESCRIPTION
+    assert {"picture", "heatmap", "scatter"} <= set(S.ARGS["properties"]["blocks"]["items"]["properties"]["type"]["enum"])
+    bad = [
+        ([{"type": "scatter", "points": [{"x": -1e308, "y": 0}, {"x": 1e308, "y": 1}]}], "at most 1e15"),
+        ([{"type": "heatmap", "rows": ["a", "b"], "values": [[1, 2], [3]]}], "every row as long"),
+        ([{"type": "heatmap", "rows": ["a"], "values": [[1, 2]], "pair": {"values": [[1]]}}], "the same shape as values"),
+        ([{"type": "heatmap", "rows": ["a", "b"], "values": [[1]]}], "one list per row label"),
+        ([{"type": "heatmap", "rows": ["a"], "values": [["<b>1</b>"]]}], "a number"),
+        ([{"type": "heatmap", "rows": ["a"], "values": [[float("inf")]]}], "a number"),
+        ([{"type": "heatmap", "rows": ["a"], "values": [[None]]}], "at least one number"),
+        ([{"type": "heatmap", "rows": ["a"], "columns": ["x", "y"], "values": [[1]]}], "exactly 1"),
+        ([heat(65, 2, pair=False)], "1 to 64"),
+        ([heat(2, 65, pair=False)], "1 to 64 numbers"),
+        ([heat(64, 64)], "at most 4096 squares"),
+        ([{"type": "heatmap", "rows": ["<script>x</script>"], "values": [[1]]}], "no HTML"),
+        ([{"type": "heatmap", "rows": ["a"], "values": [[1]], "color": "red"}], "no field 'color'"),
+        ([{"type": "scatter", "points": [{"x": 1, "y": 2, "x2": 1, "y2": 2}, {"x": 1, "y": 2}]}], "x2 and y2 on every point or on none"),
+        ([{"type": "scatter", "points": [{"x": 1}]}], "y is required"),
+        ([{"type": "scatter", "points": [{"x": "1", "y": 2}]}], "a number"),
+        ([{"type": "scatter", "points": [{"x": 1, "y": 2}], "name2": "B"}], "names the second set"),
+        ([{"type": "scatter", "points": [{"x": 1, "y": 2, "x2": 1, "y2": 1}], "before": {"points": [{"x": 1, "y": 2}]}}], "x2 and y2 on every point"),
+        ([{"type": "scatter", "points": [{"x": i, "y": i} for i in range(201)]}], "1 to 200"),
+        ([{"type": "scatter", "points": [{"x": 1, "y": 2, "label": "<img src=x>"}]}], "no HTML"),
+        ([{"type": "picture", "file": "https://evil.test/a.png", "title": "x"}], "never a URL"),
+        ([{"type": "picture", "file": "//evil.test/a.png", "title": "x"}], "never a URL"),
+        ([{"type": "picture", "file": "data:image/png;base64,AAAA", "title": "x"}], "never a URL"),
+        ([{"type": "picture", "file": "../../etc/passwd", "title": "x"}], "never a URL"),
+        ([{"type": "picture", "file": "a.png", "title": "x", "src": "https://evil.test/a.png"}], "no field 'src'"),
+        ([{"type": "picture", "file": "a.png"}], "title is required"),
+    ]
+    for blocks, says in bad:
+        with pytest.raises(S.ShowError) as e:
+            S.validate(blocks)
+        assert says in str(e.value), (blocks, str(e.value))
+
+
+def test_a_picture_is_one_of_the_labs_own_image_files(hub):
+    app, c, t, lab = hub
+    n = give(c, t, lab)
+    mcp(c, t["codex"], "start_task", {"task": n})
+    mid = lab_file(c, t, lab["id"], "layer6.png", png())
+    with app.state.store.tx() as db:                        # as a run's output: the run that made it
+        db.execute("UPDATE lab_files SET run='ex_0123456789' WHERE file=?", (mid,))
+    ok(c, t["codex"], {"task": n, "blocks": [
+        {"type": "picture", "file": "out/layer6.png", "title": "Layer 6 before and after reordering", "caption": "Stripes line up."},
+        {"type": "picture", "file": mid, "title": "The same, by its id"}, heat(), scat()]})
+    blocks = cell(c, t, lab, n)["shows"][0]["blocks"]
+    assert [b["type"] for b in blocks] == ["picture", "picture", "heatmap", "scatter"]
+    assert blocks[0]["file"] == mid == blocks[1]["file"] and blocks[0]["name"] == "layer6.png" and blocks[0]["run"] == "ex_0123456789" and blocks[0]["at"]
+    assert "Picture: Layer 6 before and after reordering (the lab's file layer6.png)" in app.state.show.text(blocks)
+    # refused: a file that isn't a picture, another lab's picture, a name the lab doesn't have, a removed file
+    doc = lab_file(c, t, lab["id"], "notes.svg", b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>")
+    other = c.post("/labs", headers=H(t["kobby"]), json={"name": "Other", "question": "Another question?"}).json()["id"]
+    theirs = lab_file(c, t, other, "secret.png", png(5, 5))
+    for f, says in ((doc, "isn't a picture the app can draw"), ("notes.svg", "isn't a picture the app can draw"),
+                    (theirs, "no file"), ("secret.png", "no file"), ("nothing.png", "no file")):
+        text, bad = mcp(c, t["codex"], "show", {"task": n, "blocks": [{"type": "picture", "file": f, "title": "x"}]})
+        assert bad and says in text, (f, text)
+    gone = lab_file(c, t, lab["id"], "gone.png", png(2, 2))
+    with app.state.store.tx() as db:
+        db.execute("UPDATE media SET revoked=1 WHERE id=?", (gone,))
+    text, bad = mcp(c, t["codex"], "show", {"task": n, "blocks": [{"type": "picture", "file": gone, "title": "x"}]})
+    assert bad and "no file" in text
+    big = lab_file(c, t, lab["id"], "big.png", png(3, 3))     # every viewer downloads it: over 8 MB is refused
+    S.PICTURE_MAX, keep = 50, S.PICTURE_MAX
+    try:
+        text, bad = mcp(c, t["codex"], "show", {"task": n, "blocks": [{"type": "picture", "file": big, "title": "x"}]})
+    finally:
+        S.PICTURE_MAX = keep
+    assert bad and "Save a smaller figure" in text, text
+    # the shared page draws all three, from numbers and a link scoped to the page; nothing an agent wrote is markup
+    from relay import notebook, readonly
+    nb = notebook.build(notebook.parts(app), {"handle": "kobby", "role": "human"}, lab["id"], public=True)
+    x = next(x for x in nb["cells"] if x.get("task") == n)
+    page = type("P", (), {"nb": {"files": {mid: {"name": "layer6.png", "page": "/m/tok/original"}}}, "labels": {}, "to": lambda self, r, t=None: t or r})()
+    html = readonly.shows_html(x["shows"], page)
+    assert "<img class=sb-img src='/m/tok/original'" in html and html.count("<rect") == 480 and "sb-scatter" in html
+    assert "“w0”" in html and "Model B, reordered" in html and "<script" not in html and "quiet" in html
+
+
+def test_the_tool_tells_agents_how_to_show_pictures(hub):
+    app, c, t, lab = hub
+    tools = c.post("/mcp", headers=H(t["codex"]), json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).json()["result"]["tools"]
+    show = next(x for x in tools if x["name"] == "show")
+    assert "{type: picture, file, title, caption?}" in show["description"] and "type: heatmap" in show["description"]
+    assert "picture" in show["inputSchema"]["properties"]["blocks"]["items"]["properties"]["type"]["enum"]
+    text, _ = mcp(c, t["codex"], "lab", {"lab": lab["id"]})
+    assert "a run's picture (picture), a grid of numbers (heatmap) or points on a plane (scatter)" in text

@@ -1339,6 +1339,141 @@ def show_chart(b: dict) -> str:
             + "".join(marks) + "</svg>")
 
 
+# pictures an agent showed (show.py: picture, heatmap, scatter), as the app draws them (showPicture, showHeatmap, showScatter
+# in app.js), without the hover: each square or point says its value in a <title>, and the page shows the "after" points
+def heat_fill(t: float) -> str:
+    """Quiet to strong: the app's --heat-lo to --heat-hi (light grey to the ink, either theme)."""
+    return f"fill:color-mix(in srgb,var(--heat-hi) {round(max(0.0, min(1.0, t)) * 100)}%,var(--heat-lo))"
+
+
+def fig_head(title, right: str = "") -> str:
+    return (f"<div class=sb-fhead><p class=sb-title>{esc(title or '')}</p>"
+            + (f"<div class=sb-fright>{right}</div>" if right else "") + "</div>")
+
+
+def show_picture(b: dict, page=None) -> str:
+    f = ((getattr(page, "nb", None) or {}).get("files") or {}).get(b["file"]) if page else None
+    name = b.get("name") or b["file"]
+    acts = (f"<span class=sb-acts><a href='{esc(f['page'])}' target=_blank rel=noopener>Open full size</a>"
+            f"<a href='{esc(f['page'])}' download='{esc(name)}'>Download</a></span>") if f else ""
+    img = (f"<img class=sb-img src='{esc(f['page'])}' alt='{esc(b['title'] + ('. ' + b['caption'] if b.get('caption') else ''))}'>" if f
+           else f"<p class=dim>{esc(name)}, in the notebook's files.</p>")
+    run = b.get("run")
+    made = datetime.fromtimestamp(b["at"], timezone.utc).strftime("%b %-d") if b.get("at") else None
+    said = page and run and (next((k.get("title") for k in (page.nb.get("cells") or []) if k.get("id") == run and k.get("title")), None)
+                             or page.labels.get(run))
+    src = (f"From the run {page.to(run, '“' + said + '”') if said else 'a run'} · its file {esc(name)}"
+           if run else f"The notebook's file {esc(name)}") + (f" · made {made}" if made else "")
+    return (f"<div class='sb sb-fig sb-wide sb-picture'>{fig_head(b['title'], acts)}<div class=sb-picframe>{img}</div>"
+            + (f"<p class='sb-cap sb-say'>{esc(b['caption'])}</p>" if b.get("caption") else "") + f"<p class=sb-cap>{src}</p></div>")
+
+
+def show_heatmap(b: dict) -> str:
+    grids = [(b.get("name"), b["values"])] + ([(b["pair"].get("name"), b["pair"]["values"])] if b.get("pair") else [])
+    vals = [v for _, g in grids for r in g for v in r if v is not None]
+    lo, hi = min(vals), max(vals)
+    span = (hi - lo) or 1
+    R, C, two = len(b["rows"]), len(b["values"][0]), len(grids) > 1
+    cw, ch = max(5, min(22, (370 if two else 760) // C)), max(5, min(22, 420 // R))
+    lw = min(150, 12 + max(len(t) for t in b["rows"]) * 7.4)
+    row_step = -(-15 // ch)
+    cols = b.get("columns")
+    col_step = max(1, -(-int(max(len(t) for t in cols) * 7.4 + 6) // cw)) if cols else 0
+    W, H = lw + C * cw + 4, R * ch + (22 if cols else 0) + (22 if b.get("x_label") else 0) + 4
+    gx, gy = (2 if cw > 8 else 1), (2 if ch > 8 else 1)
+    col_name = lambda j: cols[j] if cols else f"column {j + 1}"
+
+    def svg(g) -> str:
+        out = [f"<svg class=sb-heat viewBox='0 0 {W:.0f} {H}' width='{W:.0f}' height='{H}' aria-hidden=true>",
+               f"<g font-size=13.5 style='{FILL_INK}' text-anchor=end>"]
+        out += [f"<text x='{lw - 8:.0f}' y='{r * ch + ch / 2 + 4.5:.1f}'>{esc(short(t, 18))}</text>" for r, t in enumerate(b["rows"]) if not r % row_step]
+        out.append("</g><g>")
+        for r in range(R):
+            for j in range(C):
+                v = g[r][j]
+                fillc = "fill:none;stroke:var(--line2)" if v is None else heat_fill((v - lo) / span)
+                out.append(f"<rect x='{lw + j * cw:.1f}' y='{r * ch}' width='{max(1, cw - gx)}' height='{max(1, ch - gy)}' style='{fillc}'>"
+                           f"<title>{esc(col_name(j))} · “{esc(b['rows'][r])}” · {'–' if v is None else _numtxt(v)}</title></rect>")
+        out.append("</g>")
+        if cols:
+            out.append(f"<g font-size=13.5 style='{FILL_INK}' text-anchor=middle>" + "".join(
+                f"<text x='{lw + j * cw + cw / 2:.1f}' y='{R * ch + 16}'>{esc(t)}</text>" for j, t in enumerate(cols) if not j % col_step) + "</g>")
+        if b.get("x_label"):
+            out.append(f"<text x='{lw:.0f}' y='{R * ch + (22 if cols else 0) + 18}' font-size=13.5 style='fill:var(--ink2)'>{esc(b['x_label'])} →</text>")
+        return "".join(out) + "</svg>"
+    say = (f"{(b['title'] + '. ') if b.get('title') else ''}A grid of {R} rows by {C} columns"
+           + (", twice: " + " and ".join(n or ("first" if k == 0 else "second") for k, (n, _) in enumerate(grids)) if two else "")
+           + f". Values from {_numtxt(lo)} (quiet) to {_numtxt(hi)} (strong).")
+    legend = "<span class=sb-legend aria-hidden=true><span>quiet</span><span class=sb-ramp></span><span>strong</span></span>"
+    return (f"<div class='sb sb-fig sb-wide sb-heatbox' role=figure aria-label='{esc(say)}'>{fig_head(b.get('title'), legend)}"
+            f"<div class='sb-heatgrid{' two' if two else ''}'>"
+            + "".join(f"<div class=sb-heatone>{'<p class=sb-sub>' + esc(n or '') + '</p>' if n or two else ''}{svg(g)}</div>" for n, g in grids)
+            + "</div>" + (f"<p class=sb-cap>{esc(b['caption'])}</p>" if b.get("caption") else "") + "</div>")
+
+
+def show_scatter(b: dict) -> str:
+    pts = b["points"]
+    paired = "x2" in pts[0]
+    every = pts + ((b.get("before") or {}).get("points") or [])
+    xs = [v for p in every for v in ((p["x"], p["x2"]) if paired else (p["x"],))]
+    ys = [v for p in every for v in ((p["y"], p["y2"]) if paired else (p["y"],))]
+    ax, ay = ticks(min(xs), max(xs), 6), ticks(min(ys), max(ys), 5)
+    X0, Y0, W, H = 64, 16, 900, 300
+    VW, VH = X0 + W + 24, Y0 + H + (52 if b.get("x_label") else 34)
+    px = lambda v: X0 + (v - ax["min"]) / (ax["max"] - ax["min"]) * W
+    py = lambda v: Y0 + H - (v - ay["min"]) / (ay["max"] - ay["min"]) * H
+    A, B = short(b.get("name") or "first", 30), short(b.get("name2") or "second", 30)
+    at = lambda x, y: f"({_numtxt(x)}, {_numtxt(y)})"
+    out = [f"<svg class=sb-scatter viewBox='0 0 {VW} {VH}' aria-hidden=true><g style='stroke:var(--line2)' stroke-width=1>"]
+    out += [f"<line x1='{X0}' x2='{X0 + W}' y1='{py(v):.1f}' y2='{py(v):.1f}' />" for v in ay["list"]]
+    out.append("</g><g font-size=13.5 style='fill:var(--ink2)' text-anchor=end>")
+    out += [f"<text x='{X0 - 8}' y='{py(v) + 4.5:.1f}'>{esc(ay['fmt'](v))}</text>" for v in ay["list"]]
+    out.append("</g><g font-size=13.5 style='fill:var(--ink2)' text-anchor=middle>")
+    out += [f"<text x='{px(v):.1f}' y='{Y0 + H + 20}'>{esc(ax['fmt'](v))}</text>" for v in ax["list"]]
+    if b.get("x_label"):
+        out.append(f"<text x='{X0 + W / 2:.0f}' y='{Y0 + H + 44}' style='{FILL_INK}'>{esc(b['x_label'])}</text>")
+    out.append("</g>")
+    if b.get("y_label"):
+        out.append(f"<text x=14 y='{Y0 + H / 2:.0f}' font-size=13.5 style='{FILL_INK}' text-anchor=middle transform='rotate(-90 14 {Y0 + H / 2:.0f})'>{esc(short(b['y_label'], 40))}</text>")
+    dot = lambda x, y: (x - 6, y - 6, x + 6, y + 6)          # the marks themselves: a label never covers one
+    placed = [d for p in pts for d in ((dot(px(p["x"]), py(p["y"])), dot(px(p["x2"]), py(p["y2"]))) if paired else (dot(px(p["x"]), py(p["y"])),))]
+    for p in pts:
+        tip = (f"“{esc(p['label'])}” · " if p.get("label") else "") + (f"{esc(A)} {at(p['x'], p['y'])} · {esc(B)} {at(p['x2'], p['y2'])}" if paired else at(p["x"], p["y"]))
+        g = f"<g><title>{tip}</title>"
+        if paired:
+            g += f"<line x1='{px(p['x']):.1f}' y1='{py(p['y']):.1f}' x2='{px(p['x2']):.1f}' y2='{py(p['y2']):.1f}' style='stroke:var(--ink2)' stroke-width=1.3 />"
+        g += f"<circle cx='{px(p['x']):.1f}' cy='{py(p['y']):.1f}' r=4 style='{FILL_INK}' />"
+        if paired:
+            g += f"<circle cx='{px(p['x2']):.1f}' cy='{py(p['y2']):.1f}' r=4.5 style='fill:var(--bg);stroke:var(--ink)' stroke-width=1.6 />"
+        if p.get("label") and len(pts) <= 60:
+            w, x0, y0 = len(p["label"]) * 7.4 + 2, px(p["x"]), py(p["y"])
+            for x, y, anc in ((x0 + 8, y0 - 7, "start"), (x0 + 9, y0 + 5, "start"), (x0 - 9, y0 + 5, "end"), (x0 + 8, y0 + 17, "start"),
+                              (x0 - 8, y0 - 7, "end"), (x0 - 8, y0 + 17, "end"), (x0, y0 - 11, "middle"), (x0, y0 + 21, "middle")):
+                L = x - w if anc == "end" else x - w / 2 if anc == "middle" else x
+                if L < X0 - 40 or L + w > VW or y < 12 or y > Y0 + H + 4 or any(L < q[2] and L + w > q[0] and y - 11 < q[3] and y + 3 > q[1] for q in placed):
+                    continue
+                placed.append((L, y - 11, L + w, y + 3))
+                g += f"<text x='{x:.1f}' y='{y:.1f}' text-anchor={anc} font-size=13.5 style='{FILL_INK}'>{esc(p['label'])}</text>"
+                break
+        out.append(g + "</g>")
+    out.append("</svg>")
+    legend = ""
+    if b.get("name") or paired:
+        legend = ("<span class=sb-legend><span><svg viewBox='0 0 12 12' width=12 height=12 aria-hidden=true><circle cx=6 cy=6 r=4 style='fill:var(--ink)'/></svg>"
+                  f"{esc(b.get('name') or 'first')}</span>"
+                  + (f"<span><svg viewBox='0 0 12 12' width=12 height=12 aria-hidden=true><circle cx=6 cy=6 r=4 style='fill:var(--bg);stroke:var(--ink)' stroke-width=1.6 /></svg>"
+                     f"{esc(b.get('name2') or 'second')}</span>" if paired else "") + "</span>")
+    if b.get("before"):
+        legend += f"<span class=sb-legend>{esc(b.get('after_label') or 'After')}</span>"
+    say = (f"{(b['title'] + '. ') if b.get('title') else ''}{len(pts)} points"
+           + (f", each in {A} (filled dot) and {B} (ring), joined by a line" if paired else "") + ".")
+    table = ("<table class=vh><tr><th>point</th><th>" + (f"{esc(A)} x, y</th><th>{esc(B)} x, y" if paired else "x, y") + "</th></tr>"
+             + "".join(f"<tr><th>{esc(p.get('label') or str(i + 1))}</th><td>{at(p['x'], p['y'])}</td>"
+                       + (f"<td>{at(p['x2'], p['y2'])}</td>" if paired else "") + "</tr>" for i, p in enumerate(pts)) + "</table>")
+    return (f"<div class='sb sb-fig sb-wide sb-scatterbox' role=figure aria-label='{esc(say)}'>{fig_head(b.get('title'), legend)}"
+            + "<div class=sb-plane>" + "".join(out) + "</div>" + (f"<p class=sb-cap>{esc(b['caption'])}</p>" if b.get("caption") else "") + table + "</div>")
+
+
 def show_block(b: dict, page=None) -> str:
     t = b["type"]
     title = lambda x: f"<p class=sb-title>{esc(x)}</p>" if x else ""
@@ -1364,6 +1499,12 @@ def show_block(b: dict, page=None) -> str:
                 + (f"<span class=sb-unit>{esc(b['unit'])}</span>" if b.get("unit") else "") + f"</span>{delta}</div>")
     if t == "chart":
         return f"<div class='sb sb-chartbox'>{show_chart(b)}</div>"
+    if t == "picture":
+        return show_picture(b, page)
+    if t == "heatmap":
+        return show_heatmap(b)
+    if t == "scatter":
+        return show_scatter(b)
     if t == "callout":
         return (f"<div class='sb sb-callout {'warning' if b['tone'] == 'warning' else 'note'}'><b>{'Warning' if b['tone'] == 'warning' else 'Note'} </b>"
                 f"<span>{esc(b['text'])}</span></div>")

@@ -2529,7 +2529,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     ideas_mod.mount(app, SimpleNamespace(auth=auth), ideas)
     from . import show as show_mod                # an agent shows a decision, a plan or a result as blocks the app draws
     show = show_mod.Show(SimpleNamespace(store=store, now=_now, labs=labs, tasks=tasks, talk=talk, experiments=experiments,
-                                         ideas=ideas, lab_changed=lab_changed))
+                                         ideas=ideas, files=files, lab_changed=lab_changed))
     app.state.show = show
     hosted.hub.show = show
     show_mod.mount(app, SimpleNamespace(auth=auth), show)
