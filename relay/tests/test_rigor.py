@@ -321,6 +321,21 @@ def test_a_closing_choice_gets_a_button_per_option_and_the_pick_goes_back_to_the
     assert last[1]["text"] == "close the notebook"
 
 
+def test_an_agents_newest_ask_replaces_its_older_ones(hub):
+    # Surgical weights, Dec 17: two older asks ("Assign those two checks…", "Say yes and I'll submit it") led Needs you
+    # above the agent's newest question, so its choice buttons sat third and the chat box's Approve pointed at a done ask
+    app, c, t, lab = hub
+    done = lambda who, what, result: (lambda n: (app.state.tasks.start(who, n), app.state.tasks.finish(who, n, result, []), n)[-1])(
+        c.post(f"/labs/{lab['id']}/tasks", headers=H(t["kobby"]), json={"to": who, "what": what}).json()["task"]["id"])
+    old = done("codex", "Write the report.", "Done.\n\nNeeds from you: assign the two checks if you want them counted.")
+    other = done("gemini", "Plan it.", PROPOSAL)                         # another agent's ask stays
+    mid = done("codex", "Find papers.", "None found.\n\nNext: a small Pythia test. Say yes and I'll submit it.")
+    new = done("codex", "Wrap up.", "Needs from you: choose one. (1) Run the Pythia test. (2) Close the notebook.")
+    assert cell(c, t, lab, old)["closing_ask"]["older"] and cell(c, t, lab, mid)["closing_ask"]["older"]   # still on their cells
+    assert not cell(c, t, lab, new)["closing_ask"].get("older") and cell(c, t, lab, new)["closing_ask"]["choices"]
+    assert not cell(c, t, lab, other)["closing_ask"].get("older")
+
+
 def test_a_reply_on_a_check_goes_to_an_agent_that_can_act(hub):
     app, c, t, lab = hub
     n = c.post(f"/labs/{lab['id']}/tasks", headers=H(t["kobby"]), json={"to": "codex", "what": "Plan the tap test."}).json()["task"]["id"]

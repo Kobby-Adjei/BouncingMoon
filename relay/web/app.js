@@ -5378,7 +5378,7 @@ function waitingList() {
   for (const c of NB.cells) {
     if (c.kind !== "task" && c.kind !== "check") continue;
     for (const q of openAsks(c)) if (q.to === ME.handle && !q.proposal) (c.kind === "check" ? checks : asks).push({ c, q, at: q.at, key: `q${q.id}` });
-    if (c.kind === "task" && c.closing_ask && closingAsk(c) && !notYet().has(`${LAB}:${c.task}`)) proposes.push({ c, q: null, at: c.finished || 0, key: `p${c.task}`, proposes: true });
+    if (c.kind === "task" && c.closing_ask && !c.closing_ask.older && closingAsk(c) && !notYet().has(`${LAB}:${c.task}`)) proposes.push({ c, q: null, at: c.finished || 0, key: `p${c.task}`, proposes: true });
     if (c.status === "stuck" && !c.on_run && mayReply(c) && (lab_head() || c.giver === ME.handle)) stuck.push({ c, q: null, at: c.finished || 0, key: `s${c.task}` });
   }
   return [...asks.sort(newest), ...proposes.sort(newest), ...checks.sort(newest), ...stuck.sort(newest)];
@@ -6073,12 +6073,12 @@ function nextSteps() {
   // stopped everything: nothing to Go yet, the header's Resume comes first (each task then waits here for its Go)
   if (!NB.lab.paused) for (const c of NB.cells.filter(holds)) out.push(holdItem(c, id, can));
   // an agent's result that ends asking to go ahead: its one obvious action, Approve, here as on its cell
-  for (const c of NB.cells) if (c.kind === "task" && c.closing_ask && closingAsk(c) && !notYet().has(`${LAB}:${c.task}`)) {
+  for (const c of NB.cells) if (c.kind === "task" && c.closing_ask && !c.closing_ask.older && closingAsk(c) && !notYet().has(`${LAB}:${c.task}`)) {
     const task = c.task, cid = c.id, picks = c.closing_ask.choices || [];
     if (picks.length) {                                  // a choice: the agent's first option leads, the others beside it
       const pick = (o) => here(id, press(async () => { const x = await api("POST", `/tasks/${task}/reply`, choiceBody(o)); return x.said || `Sent: ${o.label}`; }));
       const or = picks.map((o, i) => (i ? o.label[0].toLowerCase() + o.label.slice(1) : o.label)).join(picks.length > 2 ? ", " : " or ").replace(/, ([^,]*)$/, ", or $1");
-      out.push({ why: `${nm(c.by)} asks you to choose: ${or}.`, label: can ? picks[0].label : null, k: "proposal", at: cid,
+      out.push({ why: `${nm(c.by)} asks you to choose: ${or}${/[.…?!]$/.test(or) ? "" : "."}`, label: can ? picks[0].label : null, k: "proposal", at: cid,
         run: pick(picks[0]),
         shown: can ? picks.slice(1).map((o) => ({ label: o.label, k: `pick${o.n}`, run: pick(o) })) : [],      // every option in view
         alt: can ? [{ label: "Not yet", k: "notyet", run: () => markNotYet(id, task) }, { label: "See it", k: "see", run: () => jump(cid) }] : null });
