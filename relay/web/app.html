@@ -1601,15 +1601,81 @@ table.t.newteam td { vertical-align: middle; }
 .rpcell .cbody { padding: 18px 0 8px; display: grid; gap: 6px; }
 .rpkick { font-size: 13.5px; color: var(--ink2); }
 .rptitle { font: 400 24px/1.25 "BM Serif", Georgia, serif; }
-.rpcell .row { display: flex; gap: 8px; margin-top: 6px; }
+.rpcell .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }
+.rprow .ib { width: 34px; height: 34px; color: var(--ink); }
+/* who wrote it, which version and when (what changed, the one before one press away), the runs it cites, where its ideas stand */
+.rpby { display: flex; align-items: center; flex-wrap: wrap; gap: 0 4px; margin: 0; font: 13.5px/1.6 var(--sans); color: var(--ink2); }
+.rpby .av { margin-right: 4px; }
+.rpby .rplead { color: var(--ink); font-weight: 500; }
+.rpby .k { color: var(--ink2); opacity: .6; white-space: pre; }
+.rpby b { color: var(--ink); font-weight: 600; }
+.rpby .rpchanged { color: var(--ink); }
+.rpstate { display: inline-flex; align-items: center; gap: 6px; color: var(--ink); }
+.rpstate .rdot { transform: none; }
+.rpby .link, .rpasking .link { font-size: 13.5px; }
+.rpasking { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 13.5px; color: var(--ink); }
+/* an icon's word, on hover, under it (also in its title and aria-label) */
+.ib[data-tip] { position: relative; }
+.ib[data-tip]:not([aria-expanded="true"]):hover::after { content: attr(data-tip); position: absolute; top: calc(100% + 6px); left: 50%; transform: translateX(-50%); z-index: 9; padding: 3px 8px; border-radius: 4px;
+  background: var(--btn); color: var(--on-btn); font: 13.5px/1.4 var(--sans); white-space: nowrap; pointer-events: none; }
+.rdbar > .ib:last-child[data-tip]:hover::after, .rdbar > .ib[data-k="reader-share"][data-tip]:hover::after { left: auto; right: 0; transform: none; }
+.rdplay .ib[data-tip]:hover::after { top: auto; bottom: calc(100% + 6px); }
+/* every press answers: a button gives a little under the finger */
+.btn, .ib, .tool { transition: transform .08s, background-color .12s; }
+.btn:active:not(:disabled), .tool:active:not(:disabled) { transform: scale(.97); }
+.ib:active:not(:disabled) { transform: scale(.94); }
+/* Save answers: it turns quiet and spins in amber while it goes, then a green tick and Saved */
+.btn.saving, .btn.saved, .btn.primary.saving:disabled, .btn.primary.saved:disabled { background: var(--bg); border-color: var(--line); color: var(--ink); opacity: 1; }
+.btn.saved { color: var(--green); border-color: var(--green); }
+.savespin { width: 14px; height: 14px; border: 2px solid var(--line); border-top-color: var(--amber); border-radius: 50%; animation: ring .7s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .savespin { animation: none; border-color: var(--amber); } }
+.reader .toast { bottom: 20px; }
+.reader.playing-bar .toast { bottom: 84px; }
+/* the reader: contents on the left, the report in the middle, your notes in the margin, the player along the bottom */
 .reader { position: fixed; inset: 0; z-index: 60; overflow: auto; background: var(--bg); color: var(--ink); }
-.rdbar { position: sticky; top: 0; display: flex; align-items: center; gap: 8px; padding: 12px 56px; border-bottom: 1px solid var(--line2); background: var(--bg); }
-.rdname { margin-right: auto; color: var(--ink2); font-size: 13.5px; }
-.rdbody { max-width: 900px; margin: 40px 56px 96px; font: 18px/1.6 "BM Serif", Georgia, serif; }
-.rdbody h1 { font-size: 32px; line-height: 1.15; margin: 0 0 18px; font-weight: 400; }
-.rdbody h2 { font-size: 24px; line-height: 1.25; margin: 30px 0 10px; font-weight: 400; }
+.reader.sheeted { overflow: hidden; }
+body:has(.reader) .menu { z-index: 70; }
+.rdbar { position: sticky; top: 0; z-index: 4; display: flex; align-items: center; gap: 4px; height: 52px; padding: 0 16px; border-bottom: 1px solid var(--line2); background: var(--bg); }
+.rdbar .ib { width: 34px; height: 34px; color: var(--ink); }
+.rdbar .ib.on { background: var(--btn); color: var(--on-btn); }
+.rdbar .grow, .rdsend .grow { flex: 1; }
+.rdbar .sep { width: 1px; height: 20px; margin: 0 4px; background: var(--line); }
+.rdcrumb { display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0 6px 0 2px; font-size: 15px; color: var(--ink2); white-space: nowrap; }
+.rdcrumb .rdnb { overflow: hidden; text-overflow: ellipsis; max-width: 32vw; }
+.rdcrumb b { color: var(--ink); font-weight: 500; }
+.rdver { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 46vw; height: 30px; padding: 0 9px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--bg); color: var(--ink); font: 13.5px var(--sans); cursor: pointer; }
+.rdver:hover { background: var(--hover); }
+.rdvert { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rdbadge { position: absolute; top: -3px; right: -4px; min-width: 19px; height: 19px; padding: 0 5px; border-radius: 10px; border: 2px solid var(--bg); background: var(--blue); color: var(--bg); font: 600 13.5px/15px var(--sans); text-align: center; display: none; }
+.rdgrid { display: grid; grid-template-columns: 220px minmax(0, 1fr) 320px; align-items: stretch; min-height: calc(100% - 52px); }
+.rdgrid.notoc { grid-template-columns: 0 minmax(0, 1fr) 320px; }
+.rdgrid.nomargin { grid-template-columns: 220px minmax(0, 1fr) 0; }
+.rdgrid.notoc.nomargin { grid-template-columns: 0 minmax(0, 1fr) 0; }
+.rdgrid.notoc > .rdtoc, .rdgrid.nomargin > .rdmargin { visibility: hidden; padding: 0; border: 0; }
+.reader.playing-bar .rdgrid { padding-bottom: 72px; }
+.rdtoc { border-right: 1px solid var(--line2); font: 15px/1.4 var(--sans); }
+.rdtoc-in { position: sticky; top: 52px; max-height: calc(100vh - 52px); overflow: auto; padding: 24px 14px; }
+.rdtoc-h { margin: 0 0 8px 10px; font-size: 13.5px; font-weight: 500; color: var(--ink2); }
+.rdtoc a { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-left: 2px solid transparent; border-radius: 0 4px 4px 0; color: var(--ink2); text-decoration: none; }
+.rdtoc a.sub { padding-left: 20px; font-size: 13.5px; }
+.rdtoc a:hover { background: var(--hover); color: var(--ink); }
+.rdtoc a.cur { border-left-color: var(--ink); background: var(--hover); color: var(--ink); }
+.rdtoc .eq { display: none; margin-left: auto; gap: 2px; align-items: flex-end; height: 12px; }
+.rdtoc.playing a.cur .eq { display: inline-flex; }
+.eq i, .eqbars i { width: 2px; height: 3px; background: var(--amber); border-radius: 1px; animation: eq .9s infinite ease-in-out; }
+.eq i:nth-child(2), .eqbars i:nth-child(2) { animation-delay: .2s; } .eq i:nth-child(3), .eqbars i:nth-child(3) { animation-delay: .4s; } .eqbars i:nth-child(4) { animation-delay: .6s; }
+@keyframes eq { 0%, 100% { height: 3px; } 50% { height: 12px; } }
+.eqbars { display: inline-flex; gap: 2px; align-items: flex-end; height: 14px; }
+.eqbars i { width: 3px; }
+.rdcol { min-width: 0; }
+.rdbody { max-width: 760px; margin: 0; padding: 34px 48px 96px; font: 18px/1.62 "BM Serif", Georgia, serif; }
+.rdbody h1 { font-size: 32px; line-height: 1.2; margin: 0 0 10px; font-weight: 400; }
+.rdbody h2 { font-size: 24px; line-height: 1.3; margin: 30px 0 10px; font-weight: 400; }
 .rdbody h3, .rdbody h4 { font-size: 18px; margin: 22px 0 6px; font-weight: 600; }
 .rdbody p, .rdbody ul, .rdbody ol, .rdbody blockquote, .rdbody table, .rdbody pre { margin: 0 0 14px; }
+.rdbody > p, .rdbody li { border-radius: 4px; transition: background .3s; }
+.rdbody .rpby { margin: 0 0 22px; }
 .rdbody ul, .rdbody ol { padding-left: 24px; }
 .rdbody blockquote { padding-left: 14px; border-left: 2px solid var(--line); color: var(--ink2); }
 .rdbody code, .rdbody pre { font: 13.5px/1.55 var(--mono); }
@@ -1619,6 +1685,97 @@ table.t.newteam td { vertical-align: middle; }
 .rdbody tr:last-child td { border-bottom: 0; }
 .rdbody th, .rdbody td { padding: 6px 10px; border-bottom: 1px solid var(--line2); text-align: left; }
 .rdbody a { color: var(--blue-ink); }
+/* read aloud: the paragraph being read softly marked, its word highlighted; what the voice says for a table, above it */
+.rdbody .rdnow { background: var(--hover); box-shadow: -10px 0 0 var(--hover), 10px 0 0 var(--hover); }
+::highlight(rdword) { background-color: var(--hl); color: var(--ink); }
+::highlight(rdlink) { background-color: var(--wash); }
+.rdsays { display: flex; align-items: center; gap: 6px; margin: 0 0 8px !important; font: 13.5px/1.4 var(--sans); color: var(--ink2); }
+.rdsays.rdnow { color: var(--ink); }
+/* a sentence with a note: a dotted blue line under it; the notes beside it in the margin */
+::highlight(rdnoted) { text-decoration: underline dotted var(--blue); text-decoration-thickness: 1.5px; text-underline-offset: 4px; }
+.rdmargin { position: relative; display: flex; flex-direction: column; justify-content: space-between; gap: 12px; padding: 22px 18px 18px; border-left: 1px solid var(--line2); font: 15px/1.45 var(--sans); min-width: 0; }
+.rdmhead { display: none; }
+.rdnotes { position: relative; list-style: none; margin: 0; padding: 0; flex: none; }
+.rdmnote { position: absolute; left: 0; right: 0; display: grid; gap: 4px; padding: 6px 10px; border-left: 2px solid var(--blue); background: var(--bg); font-size: 15px; animation: rdslide .35s cubic-bezier(.2,.8,.2,1) both; }
+@keyframes rdslide { from { opacity: 0; transform: translateX(12px); } }
+.rdmnote blockquote, .yq-note blockquote { margin: 0; padding: 0; border: 0; color: var(--ink2); font: 13.5px/1.45 var(--serif); }
+.yq-note blockquote { padding-left: 10px; border-left: 2px solid var(--line); font-size: 15px; }
+.rdmnote p { margin: 0; }
+.rdmnote .act { display: flex; gap: 2px; margin-left: -6px; }
+.rdmnote .act .ib { width: 28px; height: 28px; }
+.rdmnote .row { display: flex; gap: 8px; }
+.rdmnote.draft { padding-top: 8px; padding-bottom: 8px; }
+.rdsend { position: sticky; bottom: 16px; z-index: 2; display: grid; gap: 6px; margin-top: auto; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+.reader.playing-bar .rdsend { bottom: 84px; }
+.rdsend textarea { min-height: 44px; border: 0; padding: 2px 4px; resize: none; font: 15px/1.45 var(--sans); outline: none; box-shadow: none; }
+.rdsend .row { display: flex; align-items: center; gap: 8px; }
+.rdsend .btn { gap: 6px; }
+.rdcount { font-size: 13.5px; color: var(--ink2); }
+.rdsend .err:empty { display: none; }
+.rdsaid { margin: auto 0 0; padding: 10px 12px; border-left: 3px solid var(--green); background: var(--code); font-size: 15px; }
+.rdhint { margin: 0; font-size: 13.5px; color: var(--ink2); }
+.rdmargin > .rpasking { margin-top: auto; }
+/* selected words: a small dark bar over them */
+.rdsel { position: fixed; z-index: 6; display: flex; gap: 2px; padding: 3px; border-radius: 6px; background: var(--btn); box-shadow: 0 6px 20px rgba(31, 35, 40, .2); animation: rdpop .18s cubic-bezier(.2,1.4,.4,1) both; }
+.rdsel[hidden] { display: none; }
+.rdsel button { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border: 0; border-radius: 4px; background: none; color: var(--on-btn); font: 13.5px var(--sans); cursor: pointer; }
+.rdsel button:hover { background: color-mix(in srgb, var(--on-btn) 16%, transparent); }
+.rdsel button[hidden] { display: none; }
+@keyframes rdpop { from { opacity: 0; transform: translateY(4px) scale(.96); } }
+/* the player: previous, play, next, where it is, the report as a waveform (a tick per section), the time and the speed */
+.rdplay { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; display: flex; align-items: center; gap: 12px; height: 64px; padding: 0 18px;
+  border-top: 1px solid var(--line2); background: color-mix(in srgb, var(--bg) 96%, transparent); backdrop-filter: blur(6px); font-size: 13.5px; }
+.rdplay[hidden] { display: none; }
+.rdplay .ib { width: 34px; height: 34px; color: var(--ink); }
+.rdplay .ib.pp { width: 40px; height: 40px; border-radius: 50%; background: var(--btn); color: var(--on-btn); }
+.rdplay .ib.pp:hover { opacity: .88; }
+.rdpnow { display: grid; width: 220px; min-width: 0; font-size: 15px; line-height: 1.3; }
+.rdpnow b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rdpnow small { font-size: 13.5px; color: var(--ink2); }
+.rdwave { position: relative; flex: 1; min-width: 0; height: 34px; display: flex; align-items: center; gap: 2px; cursor: pointer; border-radius: 4px; }
+.rdwave:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.rdwave i { flex: 1; min-width: 1px; background: var(--line); border-radius: 1px; }
+.rdwave i.done { background: var(--ink); }
+.rdwave .tick { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--ink2); opacity: .4; pointer-events: none; }
+.rdtime { width: 96px; text-align: right; font: 13.5px var(--mono); color: var(--ink2); font-variant-numeric: tabular-nums; }
+.rdspeed { min-width: 46px; height: 28px; padding: 0 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); color: var(--ink); font: 500 13.5px var(--mono); cursor: pointer; }
+.rdpmsg { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.rdpmsgt.working { color: var(--amber); }
+.rdpmsgt.dim { color: var(--ink2); }
+/* a word flying to the face it went to */
+.flychip { position: fixed; left: 0; top: 0; z-index: 80; padding: 2px 8px; border-radius: 6px; background: var(--btn); color: var(--on-btn); font: 13.5px var(--sans); pointer-events: none; white-space: nowrap; }
+.yq-note { margin-top: 8px; }
+.yq-note p { margin: 4px 0 0; }
+@media (max-width: 1100px) {
+  .rdgrid { grid-template-columns: 0 minmax(0, 1fr) 280px; }
+  .rdgrid.nomargin { grid-template-columns: 0 minmax(0, 1fr) 0; }
+  .rdgrid > .rdtoc { visibility: hidden; padding: 0; border: 0; }
+  .rdpnow { width: 160px; }
+}
+/* a phone: the report alone; the notes open as a sheet from the note icon (its count on it); the player stays at the bottom */
+@media (max-width: 760px) {
+  .rdbar { padding: 0 6px; gap: 0; }
+  .rdcrumb .rdnb, .rdcrumb .k { display: none; }
+  .rdver { max-width: 34px; padding: 0 8px; border: 0; } .rdvert { display: none; }
+  .rdbadge { display: block; }
+  .rdbadge[hidden] { display: none; }
+  .rdgrid, .rdgrid.notoc, .rdgrid.nomargin { display: block; }
+  .rdtoc { display: none; }
+  .rdbody { padding: 22px 18px 96px; }
+  .rdmargin { display: none; }
+  .rdmargin.open { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 7; max-height: 72vh; overflow: auto; justify-content: flex-start; padding: 14px 16px 18px;
+    border: 0; border-top: 1px solid var(--line); border-radius: 12px 12px 0 0; background: var(--bg); box-shadow: 0 -10px 30px rgba(31, 35, 40, .18); visibility: visible; }
+  .reader.sheeted::before { content: ""; position: fixed; inset: 0; z-index: 6; background: rgba(15, 17, 20, .32); }
+  .rdmhead { display: flex; align-items: center; justify-content: space-between; font-size: 15px; }
+  .rdnotes { display: grid; gap: 10px; height: auto !important; }
+  .rdmnote { position: static; animation: none; }
+  .rdsend { position: static; }
+  .rdplay { gap: 6px; padding: 0 8px; height: 60px; }
+  .rdpnow { display: none; }
+  .rdtime { width: auto; }
+  .reader.playing-bar .rdgrid { padding-bottom: 68px; }
+}
+@media print { .rdtoc, .rdmargin, .rdsel, .rdplay, .rdsays { display: none !important; } .rdgrid { display: block; } .rdbody .rdnow { background: none; box-shadow: none; } }
 .rdmade { display: flex; align-items: center; gap: 10px; margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line2); font: 13.5px/1.4 var(--sans); color: var(--ink2); }
 .rdmade a { color: var(--ink); text-decoration: none; font-weight: 600; }
 .rdmade .dim { margin-left: auto; }
@@ -1628,10 +1785,29 @@ table.t.newteam td { vertical-align: middle; }
 .rdfig figcaption { margin-top: 6px; font: 13.5px/1.45 var(--sans); color: var(--ink2); }
 @media print { .rdfig { break-inside: avoid; } }
 @media print { body:has(> .reader) > :not(.reader) { display: none !important; } .reader { position: static; overflow: visible; }
-  .rdbar { display: none; } .rdbody { margin: 0; max-width: none; } }
+  .rdbar { display: none; } .rdbody { margin: 0; max-width: none; padding: 0; } }
 .shh { font: 600 15px/1.3 var(--sans); margin: 6px 0 0; }
 .rdask { margin: 18px 0 0; font: 15px/1.4 var(--sans); }
 @media print { .rdask { display: none; } }
+/* a result that held up: its number, large, on a bar from where it was, and its stamp; when it arrives, it moves once */
+.vhead { position: relative; display: grid; gap: 4px; max-width: 440px; margin: 26px 0 6px; padding-right: 120px; }
+.vnum { display: flex; align-items: baseline; gap: 8px; }
+.vbig { font: 400 32px/1.1 var(--serif); font-variant-numeric: tabular-nums; border-radius: 6px; padding: 0 2px; margin-left: -2px; }
+.vmetric { font-size: 13.5px; color: var(--ink2); }
+.vfill { position: relative; height: 4px; margin: 8px 0 4px; border-radius: 2px; background: var(--line2); }
+.vfill i { position: absolute; inset: 0 auto 0 0; border-radius: 2px; background: var(--green); transform-origin: left; }
+.vwas { position: absolute; top: -3px; width: 2px; height: 10px; margin-left: -1px; background: var(--ink2); }
+.vscale { display: flex; justify-content: space-between; font: 13.5px var(--mono); color: var(--ink2); }
+.vstamp { position: absolute; right: 0; top: 2px; display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border: 2px solid var(--green); border-radius: 4px;
+  color: var(--green); font: 600 15px var(--sans); transform: rotate(-4deg); background: var(--bg); }
+.vmoon { position: absolute; left: 0; top: 0; z-index: 3; width: 26px; height: 26px; color: var(--ink); pointer-events: none; }
+.vmoon svg { display: block; }
+.vtrail { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: visible; color: var(--ink2); pointer-events: none; }
+@media (prefers-reduced-motion: reduce) {
+  .eq i, .eqbars i, .rdmnote, .rdsel { animation: none !important; }
+  .btn, .ib, .tool, .rdbody > p, .rdbody li { transition: none !important; }
+  .btn:active:not(:disabled), .tool:active:not(:disabled), .ib:active:not(:disabled) { transform: none; }
+}
 .fbtext { white-space: pre-wrap; min-width: 320px; }
 .fbwho { white-space: nowrap; }
 tr.fbnew td { font-weight: 600; }

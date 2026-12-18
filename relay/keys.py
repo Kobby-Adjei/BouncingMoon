@@ -9,7 +9,8 @@ What Keys shows, for each: whether it's added, when the company last took it (sa
 work, what uses it (its person's agents on that company, the notebooks they head whose runs call it or that run in the
 cloud), and the last 4 characters when the key is long enough to keep them. Never the key: not here, not in a log.
 
-A data source's key (Freesound) lets agents in the notebooks this person heads search and fetch its clips.
+A data source's key (Freesound) lets agents in the notebooks this person heads search and fetch its clips. A voice key
+(ElevenLabs) reads a notebook's report aloud to this person (report.py): only theirs, never the hub's.
 
 A person may keep several keys of one provider (up to 20; several model servers too). They are tried in the person's
 order: what used one key always uses the first, and an agent on an own server names its server's key. Nothing switches
@@ -55,13 +56,17 @@ KEYS = [
     # a data source's key: agents in the notebooks this person heads search and fetch with it (research.py)
     {"id": "freesound", "name": "Freesound", "about": "sound clips for your notebooks", "vault": "data-freesound", "provider": None,
      "data": "freesound", "host": "freesound.org", "where": "freesound.org/apiv2/apply (the Client secret/API key column)"},
+    # a voice: the notebook's report read aloud to this person, on their own ElevenLabs account (report.py). Never the hub's
+    {"id": "elevenlabs", "name": "ElevenLabs", "about": "reads reports aloud", "vault": "voice-elevenlabs", "provider": None,
+     "voice": "elevenlabs", "host": "api.elevenlabs.io", "where": "elevenlabs.io → Developers → API keys (with Text to Speech access)"},
 ]
 BY_ID = {k["id"]: k for k in KEYS}
 
 
 def section(k: dict) -> str:
-    """Where a provider sits in Keys: ai (the AI companies), servers (own model servers), cloud, data."""
-    return "servers" if k["provider"] == "own" else "ai" if k["provider"] else "data" if k.get("data") else "cloud"
+    """Where a provider sits in Keys: ai (the AI companies), servers (own model servers), cloud, data, voice."""
+    return "servers" if k["provider"] == "own" else "ai" if k["provider"] else "data" if k.get("data") else \
+        "voice" if k.get("voice") else "cloud"
 
 
 def find(kid: str) -> Optional[dict]:
@@ -91,6 +96,10 @@ def data_key_in(body) -> str:
 
 def check_data_key(k: dict, secret: str) -> None:
     """The data source takes the key, or SourceError says why (never with the key in it)."""
+    if k.get("voice") == "elevenlabs":
+        from . import report
+        report.check_key(secret)
+        return
     if k.get("cloud") == "hf":
         from . import hfjobs
         hfjobs.check(secret)
@@ -125,6 +134,8 @@ class Keys:
         (agents pinned to it use it); `first`: it is the person's first of its kind, which unpinned agents and the
         notebooks' runs use."""
         agents, labs = [], []
+        if k.get("voice"):                          # reads reports aloud to this person, when they press Listen
+            return {"agents": [], "notebooks": [], "words": "Reads reports aloud to you" if name else "Nothing uses it yet"}
         if k.get("data"):                           # notebooks this person heads whose agents fetched from this source
             has = c.execute("SELECT 1 FROM sqlite_master WHERE name='file_sources'").fetchone()
             labs = [r["name"] for r in c.execute("SELECT DISTINCT l.name FROM labs l JOIN file_sources s ON s.lab=l.id "
@@ -180,7 +191,7 @@ class Keys:
             out["where"] = PROVIDERS[k["provider"]]["where"]
             if k.get("save"):                         # an own model server: saved with its address; Keys shows its host
                 out["save"], out["host"] = k["save"], ((s.get("hosts") or [None])[0] if s else None)
-        elif k.get("data") or k.get("cloud"):
+        elif k.get("data") or k.get("cloud") or k.get("voice"):
             out["where"], out["save"] = k["where"], f"/me/keys/{k['id']}"
         else:
             out["where"] = "modal.com → Settings → API tokens"
@@ -238,7 +249,7 @@ class Keys:
         """The provider takes the key, or the error says why (HostedError, SandboxError, SourceError; never the key)."""
         if k["provider"]:
             self.hub.hosted.chat(k["provider"]).check_key(secret)
-        elif k.get("data") or k.get("cloud"):
+        elif k.get("data") or k.get("cloud") or k.get("voice"):
             check_data_key(k, secret)
         else:
             self.hub.cloud.Box.check(secret)
@@ -279,7 +290,7 @@ class Keys:
             except HostedError as e:
                 raise KeysError(str(e)) from None
             return host, secret, None
-        if not k["provider"] and not (k.get("data") or k.get("cloud")):         # Modal: a token's id and secret
+        if not k["provider"] and not (k.get("data") or k.get("cloud") or k.get("voice")):         # Modal: a token's id and secret
             from .sandbox import KEY_HOST
             tid, tsec = body.get("token_id"), body.get("token_secret")
             if not (isinstance(tid, str) and isinstance(tsec, str) and tid.strip() and tsec.strip()) or len(tid) + len(tsec) > 400:
@@ -356,7 +367,7 @@ class Keys:
     def save(self, me: str, kid: str, secret: str) -> dict:
         """A data source's key (Freesound), checked with the source first, then sealed in the vault."""
         k = BY_ID.get(kid)
-        if not k or not (k.get("data") or k.get("cloud")):
+        if not k or not (k.get("data") or k.get("cloud") or k.get("voice")):
             raise KeysError(f"No data key called {kid}. AI keys are saved with their company; Modal's with the cloud machine.")
         from .vault import VaultError, scrub
         secret = secret.strip()

@@ -1,7 +1,8 @@
 """Your questions: everything a person asked in one notebook, and where each was answered.
 
-A person asks in two ways: a note on an agent's task (a reply on its cell, a send-back included), or a task they give
-from the Ask box (their words are the task's `what`). The answer to a note is the task's result at the finish that
+A person asks in three ways: a note on an agent's task (a reply on its cell, a send-back included), a task they give
+from the Ask box (their words are the task's `what`), or changes they ask for to the notebook's report (report.py: the
+lead's revision answers it). The answer to a note is the task's result at the finish that
 followed it (its current result, or the earlier result kept when a later send-back came: tasks.back_in), else a quick
 answer the notebook gave in the agent's name (quick.py); a given task's answer is its result. While the task is open,
 or its answer raised a question of the chain that is still being worked on (chain.py), it is being worked on.
@@ -136,6 +137,20 @@ class Questions:
                 x = self.one(w, rows if w is t else said.get(w["id"], []), t["created"], None, chain, runs, fol, seen.get(f"t{t['id']}", since), now)
                 x.update(key=f"t{t['id']}", kind="given", text=clip(t["what"], TEXT_MAX), at=t["created"], read=t["started"], on=None)
                 put(x)
+            # (c) changes the person asked for to the notebook's report (report.py): their words and the sentences they noted,
+            # answered by the lead's revision, the report's next version
+            if c.execute("SELECT 1 FROM sqlite_master WHERE name='report_asks'").fetchone():
+                for a in c.execute("SELECT * FROM report_asks WHERE lab=? AND by=? ORDER BY task", (lid, me)).fetchall():
+                    t = tasks.get(a["task"])
+                    if not t or t["id"] in hidden or t["status"] == "dropped" and not t["result"] and follow(t) is t:
+                        continue
+                    w = follow(t)
+                    notes = json.loads(a["notes"] or "[]")
+                    x = self.one(w, said.get(w["id"], []), t["created"], None, chain, runs, fol, seen.get(f"t{t['id']}", since), now)
+                    words = a["text"] or (f"{len(notes)} note{'' if len(notes) == 1 else 's'} on sentences of the report" if notes else "")
+                    x.update(key=f"t{t['id']}", kind="report", text=clip(words, TEXT_MAX), words=a["text"], notes=notes[:30], at=t["created"],
+                             read=t["started"], on="the report", file=a["file"])
+                    put(x)
             # an agent's question to the person that it went ahead without: kept here too, to answer or change
             for n, rows in said.items():
                 t = tasks.get(n)
