@@ -1221,11 +1221,22 @@ button.lvgo:hover { background: var(--hover); color: var(--ink); }
 @starting-style { .lv.fresh { opacity: 0; } }          /* a line whose words changed fades in: no keyframes of its own */
 @media (prefers-reduced-motion: reduce) { .lv.fresh { transition: none; } }
 .askbar.typing .asklive > .lv:not(.s-goal):not(.s-need) { display: none; }
-/* the box's top layer: the lead's line on where the whole notebook stands, in its voice (serif), over a faint moon surface
-   (craters and grain), with the one decision for you on it; the agents' own lines fold under it, behind their faces */
+/* the box's top layer: the lead's line on where the whole notebook stands, with the one decision for you on it; the
+   agents' own lines fold under it, behind their faces */
 .lv.lvbrief { align-items: center; gap: 10px; min-height: 0; color: var(--ink); }
-.askform > .asklive { margin: -6px -6px 4px -8px; padding: 10px 12px 10px 14px; border-bottom: 1px solid var(--line2); border-radius: 6px 6px 0 0; background: radial-gradient(circle at 12% 70%, color-mix(in srgb, var(--ink) 3.5%, transparent) 0 21px, color-mix(in srgb, var(--ink) 7%, transparent) 21px 22px, transparent 23px), radial-gradient(circle at 34% 22%, color-mix(in srgb, var(--ink) 3.0%, transparent) 0 8px, color-mix(in srgb, var(--ink) 6%, transparent) 8px 9px, transparent 10px), radial-gradient(circle at 58% 78%, color-mix(in srgb, var(--ink) 3.0%, transparent) 0 13px, color-mix(in srgb, var(--ink) 6%, transparent) 13px 14px, transparent 15px), radial-gradient(circle at 76% 30%, color-mix(in srgb, var(--ink) 3.0%, transparent) 0 5px, color-mix(in srgb, var(--ink) 6%, transparent) 5px 6px, transparent 7px), radial-gradient(circle at 88% 64%, color-mix(in srgb, var(--ink) 2.5%, transparent) 0 17px, color-mix(in srgb, var(--ink) 5%, transparent) 17px 18px, transparent 19px), radial-gradient(circle at 47% 40%, color-mix(in srgb, var(--ink) 3.0%, transparent) 0 2px, color-mix(in srgb, var(--ink) 6%, transparent) 2px 3px, transparent 4px), radial-gradient(circle at 22% 18%, color-mix(in srgb, var(--ink) 3.0%, transparent) 0 3px, color-mix(in srgb, var(--ink) 6%, transparent) 3px 4px, transparent 5px), radial-gradient(color-mix(in srgb, var(--ink) 5%, transparent) .6px, transparent 1px) 0 0 / 5px 5px, radial-gradient(color-mix(in srgb, var(--ink) 4%, transparent) .6px, transparent 1px) 2px 3px / 7px 7px; }
-.askform > .asklive .lv.lvagent { padding-left: 2px; }
+/* the line over the box: the lead's word on the left, where this goes on the right; plain paper, nothing drawn behind it */
+.askhead { display: flex; align-items: flex-start; gap: 0 14px; min-width: 0; }
+.askhead > .asklive { flex: 1 1 auto; min-width: 0; }
+.askhead > .askfoot { flex: none; max-width: 60%; min-height: 28px; margin-left: auto; }
+.askhead > .askfoot .askor, .askhead > .askfoot button.asktxt { flex: none; overflow: visible; }
+.askhead > .asklive { overflow: hidden; }
+/* replying on a cell, or its question closed: the line over the box says only that */
+.askhead:has(.askreply, .askclosed) > .asklive { display: none; }
+.askhead:has(.askreply, .askclosed) > .askfoot { flex: 1 1 auto; max-width: 100%; margin-left: 0; }
+.askhead:has(> .asklive > .lv:not([hidden])) { margin: -6px -6px 4px -8px; padding: 10px 12px 10px 14px; border-bottom: 1px solid var(--line2); border-radius: 6px 6px 0 0; }
+.askhead:not(:has(> .asklive > .lv:not([hidden]), .askto:not(:empty), .jumpnow:not([hidden]))) { display: none; }
+.askhead > .asklive .lv.lvagent { padding-left: 2px; }
+@media (max-width: 760px) { .askhead { flex-wrap: wrap; } .askhead > .askfoot { flex: 1 1 100%; min-height: 0; margin-left: 0; } }
 .lvbrief .lvline { flex: 0 1 auto; gap: 6px; cursor: default; align-items: baseline; }
 .lvbrief .lvt { font-size: 15px; line-height: 1.4; white-space: nowrap; }
 .lvbrief .lvgoal { flex: none; font-size: 15px; }

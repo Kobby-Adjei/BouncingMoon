@@ -898,6 +898,76 @@ def _node(script):
     return json.loads(out.stdout)
 
 
+def _cut_js(js, start, end="\n}\n"):
+    a = js.index(start)
+    return js[a:js.index(end, a) + len(end)]
+
+
+def test_only_a_leading_at_name_says_who_the_ask_box_sends_to():
+    """An @name counts as the recipient only when it opens the message; one mid-sentence, in a code block or on an
+    indented line is part of what is said."""
+    js, _ = app_files()
+    got = _node(_cut_js(js, "function mentioned(text)") + r"""
+function memberBy(w) { return ["claudebob", "codexdoubter"].includes(w) ? w : null; }
+const r = (t) => mentioned(t);
+console.log(JSON.stringify({
+  lead: r("@codexdoubter please rerun it"),
+  blank_lines: r("\n\n@claudebob go"),
+  mid: r("tell @codexdoubter to rerun it"),
+  fence: r("```\n@claudebob\n```\nfix this"),
+  indented: r("    @claudebob = 1"),
+  stranger: r("@nobody hi"),
+  alone: r("@claudebob"),
+}));
+""")
+    assert got["lead"] == {"to": "codexdoubter", "what": "please rerun it"}
+    assert got["blank_lines"] == {"to": "claudebob", "what": "go"}
+    assert got["mid"] == {"to": None, "what": "tell @codexdoubter to rerun it"}
+    assert got["fence"]["to"] is None and got["indented"]["to"] is None and got["stranger"]["to"] is None
+    assert got["alone"] == {"to": "claudebob", "what": ""}
+
+
+def test_a_reply_whose_question_closed_waits_for_its_own_press():
+    """Answer opened, then the question closed while the person typed: the composer says so and Enter alone never sends
+    the finished task back; Send as a note does."""
+    js, _ = app_files()
+    got = _node(_cut_js(js, "function pinnedAsk()") + _cut_js(js, "const closedHold", ";\n") + r"""
+const ME = { handle: "kobby" }, ui = { reply: null }, askState = { pin: { cid: "t5", qid: 9 } };
+const mayReply = () => true, openAsks = (c) => (c.thread || []).filter((x) => x.kind === "ask" && x.open);
+let NB = { cells: [{ id: "t5", task: 5, by: "claudebob", status: "working", thread: [{ id: 9, kind: "ask", open: true, to: "kobby", at: 1 }] }] };
+const open_ = pinnedAsk();
+NB.cells[0].status = "done"; NB.cells[0].thread[0].open = false;
+const shut = pinnedAsk();
+console.log(JSON.stringify({ open: open_.closed, shut: shut.closed, key: shut.key,
+  hold: closedHold(shut, null), pressed: closedHold(shut, shut.key), hold_open: closedHold(open_, null) }));
+""")
+    assert got == {"open": False, "shut": True, "key": "rt5", "hold": True, "pressed": False, "hold_open": False}
+    assert 'onclick: () => { askState.closedOk = w.key; go(); } }, "Send as a note")' in js
+    assert "if (closedHold(w, askState.closedOk))" in js
+
+
+def test_replying_with_an_at_name_hands_the_task_over():
+    """Replying on a task with @another agent first gives the task to that agent with the words, even though the reply
+    pins the task: the pinned answer never swallows the mention."""
+    js, _ = app_files()
+    assert "hand = handTo(m.to), w = hand ? null : r.answer" in js
+    assert "hand = handTo(m.to), w = hand ? null : r0.answer" in js
+    assert "!w && handTo(" not in js
+
+
+def test_the_timed_read_is_a_safety_net_while_the_live_channel_answers():
+    """While /changes answers, the notebook is read on a timer once a minute, or every 20 s only while work runs and the
+    channel has been silent over 20 s; a hidden tab reads nothing on a timer."""
+    js, _ = app_files()
+    got = _node(_cut_js(js, "function readWait(") + r"""
+const w = (o) => readWait({ hidden: false, ok: true, busy: false, quiet: 0, sinceChange: 999999, ...o });
+console.log(JSON.stringify([w({}), w({ busy: true, quiet: 5000 }), w({ busy: true, quiet: 25000 }), w({ hidden: true, busy: true, quiet: 99999 }),
+  w({ ok: false, busy: true }), w({ ok: false, sinceChange: 1000 }), w({ ok: false }), w({ ok: false, hidden: true })]));
+""")
+    assert got == [60000, 60000, 20000, None, 2000, 4000, 20000, None]
+    assert "lastNews = Date.now();" in js
+
+
 def test_the_ask_box_answers_only_a_recent_question_on_screen_or_one_you_chose():
     """An old question nobody remembers is never where "what's next?" lands: the box answers a waiting task only when its
     question is recent (two hours) and on screen, or Reply/Answer was pressed on it; a status question always goes to the
@@ -1036,7 +1106,7 @@ def test_what_the_qa_pass_found_stays_fixed_in_the_app():
     """Live state is fresh, the jump pill covers nothing, a finger gets 44px, and the smaller fixes stay."""
     js, html = app_files()
     # fresher: every 2 s while something runs, 4 s for a minute after a change; Files reloads when opened; a sheet refreshes
-    assert "busy() ? 2000 : Date.now() - lastChange < 60000 ? 4000 : 20000" in js
+    assert "return busy ? 2000 : sinceChange < 60000 ? 4000 : 20000;" in js
     assert 'if (id === "files" && ui.side === "files" && LAB) loadFiles(LAB);' in js and "if (run && LAB) await refresh(true); d.close();" in js and "if (ok) refresh(true);" not in js
     # the pill sits in the Ask box's bottom line, or floats lifted clear of anything it would cover
     assert 'askNode.querySelector(".askfoot")' in js and "function coversSomething(el)" in js and ".jumpnow.inbar { position: static;" in html
@@ -1110,7 +1180,7 @@ def test_the_ask_box_is_plain_and_says_where_it_goes_in_one_line():
     for gone in ("(Enter sends)", "A yes goes ahead", "as a new task instead", "Send as a new ask instead", "(@ to choose)", "Enter sends · Shift+Enter, a new line\" }"):
         assert gone not in box, gone
     assert 'ta.placeholder = w ? (matchMedia("(max-width: 760px), (max-height: 500px)").matches ? `Reply to ${nm(w.c.by)}…` : waits(w) ? "Your answer…" : "Reply…") : "Ask or tell…";' in box
-    assert 'h("div", { class: "askfoot" }, toLine), h("div", { class: "askrow" }, whoSlot, at, ta, send)' in box          # the line sits above the box, face chip on the row's left
+    assert 'h("div", { class: "askhead" }, lines, h("div", { class: "askfoot" }, toLine)), ideaLine, h("div", { class: "askrow" }, whoSlot, at, ta, send)' in box          # the line sits above the box, face chip on the row's left
     foot = html[html.index("\n.askfoot {"):html.index("\n", html.index("\n.askfoot {") + 1)]
     assert "flex-wrap: nowrap" in foot and "white-space: nowrap" in foot and "overflow: hidden" in foot             # one line, never more
     assert ".asktxt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }" in html
@@ -1492,7 +1562,7 @@ def test_pr3_cells_hover_tools_and_cuts():
     assert "class: \"askwho\"" in js and ".askwho {" in html
     # broken cell containment and Cut 1 / Cut 8
     assert "function brokenCell(id, n, e)" in js and 'const drawn = (id, fn) => { try { return fn(); } catch (e) { return brokenCell(id, null, e); } };' in js
-    assert "document.hidden ? 60000 : changesOk ? (busy() ? 20000 : 60000)" in js and 'addEventListener("offline"' in js
+    assert "readWait({ hidden: document.hidden, ok: changesOk, busy: busy()" in js and 'addEventListener("offline"' in js
     assert "function download(" not in js and "function modelSheet(" not in js and "ICON.stop" not in js
     from relay import experiments
     assert 'self.hub.lab_changed(c, r["thread"])' in open(experiments.__file__).read()

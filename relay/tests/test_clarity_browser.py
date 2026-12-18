@@ -68,13 +68,19 @@ def test_where_you_are_one_reply_box_and_plain_words():
             heads = pg.eval_on_selector_all("#c-where .wcol h3", "hs => hs.map(h => h.textContent)")
             assert heads[0] == "Now" and heads[1].startswith("Done in") and heads[2] == "Waits on you", heads
             now = pg.text_content('#c-where [data-where="now"]')
-            assert "Working" in now and "codexdoubter" in now and "Check the plan" in now, now
+            assert "Working" in now and "codexdoubter is checking the plan's pass rule" in now and "rule." not in now, now
             assert "1 of 2" in pg.text_content('#c-where [data-where="done"]')
             you = pg.text_content('#c-where [data-where="you"]')
             assert "thing" in you and "claudebob" in you, you
             assert pg.locator('#c-where [data-where="you"] .dot.s-wait').count() == 1
             # work going on says what runs and that nothing waits on it
             assert "you can keep working" in pg.text_content(f"#c-t{m}"), pg.text_content(f"#c-t{m}")
+            # papers say Read once; the composer is one line over the box, with nothing drawn behind it
+            line = pg.eval_on_selector(".askhead", """h => { const live = h.querySelector('.asklive'), foot = h.querySelector('.askfoot'), r = (e) => e.getBoundingClientRect();
+              return { bg: getComputedStyle(h).backgroundImage + getComputedStyle(live).backgroundImage, same: !foot.offsetHeight || Math.abs(r(foot).top - r(live).top) < 12,
+                       rows: [...h.closest('form').children].filter((e) => e.offsetHeight).length }; }""")
+            assert "gradient" not in line["bg"] and line["same"] and line["rows"] == 2, line
+            assert "or on its work" not in pg.text_content("#c-ask")
             # no button that only says Go
             labels = pg.eval_on_selector_all("#app button", "bs => bs.map(b => b.textContent.trim())")
             assert "Go" not in labels, labels
