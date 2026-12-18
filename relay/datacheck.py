@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import array
 import base64
+import contextlib
 import json
 import math
 import os
@@ -655,48 +656,69 @@ class DataChecks:
             if not f or f["revoked"]:
                 raise DataCheckError(f"{mid} isn't one of this lab's files. Its files are listed by lab_files.")
             name = f["name"] or mid
-            path = hub.files.blob(hub.files.row(mid)["artifact"])
-            if not path:
+            art = hub.files.row(mid)["artifact"]
+            path = hub.files.blob(art)
+            ptr = None if path else hub.files.pointer(art)       # a model file kept on Hugging Face
+            if not path and not ptr:
                 out.append(f"{name}: it has no content BouncingMoon can read.")
                 continue
-            if os.path.getsize(path) > SIZE_MAX:
+            if (os.path.getsize(path) if path else ptr["size"]) > SIZE_MAX:
                 out.append(f"{name}: it's over {SIZE_MAX // 2 ** 20} MB, more than inspect_data opens. Measure it with run_code.")
                 continue
-            if is_audio(name) or (not is_table(name) and self._sniff_audio(path)):
-                r = inspect_audio(path)
-                png = r.pop("png", None)
-                words = audio_words(name, r)
-                image = None
-                if png and not r.get("error"):
-                    image = self._keep_image(me, lab, task, mid, name, png)
-                    if image:
-                        words += f"\nSpectrogram: {os.path.splitext(name)[0]}.spectrogram.png ({image}), in the lab's files."
-                self._record(me, lab, task, mid, "audio" if not r.get("error") else "error", r, image, words)
-            elif is_table(name):
-                from .research import ResearchError, profile, profile_text
-                with open(path, "rb") as fh:
-                    data = fh.read(SIZE_MAX)
-                try:
-                    p = profile(data, name)
-                    words = profile_text(p)
-                    self._record(me, lab, task, mid, "table", {k: p[k] for k in ("rows", "columns", "duplicates", "truncated")}, None, words)
-                except ResearchError as e:
-                    words = f"{name}: {e}"
-                    self._record(me, lab, task, mid, "error", {"error": str(e)}, None, words)
-                except Exception:
-                    words = f"{name}: it couldn't be read as a table."
-                    self._record(me, lab, task, mid, "error", {"error": "unreadable"}, None, words)
-            elif is_data(name):
-                r = inspect_other(path, name)
-                words = other_words(name, r)
-                self._record(me, lab, task, mid, "error" if r.get("error") else "file", r, None, words)
-            else:
-                words = (f"{name}: inspect_data reads audio ({', '.join(e.strip('.') for e in AUDIO_EXT[:6])}…), tables "
-                         "(csv, tsv, jsonl, json) and data files (" + ", ".join(e.strip(".") for e in OTHER_EXT) + "). "
-                         "Look at other files with run_code.")
+            with contextlib.ExitStack() as held:
+                if ptr:                                          # fetched from its commit and checked, for this look only
+                    from .files import FileError
+                    from .remote import RemoteError
+                    try:
+                        path = held.enter_context(hub.files.local(art, SIZE_MAX))
+                    except (RemoteError, FileError) as e:
+                        out.append(f"{name}: " + ("Hugging Face didn't answer, so it couldn't be opened. Try again in a few minutes."
+                                                  if getattr(e, "down", False) else str(e)))
+                        continue
+                words = self._inspect_one(me, lab, task, mid, name, path)
             with hub.store.ro() as c:
                 o = self.origin(c, lab["id"], mid, name, f["created_by"], *self._lab_row(c, lab["id"], mid))
             out.append(words + f"\nSource: {o['words']}.")
+        return self._inspected(me, lab, task, ids, out)
+
+    def _inspect_one(self, me, lab, task, mid, name, path) -> str:
+        """One file measured and its check recorded: the words said about it."""
+        if is_audio(name) or (not is_table(name) and self._sniff_audio(path)):
+            r = inspect_audio(path)
+            png = r.pop("png", None)
+            words = audio_words(name, r)
+            image = None
+            if png and not r.get("error"):
+                image = self._keep_image(me, lab, task, mid, name, png)
+                if image:
+                    words += f"\nSpectrogram: {os.path.splitext(name)[0]}.spectrogram.png ({image}), in the lab's files."
+            self._record(me, lab, task, mid, "audio" if not r.get("error") else "error", r, image, words)
+        elif is_table(name):
+            from .research import ResearchError, profile, profile_text
+            with open(path, "rb") as fh:
+                data = fh.read(SIZE_MAX)
+            try:
+                p = profile(data, name)
+                words = profile_text(p)
+                self._record(me, lab, task, mid, "table", {k: p[k] for k in ("rows", "columns", "duplicates", "truncated")}, None, words)
+            except ResearchError as e:
+                words = f"{name}: {e}"
+                self._record(me, lab, task, mid, "error", {"error": str(e)}, None, words)
+            except Exception:
+                words = f"{name}: it couldn't be read as a table."
+                self._record(me, lab, task, mid, "error", {"error": "unreadable"}, None, words)
+        elif is_data(name):
+            r = inspect_other(path, name)
+            words = other_words(name, r)
+            self._record(me, lab, task, mid, "error" if r.get("error") else "file", r, None, words)
+        else:
+            words = (f"{name}: inspect_data reads audio ({', '.join(e.strip('.') for e in AUDIO_EXT[:6])}…), tables "
+                     "(csv, tsv, jsonl, json) and data files (" + ", ".join(e.strip(".") for e in OTHER_EXT) + "). "
+                     "Look at other files with run_code.")
+        return words
+
+    def _inspected(self, me: str, lab: dict, task: Optional[int], ids: list, out: list) -> str:
+        hub = self.hub
         text = "\n\n".join(out)
         self.changed(lab["id"])
         prov = getattr(hub, "provenance", None)

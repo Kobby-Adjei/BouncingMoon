@@ -26,11 +26,15 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.parse
 import uuid
+from contextlib import contextmanager
 from typing import Callable, Optional
 
 from fastapi import Depends, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
+
+from . import remote
 
 LINK_SECONDS = 7 * 86400          # a signed link to a file's bytes works this long (a runner fetching a run's inputs)
 PREVIEW_PX = 1568                 # the longest side of an image an agent looks at
@@ -298,6 +302,14 @@ def room(path: str, nbytes: int, keep: float = None) -> bool:
     return free - max(nbytes, 0) >= (KEEP_FREE if keep is None else keep) * total
 
 
+def _sha256_of(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
 class Files:
     def __init__(self, store, secret: str, threads: bool = True, public_url: Optional[str] = None,
                  now: Callable[[], float] = time.time, log=print, idle_seconds: float = 300):
@@ -312,6 +324,8 @@ class Files:
         self.in_a_lab: Optional[Callable] = None     # (db, who, file id) -> is it in a lab `who` can see?
         self.scope_live: Optional[Callable] = None   # (scope) -> is the shared page that issued a link still shared? (share.py)
         self.lock = threading.Lock()
+        self._cache_mu = threading.Lock()            # the small pointers' copies (local)
+        self._writing = 0                            # bytes of pointer copies being written now (local)
         self.thread: Optional[threading.Thread] = None
         self.wake = threading.Event()
         self.tmp = os.path.join(store.tmp, "media")
@@ -408,6 +422,15 @@ class Files:
             shutil.copyfile(src, dest)
         self._import_row(aid, name, by, mime, os.path.getsize(dest), meta or {}, kind, parent)
         return aid
+
+    def keep_pointer(self, name: str, by: str, mime: str, ptr: dict) -> tuple:
+        """A file whose bytes stay at their source (remote.py): a stored file of this import's own, like keep_import,
+        with its size and sha256, but no bytes on this disk. (artifact id, size)."""
+        ptr = remote.make(ptr["repo"], ptr["commit"], ptr["path"], ptr["size"], ptr["sha256"])
+        aid = "imp_" + uuid.uuid4().hex
+        self._import_row(aid, name, by, mime, ptr["size"], {"sha256": ptr["sha256"], "from": remote.url_of(ptr), "remote": ptr},
+                         kind=remote.KIND)
+        return aid, ptr["size"]
 
     def _store(self, path: str, name: str, by: str, parent: Optional[str], kind: str, mime: str) -> tuple:
         h, size = hashlib.sha256(), 0
@@ -517,6 +540,130 @@ class Files:
             return None
         p = self.store.blob_path(artifact)
         return p if os.path.exists(p) else None
+
+    def pointer(self, artifact: Optional[str]) -> Optional[dict]:
+        """Where a stored file's bytes are when they aren't on this disk (a model's weights on Hugging Face), or None."""
+        if not artifact:
+            return None
+        with self.store.ro() as c:
+            a = c.execute("SELECT kind, meta FROM artifacts WHERE id=?", (artifact,)).fetchone()
+        return remote.of_meta(a["meta"]) if a and a["kind"] == remote.KIND else None
+
+    @contextmanager
+    def local(self, artifact: Optional[str], max_bytes: Optional[int] = None):
+        """A path to a stored file's bytes on this disk while the block runs: its own copy, or for a file kept at its
+        source (a pointer) a copy streamed from there and checked against its sha256, then gone again. A small pointer's
+        copy is kept a while (remote.CACHE_MAX in all, oldest used first out), so reading it again doesn't fetch it.
+        `max_bytes`: a pointer bigger than this isn't fetched (FileError). remote.RemoteError when its source fails."""
+        path = self.blob(artifact)
+        if path:
+            os.makedirs(self.tmp, exist_ok=True)
+            mine = os.path.join(self.tmp, f"work_local_{uuid.uuid4().hex}")
+            try:
+                os.link(path, mine)                       # its own name: an eviction meanwhile can't take the bytes away
+            except FileNotFoundError:
+                path = None                               # just turned into a pointer: streamed below instead
+            except OSError:
+                yield path                                # another disk: as before
+                return
+            if path:
+                try:
+                    yield mine
+                finally:
+                    if os.path.exists(mine):
+                        os.remove(mine)
+                return
+        ptr = self.pointer(artifact)
+        if not ptr:
+            raise FileError("This file has no content on the hub.")
+        if max_bytes is not None and ptr["size"] > max_bytes:
+            raise FileError(f"It's {size_text(ptr['size'])} on Hugging Face, over the {size_text(max_bytes)} the hub "
+                            "fetches to read here.")
+        os.makedirs(self.tmp, exist_ok=True)
+        mine = os.path.join(self.tmp, f"work_remote_{uuid.uuid4().hex}")      # work_: a restart clears it (resume, tidy)
+        try:
+            held = 0
+            try:
+                if not self._from_cache(ptr, mine):       # this reader's own name for a kept copy, else fetched now
+                    with self._cache_mu:                  # copies being written now count together against the room
+                        self.room_for(ptr["size"] + self._writing)
+                        self._writing += ptr["size"]
+                        held = ptr["size"]
+                    with open(mine, "wb") as f:
+                        remote.to_file(ptr, f)
+                    self._cache(ptr, mine)
+            finally:
+                if held:
+                    with self._cache_mu:
+                        self._writing -= held
+            yield mine
+        finally:
+            if os.path.exists(mine):
+                os.remove(mine)
+
+    def _cache_dir(self) -> str:
+        return os.path.join(self.store.dir, "cache", "remote")
+
+    def _from_cache(self, ptr: dict, dest: str) -> bool:
+        """A kept copy of the pointer's bytes, given the name `dest` too (so the cache may drop its own name meanwhile)."""
+        p = os.path.join(self._cache_dir(), ptr["sha256"])
+        with self._cache_mu:
+            try:
+                if os.path.getsize(p) != ptr["size"] or _sha256_of(p) != ptr["sha256"]:
+                    try:
+                        os.remove(p)                      # changed on disk since it was kept: fetched again
+                    except OSError:
+                        pass
+                    return False
+                os.utime(p)                               # used now: the last to go
+                try:
+                    os.link(p, dest)
+                except OSError:
+                    shutil.copyfile(p, dest)
+                return True
+            except OSError:
+                return False
+
+    def _cache(self, ptr: dict, path: str) -> None:
+        """Keep a checked copy of a small pointer's bytes, within remote.CACHE_MAX and the disk's room."""
+        if ptr["size"] > min(remote.CACHE_FILE_MAX, remote.CACHE_MAX):
+            return
+        folder = self._cache_dir()
+        with self._cache_mu:
+            os.makedirs(folder, exist_ok=True)
+            have = []
+            for n in os.listdir(folder):
+                q = os.path.join(folder, n)
+                try:
+                    st = os.stat(q)
+                except OSError:
+                    continue
+                have.append((st.st_mtime, st.st_size, q))
+            total = sum(x[1] for x in have)
+            for _, size, q in sorted(have):               # oldest used first, until the new one fits
+                if total + ptr["size"] <= remote.CACHE_MAX:
+                    break
+                try:
+                    os.remove(q)
+                    total -= size
+                except OSError:
+                    pass
+            if total + ptr["size"] > remote.CACHE_MAX or not room(self.store.dir, ptr["size"]):
+                return
+            dest = os.path.join(folder, ptr["sha256"])
+            try:
+                os.link(path, dest)
+            except FileExistsError:
+                pass
+            except OSError:
+                shutil.copyfile(path, dest)
+
+    def cache_bytes(self) -> int:
+        folder = self._cache_dir()
+        try:
+            return sum(os.path.getsize(os.path.join(folder, n)) for n in os.listdir(folder))
+        except OSError:
+            return 0
 
     def pictures(self, mid: str) -> list:
         """JPEG bytes an agent can look at: the image itself (a plot, a photo), or a document's first page."""
@@ -696,6 +843,13 @@ class Files:
             self._set(mid, status="ready", stage=None, kind=twin["kind"], mime=twin["mime"], digest=twin["digest"],
                       poster=twin["poster"], preview=twin["preview"], artifact=twin["artifact"])
             return
+        ptr = self.pointer(artifact)
+        if ptr:                                          # its bytes stay at their source: a download, never read here
+            with self.store.ro() as c:
+                a = c.execute("SELECT mime FROM artifacts WHERE id=?", (artifact,)).fetchone()
+            self._set(mid, status="ready", stage=None, kind="file", mime=(a and a["mime"]) or "application/octet-stream",
+                      size=ptr["size"], digest=json.dumps({"note": "kept as a download"}))
+            return
         src = self.store.blob_path(artifact)
         self._set(mid, stage="checking")
         info = sniff(src)
@@ -780,13 +934,18 @@ HEADERS = {"Content-Security-Policy": "default-src 'none'; frame-ancestors 'none
            "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "no-referrer", "Cache-Control": "private, max-age=3600"}
 
 
-def send(files: Files, r, inline: bool = False) -> FileResponse:
+def send(files: Files, r, inline: bool = False, busy: int = 503):
     """A file's own bytes (a photo: the copy without location data). Pictures carry their real type; anything
-    else is a plain download, never shown inline: a file could be a web page."""
+    else is a plain download, never shown inline: a file could be a web page. A file kept at its source (a model's
+    weights on Hugging Face) is streamed from there and checked on the way (send_remote); `busy`: the status when its
+    source doesn't answer (a runner waits and asks again on 409)."""
     if r["status"] not in ("ready", "failed") and r["kind"] in (None, "image"):
         raise HTTPException(409, "Still being read. Try again in a moment.")
     path = files.blob(r["artifact"])
     if not path:
+        ptr = files.pointer(r["artifact"])
+        if ptr:
+            return send_remote(ptr, r["name"] or "file", busy)
         raise HTTPException(404, "not found")
     with files.store.ro() as c:
         a = c.execute("SELECT mime, meta FROM artifacts WHERE id=?", (r["artifact"],)).fetchone()
@@ -795,6 +954,21 @@ def send(files: Files, r, inline: bool = False) -> FileResponse:
     return FileResponse(path, media_type=mime if mime in EXACT_TYPES else "application/octet-stream",
                         filename=r["name"] or "file", content_disposition_type="inline" if shown else "attachment",
                         headers={**HEADERS, **digest_header(r["artifact"], a["meta"] if a else None)})
+
+
+def send_remote(ptr: dict, name: str, busy: int = 503) -> StreamingResponse:
+    """A pointer's bytes, streamed from its source with no copy kept here. Its length is said up front and its last part
+    is sent only once the whole file hashed to the sha256 recorded: on a mismatch (or a source that stops part-way) the
+    reply stops short, so the reader sees a failed download, never wrong bytes."""
+    try:
+        body = remote.open_stream(ptr)
+    except remote.RemoteError as e:
+        raise HTTPException(busy if e.down else 502, str(e), headers={"Retry-After": "30"} if e.down else None) from None
+    quoted = urllib.parse.quote(name)
+    disp = f"attachment; filename*=utf-8''{quoted}" if quoted != name else f'attachment; filename="{name}"'
+    return StreamingResponse(body, media_type="application/octet-stream", headers={
+        **HEADERS, "Content-Length": str(ptr["size"]), "Content-Disposition": disp,
+        "Digest": "sha-256=" + base64.b64encode(bytes.fromhex(ptr["sha256"])).decode()})
 
 
 def digest_header(aid: str, meta=None) -> dict:
@@ -861,4 +1035,4 @@ def mount(app, hub, files: Files) -> None:
             raise HTTPException(404, "not found") from None
         except TimeoutError:
             raise HTTPException(410, "This link has expired.") from None
-        return send(files, r)
+        return send(files, r, busy=409)               # a runner waits and asks again on 409 (cli.py)

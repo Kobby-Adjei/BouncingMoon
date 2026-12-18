@@ -12,7 +12,7 @@ from fastapi import Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 
-from . import notebook, receipt
+from . import notebook, receipt, remote
 from .files import FileError
 from .labs import LabError, is_blind, step_of
 
@@ -110,6 +110,10 @@ def write_files(zipfile, files, handle, entries):
             item["export_error"] = "File is still being processed."
             continue
         path = files.blob(row["artifact"])
+        ptr = None if path else files.pointer(row["artifact"])
+        if ptr:                                 # model weights kept on Hugging Face: where to get the exact bytes, not a copy
+            item["kept_at"] = {"url": remote.url_of(ptr), "sha256": ptr["sha256"], "size": ptr["size"]}
+            continue
         try:
             if not path:
                 raise FileNotFoundError
@@ -122,7 +126,7 @@ def write_files(zipfile, files, handle, entries):
             copyfileobj(source, target, length=1 << 20)
         item["path"] = relative
     write_json(zipfile, "files.json", manifest)
-    return sum(item["path"] is None for item in manifest)
+    return sum(item["path"] is None and "kept_at" not in item for item in manifest)
 
 
 def write_proofs(zipfile, hub, record, handle, signer, home):

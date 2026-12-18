@@ -2107,6 +2107,27 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     # ---------------------------------------------------------------- health: told when something breaks
     STARTED = time.time()
 
+    def model_storage() -> str:
+        """How much of the disk is model weights from Hugging Face, and how much of them stays there (remote.py)."""
+        from . import remote as remote_mod
+        try:
+            with store.ro() as c:
+                kept = c.execute("SELECT COUNT(*), COALESCE(SUM(a.size),0) FROM artifacts a WHERE a.id IN (SELECT DISTINCT m.artifact "
+                                 "FROM media m JOIN file_sources s ON s.file=m.id WHERE s.source='huggingface-model') "
+                                 "AND COALESCE(a.kind,'')!=?", (remote_mod.KIND,)).fetchone()
+                far = c.execute("SELECT COALESCE(SUM(size),0) FROM artifacts WHERE kind=?", (remote_mod.KIND,)).fetchone()[0]
+        except sqlite3.Error:
+            return ""
+        parts = []
+        if kept[1]:
+            parts.append(f"model weights stored here: {files_mod.size_text(kept[1])}")
+        if far:
+            parts.append(f"{files_mod.size_text(far)} of weights stay on Hugging Face")
+        cached = files.cache_bytes()
+        if cached:
+            parts.append(f"{files_mod.size_text(cached)} of them copied here for a while")
+        return "; ".join(parts)
+
     def health_for(h: str) -> list:
         """What's fine and what isn't, for this person: their saved keys; for the owner also backups and storage.
         Problems first. Each: id, ok, title, detail and, where there's something to do, where to do it."""
@@ -2145,6 +2166,10 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                       "whoever hosts your hub for more space.", "url": None})
             else:
                 out.append({"id": "storage", "ok": True, "title": "Room to spare", "detail": f"Storage {used}% used", "url": None})
+        if owner:
+            weights = model_storage()
+            if weights:
+                out[-1]["detail"] += " (" + weights + ")"
         return sorted(out, key=lambda x: x["ok"])
 
     @app.get("/me/health")
@@ -2278,6 +2303,10 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             r = c.execute("SELECT * FROM artifacts WHERE id=?", (aid,)).fetchone()
             if r and not artifact_seen(c, me, aid):
                 r = None
+        if r and not os.path.exists(store.blob_path(aid)):
+            ptr = files.pointer(aid)                    # model weights kept on Hugging Face: streamed and checked
+            if ptr:
+                return files_mod.send_remote(ptr, r["name"] or "file")
         if not r or not os.path.exists(store.blob_path(aid)):
             raise HTTPException(404, "no such artifact")
         return FileResponse(store.blob_path(aid), media_type=r["mime"], filename=r["name"])
@@ -2577,6 +2606,16 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     hosted.hub.research = experiments.hub.research = research   # a run that wants the internet only for a model gets the model
     research.hub.datachecks = cloud.hub.datachecks = datachecks
     research.hub.hypotheses = hypotheses          # a retraction it finds works the lab's verdicts out again
+
+    @app.post("/admin/evict-models")
+    def evict_models(body: Optional[dict] = None, me: dict = Depends(auth)):
+        """The owner: model weights fetched before they stayed on Hugging Face become pointers too, and their bytes on
+        this disk are freed (remote.py). Only says what it would do, unless {"really": true}. A file whose bytes Hugging
+        Face doesn't still list at its commit, with the same size and sha256, is kept."""
+        need_admin(me)
+        from . import remote as remote_mod
+        r = remote_mod.evict(store, research.fetch, really=bool((body or {}).get("really") is True))
+        return {**r, "words": remote_mod.report_words(r, how='{"really": true}')}
     from . import papers as papers_mod                # open a paper: its citing sentences, checked (papers.py)
     papers = papers_mod.Papers(SimpleNamespace(store=store, now=_now, labs=labs, tasks=tasks))
     app.state.papers = papers

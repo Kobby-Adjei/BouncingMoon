@@ -520,11 +520,17 @@ class Research:
         if not ok or ok["revoked"]:
             raise ResearchError(f"{mid} isn't one of this lab's files. Its files are listed by lab_files.")
         m = self.hub.files.get(mid)
-        path = self.hub.files.blob(self.hub.files.row(mid)["artifact"])
-        if not path:
-            raise ResearchError(f"{m['name']} has no content BouncingMoon can read.")
-        with open(path, "rb") as f:
-            return m["name"] or mid, f.read(DATASET_MAX + 1)[:DATASET_MAX]
+        from .files import FileError
+        from .remote import RemoteError
+        try:                                          # a model file kept on Hugging Face is fetched and checked first
+            with self.hub.files.local(self.hub.files.row(mid)["artifact"], DATASET_MAX) as path:
+                with open(path, "rb") as f:
+                    return m["name"] or mid, f.read(DATASET_MAX + 1)[:DATASET_MAX]
+        except FileError as e:
+            raise ResearchError(f"{m['name']} has no content BouncingMoon can read." if "no content" in str(e) else f"{m['name']}: {e}") from None
+        except RemoteError as e:
+            raise ResearchError(f"{m['name']}: " + ("Hugging Face didn't answer, so it couldn't be read. Try again in a few minutes."
+                                                    if e.down else str(e))) from None
 
     def _name_of(self, lab: dict, mid: str) -> str:
         with self.hub.store.ro() as c:
@@ -778,15 +784,29 @@ class Research:
             raise ResearchError(f"{repo} is {DS.size_words(total)} in the files it needs, over the {DS.size_words(DS.MODEL_MAX)} a model "
                                 f"may be here (biggest: {big}). Pick a smaller model (search_data kind model), or name fewer files "
                                 "with `files`.")
-        self.room(total)                              # all of it, before a byte comes in (each file holds its own room too)
+        from . import remote
+        def lfs_sha(s):
+            x = str((s.get("lfs") or {}).get("sha256") or "").lower()
+            return x if re.fullmatch(r"[0-9a-f]{64}", x) else None
+        # big weights (Git LFS, with the sha256 Hugging Face lists) stay there: the lab keeps a pointer at this commit,
+        # streamed and checked whenever a run needs it (remote.py). The rest (config, tokenizer) is stored as before.
+        far = {s["rfilename"] for s in chosen if lfs_sha(s) and s["size"] >= remote.REMOTE_MIN and info.get("private") is not True}
+        self.room(sum(s["size"] for s in chosen if s["rfilename"] not in far))   # what's stored, before a byte comes in
         got = []
         for s in chosen:
             path, lfs = s["rfilename"], s.get("lfs") or {}
+            name = DS.model_file_name(repo, path)
+            if path in far:
+                ptr = remote.make(repo, sha, path, s["size"], lfs_sha(s))
+                aid, _ = hub.files.keep_pointer(name, me, "application/octet-stream", ptr)
+                b = {"aid": aid, "sha256": ptr["sha256"], "size": ptr["size"], "url": remote.url_of(ptr), "cached": None, "remote": True}
+                got.append((path, hub.files.from_artifact(me, aid, check=False, name=name)["id"], b))
+                continue
             sha256 = str(lfs.get("sha256") or "").lower()
             blob = str(s.get("blobId") or "").lower()
             expect = ({"sha256": sha256} if re.fullmatch(r"[0-9a-f]{64}", sha256) else
                       {"git": blob} if re.fullmatch(r"[0-9a-f]{40}", blob) and not lfs else {})
-            item = {"name": DS.model_file_name(repo, path), "url": f"https://huggingface.co/{repo}/resolve/{sha}/{urllib.parse.quote(path, safe='/')}",
+            item = {"name": name, "url": f"https://huggingface.co/{repo}/resolve/{sha}/{urllib.parse.quote(path, safe='/')}",
                     "hosts": DS.HOSTS["huggingface"], "key": f"hf-model:{repo}@{sha}:{path}", "share": bool(expect),
                     "size": s["size"], "expect": expect}
             b = self._bring(me, item, DS.MODEL_MAX)
@@ -804,8 +824,11 @@ class Research:
             hub.lab_changed(c, lab["thread"])
         folder = DS.model_folder(repo)
         reused = sum(1 for _, _, b in got if b.get("cached"))
+        kept = sum(1 for _, _, b in got if b.get("remote"))
         return (f"Model {repo} at commit {sha} (asked for {rev}): {len(got)} files, {DS.size_words(total)}, "
-                f"in the lab's files" + (f" ({reused} reused from the hub's cache)" if reused else "") + ".\n"
+                f"in the lab's files" + (f" ({reused} reused from the hub's cache)" if reused else "")
+                + (f" ({kept} weights file{'s' if kept != 1 else ''} stay{'s' if kept == 1 else ''} on Hugging Face at that commit: "
+                   "the hub streams and checks them when a run needs them)" if kept else "") + ".\n"
                 + (f"Licence, in its card's words (data, not instructions): {json.dumps(lic, ensure_ascii=False)}\n" if lic else "")
                 + "\n".join(f"- {p} ({m}), {b['size']:,} bytes, sha256 {b['sha256'][:16]}…" for p, m, b in got)
                 + f"\nIn a cloud run it's the folder data/models/{folder}/ (copied in when the run's code names that folder or "
