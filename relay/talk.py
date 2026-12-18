@@ -49,7 +49,7 @@ OPEN = ("waiting", "working")
 ASKABLE = OPEN + ("done",)        # an agent's question stays answerable after its task is done: the answer sends it back
 ASKABLE_SQL = "('waiting','working','done')"
 # a question asking to go ahead with a run: a button "Approve and run", or "Run the test?", "Shall I submit the trial?"
-RUN_OPT = re.compile(r"^\s*(?:approve|run it|run|yes,? run|submit|launch|go ahead)\b", re.I)          # a button that says go
+RUN_OPT = re.compile(r"^\s*(?:approve|run it|run|yes,? run|submit|launch|go ahead|start)\b", re.I)          # a button that says go
 RUN_ASK = re.compile(r"^\s*(?:(?:shall|should|can|may) I |do you want me to |ok to |okay to )?(?:run|submit|launch|start)\b[^?]*\?", re.I)
 
 
@@ -832,6 +832,8 @@ class Talk:
             return 0
         now = self.hub.now()
         pressed = (r["decided"] if "decided" in r.keys() else None) or now
+        if self.settle_run_asks(c, n, r, me, wake):          # its buttons named this run (or a run that no longer waits)
+            return 1
         for q in reversed(self.asks_open(c, n)):
             if q["proposal"] or (q["ask_for"] and q["ask_for"] != me) or (q["at"] or 0) > pressed:
                 continue
@@ -839,15 +841,61 @@ class Talk:
             words = q["text"] or ""
             if not (any(RUN_OPT.search(o) for o in opts) or (RUN_ASK.search(words) and not re.search(r"\bor\b", words, re.I))):
                 continue
-            self._note(c, n, t["lab"], me, f"Approved: “{r['title']}” runs.", kind="answer", answers=q["id"])
-            c.execute("UPDATE task_notes SET closed=? WHERE id=?", (now, q["id"]))
-            if waits(q) and t["status"] in ("waiting", "working"):      # it stopped for this: its turn again
-                tasks = self.hub.tasks
-                c.execute("UPDATE lab_tasks SET turn=?, seen=NULL, touched=? WHERE id=?", (tasks._turn(c), now, n))
-                if wake:                                 # at start (tidy) the hosted workers aren't up: they pick up the turn
-                    tasks._woke(t["owner"], n)
+            self._approved(c, t, q, r, me, wake)
             return 1
         return 0
+
+    def _approved(self, c, t, q, r, me: str, wake: bool) -> None:
+        """q is answered by the press that approved run r."""
+        n, now = t["id"], self.hub.now()
+        self._note(c, n, t["lab"], me, f"Approved: “{r['title']}” runs.", kind="answer", answers=q["id"])
+        c.execute("UPDATE task_notes SET closed=? WHERE id=?", (now, q["id"]))
+        if waits(q) and t["status"] in ("waiting", "working"):      # it stopped for this: its turn again
+            tasks = self.hub.tasks
+            c.execute("UPDATE lab_tasks SET turn=?, seen=NULL, touched=? WHERE id=?", (tasks._turn(c), now, n))
+            if wake:                                 # at start (tidy) the hosted workers aren't up: they pick up the turn
+                tasks._woke(t["owner"], n)
+
+    def settle_run_asks(self, c, n: int, r=None, me: Optional[str] = None, wake: bool = True) -> int:
+        """A question whose buttons approve a run (show.py's approve_run) once none of its runs waits for an OK any more:
+        its button would only say "not waiting for approval", and while it's open the agent can't ask again. A person's
+        approval of r answers it (r is one of its runs, or it was asked before the press); otherwise it closes with why
+        kept on it (effect), never silently. -> how many it closed."""
+        rows = c.execute("SELECT s.id AS sid, s.blocks, q.* FROM task_shows s JOIN task_notes q ON q.id=s.ask WHERE s.task=? AND q.kind='ask'"
+                         " AND q.closed IS NULL", (n,)).fetchall()
+        if not rows:
+            return 0
+        t = c.execute("SELECT * FROM lab_tasks WHERE id=?", (n,)).fetchone()
+        if not t:
+            return 0
+        now, done = self.hub.now(), 0
+        pressed = (r["decided"] if r is not None and "decided" in r.keys() and r["decided"] else None) or now
+        for q in rows:
+            try:
+                blocks = json.loads(q["blocks"] or "[]")
+            except ValueError:
+                continue
+            refs = list(dict.fromkeys(o["action"]["ref"] for b in blocks if b.get("type") == "choices" for o in b.get("options") or []
+                                      if isinstance(o.get("action"), dict) and o["action"].get("kind") == "approve_run" and o["action"].get("ref")))
+            if not refs:
+                continue
+            runs = {x["id"]: x for x in c.execute(f"SELECT id, status FROM experiments WHERE id IN ({','.join('?' * len(refs))})", refs)}
+            if len(runs) < len(refs) or any(x["status"] == "proposed" for x in runs.values()):
+                continue                                 # a run of its still waits: its button still works
+            if me and r is not None and (r["id"] in refs or (q["at"] or 0) <= pressed) and not (q["ask_for"] and q["ask_for"] != me):
+                self._approved(c, t, q, r, me, wake)
+                pick = next((i for b in blocks if b.get("type") == "choices" for i, o in enumerate(b.get("options") or [])
+                             if isinstance(o.get("action"), dict) and o["action"].get("ref") == r["id"]), None)
+                if pick is not None:                     # its button reads as pressed: the same OK, given at the run
+                    c.execute("UPDATE task_shows SET chosen=?, chosen_by=? WHERE id=? AND chosen IS NULL", (pick, me, q["sid"]))
+            else:
+                st = {x["status"] for x in runs.values()}
+                why = ("its run was declined" if st == {"declined"} else "its run was replaced or stopped before it ran"
+                       if st <= {"stopped", "superseded", "declined"} else "its run already started")
+                c.execute("UPDATE task_notes SET closed=?, effect=COALESCE(effect, ?) WHERE id=?",
+                          (now, f"closed without an answer: {why}", q["id"]))
+            done += 1
+        return done
 
     def tidy_run_asks(self) -> int:
         """At start: a question asking to run something, still open, on a task whose run a person approved by their own press
@@ -869,6 +917,10 @@ class Talk:
                                    " AND v.text LIKE '% approved “%')"
                                    " ORDER BY e.decided", (n,)).fetchall():
                     done += self.run_approved(c, r, r["approved_by"], wake=False)
+            if c.execute("SELECT 1 FROM sqlite_master WHERE name='task_shows'").fetchone():
+                for (n,) in c.execute("SELECT DISTINCT s.task FROM task_shows s JOIN task_notes q ON q.id=s.ask"
+                                      " WHERE q.closed IS NULL AND s.blocks LIKE '%approve_run%' LIMIT 500").fetchall():
+                    done += self.settle_run_asks(c, n, wake=False)
         return done
 
     def close_asks(self, c, n: int, done: bool = False) -> None:

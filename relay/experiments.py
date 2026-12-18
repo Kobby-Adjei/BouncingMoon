@@ -49,6 +49,9 @@ def ended(hub, c, row, status: str, said: str) -> None:
     hook = getattr(hub, "on_run_end", None)
     if hook:
         hook(c, row, status, said)
+    talk = getattr(hub, "talk", None)
+    if talk is not None and "task" in row.keys() and row["task"]:      # a question asking to start it has nothing left to start
+        talk.settle_run_asks(c, row["task"])
     if "again_of" in row.keys() and row["again_of"]:     # a run again: say plainly whether it came out the same
         verdict = compare(c, c.execute("SELECT * FROM experiments WHERE id=?", (row["id"],)).fetchone())
         if verdict and verdict["verdict"] != "waiting":

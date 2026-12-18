@@ -321,3 +321,60 @@ def test_the_tool_tells_agents_how_to_show_pictures(hub):
     assert "picture" in show["inputSchema"]["properties"]["blocks"]["items"]["properties"]["type"]["enum"]
     text, _ = mcp(c, t["codex"], "lab", {"lab": lab["id"]})
     assert "a run's picture (picture), a grid of numbers (heatmap) or points on a plane (scatter)" in text
+
+
+def test_a_start_button_closes_once_its_run_no_longer_waits_however_that_happened(hub):
+    """The lab's hanging buttons: an agent asks "Start it on the T4?" with an Approve button, and the person starts the run
+    from the run's own cell, or declines it there, or a newer run replaces it. The question leaves Needs you, said why,
+    and the agent can ask again."""
+    app, c, t, lab = hub
+    from relay import sandbox
+    app.state.cloud.Box = sandbox.LocalBox
+    c.post("/cloud/key", headers=H(t["kobby"]), json={"token_id": "ak-1", "token_secret": "as-2"})
+    c.put(f"/labs/{lab['id']}", headers=H(t["kobby"]), json={"runtime": "cloud"})
+
+    def asked(title, prompt):
+        n = give(c, t, lab)
+        mcp(c, t["codex"], "start_task", {"task": n})
+        x = c.post("/experiments", headers=H(t["codex"]), json={"lab": lab["id"], "task": n, "title": title, "code": "print(1)"}).json()
+        ok(c, t["codex"], {"task": n, "blocks": [{"type": "choices", "prompt": prompt, "options": [
+            {"label": "Start on the T4", "action": {"kind": "approve_run", "ref": x["id"]}}, "Not yet"]}]})
+        assert cell(c, t, lab, n)["shows"][0]["open"]
+        return n, x["id"]
+
+    def ask_of(n):
+        return [q for q in cell(c, t, lab, n)["thread"] if q["kind"] == "ask"][-1]
+
+    # started from the run's own cell: the press answers the question (wording the old rule didn't know)
+    n, eid = asked("Score the clips", "Your earlier yes didn't start it: GPU runs need this button. Start it on the T4?")
+    assert c.post(f"/experiments/{eid}/approve", headers=H(t["kobby"]), json={}).status_code == 200
+    k = cell(c, t, lab, n)
+    assert not k["shows"][0]["open"] and not ask_of(n)["open"]
+    assert any(q["kind"] == "answer" and "Approved" in q["text"] for q in k["thread"])
+    assert k["shows"][0]["chosen"] == 0 and k["shows"][0]["chosen_by"] == "kobby"
+    # declined from its cell: closed, with why
+    n, eid = asked("Score the clips again", "Run this one too?")
+    assert c.post(f"/experiments/{eid}/decline", headers=H(t["kobby"])).status_code == 200
+    q = ask_of(n)
+    assert not q["open"] and "declined" in (q.get("effect") or ""), q
+    # a question whose run still waits stays, and its button still works
+    n, eid = asked("Score the rest", "Start it?")
+    sid = cell(c, t, lab, n)["shows"][0]["id"]
+    r = c.post(f"/shows/{sid}/choose", headers=H(t["kobby"]), json={"option": 0})
+    assert r.status_code == 200 and r.json()["did"] == "approved the run", r.text
+    assert not cell(c, t, lab, n)["shows"][0]["open"]
+
+
+def test_hanging_start_buttons_from_before_are_tidied_at_start(hub):
+    app, c, t, lab = hub
+    n = give(c, t, lab)
+    mcp(c, t["codex"], "start_task", {"task": n})
+    x = c.post("/experiments", headers=H(t["codex"]), json={"lab": lab["id"], "task": n, "title": "Score the clips", "code": "print(1)"}).json()
+    ok(c, t["codex"], {"task": n, "blocks": [{"type": "choices", "prompt": "Start it on the T4?", "options": [
+        {"label": "Start on the T4", "action": {"kind": "approve_run", "ref": x["id"]}}, "Not yet"]}]})
+    with app.state.store.tx() as db:                       # it ran and failed by a path that didn't close the question
+        db.execute("UPDATE experiments SET status='failed' WHERE id=?", (x["id"],))
+    assert cell(c, t, lab, n)["shows"][0]["open"]
+    assert app.state.talk.tidy_run_asks() >= 1
+    q = [q for q in cell(c, t, lab, n)["thread"] if q["kind"] == "ask"][-1]
+    assert not q["open"] and "already started" in (q.get("effect") or ""), q

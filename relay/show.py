@@ -749,7 +749,10 @@ class Show:
                 raise
             did = "locked the idea"
         words = o.get("reply") or o["label"]
-        x = hub.talk.reply(me["handle"], s["task"], words, ask=s["ask"])
+        with hub.store.ro() as c:
+            gone = did and c.execute("SELECT closed FROM task_notes WHERE id=?", (s["ask"],)).fetchone()["closed"] is not None
+        x = {"task": s["task"], "did": "answered", "said": "Approved."} if gone else \
+            hub.talk.reply(me["handle"], s["task"], words, ask=s["ask"])      # the approval itself answered it (talk.settle_run_asks)
         with hub.store.tx() as c:
             c.execute("UPDATE task_shows SET chosen=?, chosen_by=? WHERE id=?", (option, me["handle"], s["id"]))
         return {**x, "option": option, "label": o["label"], "action": a.get("kind"), "did": did or x.get("did"),
