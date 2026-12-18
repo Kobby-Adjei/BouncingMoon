@@ -733,7 +733,7 @@ class Show:
         if a.get("kind") == "approve_run":                       # the existing approval, as this person: only who may approve can
             from .experiments import ExperimentError
             try:
-                hub.experiments.approve(me, a["ref"], None)
+                hub.experiments.approve(me, a["ref"], None, answering=s["ask"])
             except ExperimentError as e:
                 raise ShowError(str(e)) from None
             did = "approved the run"
@@ -749,10 +749,7 @@ class Show:
                 raise
             did = "locked the idea"
         words = o.get("reply") or o["label"]
-        with hub.store.ro() as c:
-            gone = did and c.execute("SELECT closed FROM task_notes WHERE id=?", (s["ask"],)).fetchone()["closed"] is not None
-        x = {"task": s["task"], "did": "answered", "said": "Approved."} if gone else \
-            hub.talk.reply(me["handle"], s["task"], words, ask=s["ask"])      # the approval itself answered it (talk.settle_run_asks)
+        x = hub.talk.reply(me["handle"], s["task"], words, ask=s["ask"])
         with hub.store.tx() as c:
             c.execute("UPDATE task_shows SET chosen=?, chosen_by=? WHERE id=?", (option, me["handle"], s["id"]))
         return {**x, "option": option, "label": o["label"], "action": a.get("kind"), "did": did or x.get("did"),

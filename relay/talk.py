@@ -53,6 +53,17 @@ RUN_OPT = re.compile(r"^\s*(?:approve|run it|run|yes,? run|submit|launch|go ahea
 RUN_ASK = re.compile(r"^\s*(?:(?:shall|should|can|may) I |do you want me to |ok to |okay to )?(?:run|submit|launch|start)\b[^?]*\?", re.I)
 
 
+
+def run_refs(blocks) -> list:
+    """The runs a show's buttons would approve (approve_run), each once."""
+    try:
+        bl = json.loads(blocks or "[]") if isinstance(blocks, str) else (blocks or [])
+    except ValueError:
+        return []
+    return list(dict.fromkeys(o["action"]["ref"] for b in bl if isinstance(b, dict) and b.get("type") == "choices"
+                              for o in b.get("options") or [] if isinstance(o, dict) and isinstance(o.get("action"), dict)
+                              and o["action"].get("kind") == "approve_run" and o["action"].get("ref")))
+
 # a question that asks the person for an id the hub already has ("paste the run id", "which ex_…")
 ASKS_FOR_ID = re.compile(r"\b(paste|give|send|share|provide|need|which)\b[^?.]{0,40}\b(run|experiment)[ -]?ids?\b|\b(run|experiment)[ -]?ids?\b[^?.]{0,30}\b(didn't come|missing|isn't there)|starts with ex_|\bex_(…|\.\.\.)", re.I)
 
@@ -700,7 +711,7 @@ class Talk:
                 c.execute("SELECT 1 FROM campaigns WHERE lab=? AND status='running'", (lab["id"],)).fetchone())
             if len(opens) >= ASKS_OPEN_MAX:
                 raise TalkError(f"You have {len(opens)} questions waiting on this task. Stop until an answer comes.")
-            if blocking and any(waits(q) and not q["went_ahead"] for q in opens):     # one it went ahead without doesn't hold it
+            if blocking and any(waits(q) and not q["went_ahead"] and not self.dead_run_ask(c, q) for q in opens):     # one it went ahead without doesn't hold it, nor one whose run no longer waits
                 raise TalkError("You're already waiting for an answer on this task. Stop until it comes.")
             if proposal and any(q["proposal"] for q in opens):
                 raise TalkError("A model for this task is already waiting for its OK.")
@@ -819,7 +830,7 @@ class Talk:
                    "the one they press comes back to you as the answer. Then finish the task.")
         return "\n".join(out)
 
-    def run_approved(self, c, r, me: str, wake: bool = True) -> int:
+    def run_approved(self, c, r, me: str, wake: bool = True, skip: Optional[int] = None) -> int:
         """A person approved a run its task proposed: the question that task's agent left open asking to run it is answered by
         that press, so it leaves Needs you instead of asking for an OK already given. One question per press: the newest
         one to that person (or to anyone), asked before the press, with an Approve-style button or asking whether to run.
@@ -832,23 +843,24 @@ class Talk:
             return 0
         now = self.hub.now()
         pressed = (r["decided"] if "decided" in r.keys() else None) or now
-        if self.settle_run_asks(c, n, r, me, wake):          # its buttons named this run (or a run that no longer waits)
+        if self.settle_run_asks(c, r, me, "approved", wake, skip):     # a question whose button names exactly this run
             return 1
+        linked = {q["id"] for q in self._run_asks(c, n)}               # one whose button names another run isn't about this one
         for q in reversed(self.asks_open(c, n)):
-            if q["proposal"] or (q["ask_for"] and q["ask_for"] != me) or (q["at"] or 0) > pressed:
+            if q["proposal"] or (q["ask_for"] and q["ask_for"] != me) or (q["at"] or 0) > pressed or q["id"] in linked or q["id"] == skip:
                 continue
             opts = json.loads(q["options"]) if q["options"] else []
             words = q["text"] or ""
             if not (any(RUN_OPT.search(o) for o in opts) or (RUN_ASK.search(words) and not re.search(r"\bor\b", words, re.I))):
                 continue
-            self._approved(c, t, q, r, me, wake)
+            self._answer_run(c, t, q, f"Approved: “{r['title']}” runs.", me, wake)
             return 1
         return 0
 
-    def _approved(self, c, t, q, r, me: str, wake: bool) -> None:
-        """q is answered by the press that approved run r."""
+    def _answer_run(self, c, t, q, words: str, me: str, wake: bool) -> None:
+        """q is answered by a person's press on a run (Approve or Decline at the run): their answer, and the task's turn."""
         n, now = t["id"], self.hub.now()
-        self._note(c, n, t["lab"], me, f"Approved: “{r['title']}” runs.", kind="answer", answers=q["id"])
+        self._note(c, n, t["lab"], me, words, kind="answer", answers=q["id"])
         c.execute("UPDATE task_notes SET closed=? WHERE id=?", (now, q["id"]))
         if waits(q) and t["status"] in ("waiting", "working"):      # it stopped for this: its turn again
             tasks = self.hub.tasks
@@ -856,44 +868,46 @@ class Talk:
             if wake:                                 # at start (tidy) the hosted workers aren't up: they pick up the turn
                 tasks._woke(t["owner"], n)
 
-    def settle_run_asks(self, c, n: int, r=None, me: Optional[str] = None, wake: bool = True) -> int:
-        """A question whose buttons approve a run (show.py's approve_run) once none of its runs waits for an OK any more:
-        its button would only say "not waiting for approval", and while it's open the agent can't ask again. A person's
-        approval of r answers it (r is one of its runs, or it was asked before the press); otherwise it closes with why
-        kept on it (effect), never silently. -> how many it closed."""
-        rows = c.execute("SELECT s.id AS sid, s.blocks, q.* FROM task_shows s JOIN task_notes q ON q.id=s.ask WHERE s.task=? AND q.kind='ask'"
-                         " AND q.closed IS NULL", (n,)).fetchall()
-        if not rows:
+    def _run_asks(self, c, n: int) -> list:
+        """The task's open questions whose buttons approve a run (show.py's approve_run): each with refs, the runs named,
+        and sid, its show."""
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='task_shows'").fetchone():
+            return []
+        out = []
+        for q in c.execute("SELECT s.id AS sid, s.blocks, q.* FROM task_shows s JOIN task_notes q ON q.id=s.ask WHERE s.task=?"
+                           " AND q.kind='ask' AND q.closed IS NULL AND s.blocks LIKE '%approve_run%'", (n,)).fetchall():
+            refs = run_refs(q["blocks"])
+            if refs:
+                out.append({**dict(q), "refs": refs})
+        return out
+
+    def dead_run_ask(self, c, q) -> bool:
+        """A question whose only point of waiting was to start a run that no longer waits (it ran, or another way of
+        deciding it did): it stays for the person to answer, but it doesn't hold its agent from asking again."""
+        x = next((a for a in self._run_asks(c, q["task"]) if a["id"] == q["id"]), None)
+        if not x:
+            return False
+        st = [r["status"] for r in c.execute(f"SELECT status FROM experiments WHERE id IN ({','.join('?' * len(x['refs']))})", x["refs"])]
+        return len(st) == len(x["refs"]) and "proposed" not in st
+
+    def settle_run_asks(self, c, r, me: str, how: str, wake: bool = True, skip: Optional[int] = None) -> int:
+        """A person approved (or declined) run r at the run: each open question on its task whose button starts exactly r,
+        to that person or to anyone, is answered by that press, and its button reads as pressed. A question naming
+        another run, or to someone else, stays. skip: the question whose own button was pressed (its words answer it)."""
+        n = r["task"] if "task" in r.keys() else None
+        t = n and c.execute("SELECT * FROM lab_tasks WHERE id=?", (n,)).fetchone()
+        if not t or t["status"] not in ("waiting", "working", "done"):
             return 0
-        t = c.execute("SELECT * FROM lab_tasks WHERE id=?", (n,)).fetchone()
-        if not t:
-            return 0
-        now, done = self.hub.now(), 0
-        pressed = (r["decided"] if r is not None and "decided" in r.keys() and r["decided"] else None) or now
-        for q in rows:
-            try:
-                blocks = json.loads(q["blocks"] or "[]")
-            except ValueError:
+        done = 0
+        for q in self._run_asks(c, n):
+            if r["id"] not in q["refs"] or q["id"] == skip or q["proposal"] or (q["ask_for"] and q["ask_for"] != me):
                 continue
-            refs = list(dict.fromkeys(o["action"]["ref"] for b in blocks if b.get("type") == "choices" for o in b.get("options") or []
-                                      if isinstance(o.get("action"), dict) and o["action"].get("kind") == "approve_run" and o["action"].get("ref")))
-            if not refs:
-                continue
-            runs = {x["id"]: x for x in c.execute(f"SELECT id, status FROM experiments WHERE id IN ({','.join('?' * len(refs))})", refs)}
-            if len(runs) < len(refs) or any(x["status"] == "proposed" for x in runs.values()):
-                continue                                 # a run of its still waits: its button still works
-            if me and r is not None and (r["id"] in refs or (q["at"] or 0) <= pressed) and not (q["ask_for"] and q["ask_for"] != me):
-                self._approved(c, t, q, r, me, wake)
-                pick = next((i for b in blocks if b.get("type") == "choices" for i, o in enumerate(b.get("options") or [])
-                             if isinstance(o.get("action"), dict) and o["action"].get("ref") == r["id"]), None)
+            self._answer_run(c, t, q, f"Approved: “{r['title']}” runs." if how == "approved" else f"Declined: “{r['title']}”.", me, wake)
+            if how == "approved":
+                pick = next((i for b in json.loads(q["blocks"]) if b.get("type") == "choices" for i, o in enumerate(b.get("options") or [])
+                             if isinstance(o.get("action"), dict) and o["action"].get("kind") == "approve_run" and o["action"].get("ref") == r["id"]), None)
                 if pick is not None:                     # its button reads as pressed: the same OK, given at the run
                     c.execute("UPDATE task_shows SET chosen=?, chosen_by=? WHERE id=? AND chosen IS NULL", (pick, me, q["sid"]))
-            else:
-                st = {x["status"] for x in runs.values()}
-                why = ("its run was declined" if st == {"declined"} else "its run was replaced or stopped before it ran"
-                       if st <= {"stopped", "superseded", "declined"} else "its run already started")
-                c.execute("UPDATE task_notes SET closed=?, effect=COALESCE(effect, ?) WHERE id=?",
-                          (now, f"closed without an answer: {why}", q["id"]))
             done += 1
         return done
 
@@ -917,10 +931,6 @@ class Talk:
                                    " AND v.text LIKE '% approved “%')"
                                    " ORDER BY e.decided", (n,)).fetchall():
                     done += self.run_approved(c, r, r["approved_by"], wake=False)
-            if c.execute("SELECT 1 FROM sqlite_master WHERE name='task_shows'").fetchone():
-                for (n,) in c.execute("SELECT DISTINCT s.task FROM task_shows s JOIN task_notes q ON q.id=s.ask"
-                                      " WHERE q.closed IS NULL AND s.blocks LIKE '%approve_run%' LIMIT 500").fetchall():
-                    done += self.settle_run_asks(c, n, wake=False)
         return done
 
     def close_asks(self, c, n: int, done: bool = False) -> None:
