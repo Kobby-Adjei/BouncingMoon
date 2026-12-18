@@ -488,6 +488,8 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                 o = hy.out(c, x)
                 test = (o["gates"].get("code") or {}).get("test")
                 declared = x["declared_at"] if "declared_at" in x.keys() else None
+                ready = getattr(hub, "drafts", None)              # a locked test nothing will run yet: who runs it (ideas.py)
+                o["run_ready"] = ready.run_state(c, r, o["id"]) if ready and x["status"] == "untested" and x["metric"] and not public else None
                 o.update({"n": n, "label": f"H{n}", "declared_at": declared, "decided_why": x["decided_why"] if "decided_why" in x.keys() else None,
                           "stats": stats(test), "counted": counted_runs(test), "relock": stale.get(o["id"])})
                 ideas.append(o)

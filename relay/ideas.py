@@ -385,10 +385,92 @@ def auto_text(f: dict, question: str = "", words: Optional[dict] = None) -> str:
             + (f" ({question[:200]})" if question else ""))[:600]
 
 
-def ask_words(text: str, fields: Optional[dict] = None, note: str = "") -> tuple:
-    """The drafter's task: what it asks, and the brief that says exactly how to answer."""
-    what = f"Draft the test for this idea, before any result: “{' '.join(text.split())[:400]}”"
-    brief = ("Answer in finish_task's result with these six lines:\n"
+# ---------------------------------------------------------------- a message with numbered points: one item per point
+POINTS_MAX = 12
+_NUM = re.compile(r"(?:(?m:^)[ \t]*|(?<=[.:;!?)\"\u201d] ))(\d{1,2})[.)](?=\s)")   # starts a line or a sentence: "version 1." is no point
+
+
+def points(text: str) -> list:
+    """The numbered points of a message ("1. … 2. …", "1) …" lines, or inline), in order: [] unless there are two or more,
+    numbered 1, 2, 3… Text before the first is the message's opening and belongs to none; a blank line after the last
+    point ends it. Read in code, no model (app.js splitPoints reads it the same way)."""
+    t = str(text or "")
+    chain = []
+    for m in _NUM.finditer(t):
+        k = int(m.group(1))
+        if k == len(chain) + 1:
+            chain.append(m)
+        elif k == 1 and len(chain) == 1:              # "Table 1. … 1. first": the list starts at the later one
+            chain = [m]
+    if len(chain) < 2:
+        return []
+    out = []
+    for i, m in enumerate(chain):
+        end = chain[i + 1].start() if i + 1 < len(chain) else len(t)
+        body = t[m.end():end]
+        if i + 1 == len(chain):
+            body = re.split(r"\n\s*\n", body, maxsplit=1)[0]
+        out.append(" ".join(body.split()))
+    return out if all(out) else []
+
+
+def one_sentence(t: str, words: int = 40) -> bool:
+    """A lead's claim: one plain sentence of at most `words` words, no second sentence or list after it."""
+    t = " ".join(str(t or "").split())
+    return (3 <= len(t) and len(t.split()) <= words and not re.search(r"[.!?;]\s+\S", t)
+            and not re.search(r"(?:^|\s)(?:\d{1,2}[.)]|[-*•])\s", t))
+
+
+# ---------------------------------------------------------------- what a redraft changed
+TRACKED = ("metric", "arm", "baseline", "higher", "seeds", "predicted", "fixed")
+
+
+def changes(before: dict, before_text: str, after: dict, after_text: str) -> list:
+    """[{field, was, now}]: each part of the test, and the idea's sentence, that a redraft changed."""
+    a, b = clean(before or {}), clean(after or {})
+    out = [{"field": k, "was": a.get(k), "now": b.get(k)} for k in TRACKED if a.get(k) != b.get(k) and not (k == "baseline" and b.get("fixed") is not None and a.get("fixed") is not None)]
+    if " ".join(str(before_text or "").split()) != " ".join(str(after_text or "").split()):
+        out.append({"field": "sentence", "was": before_text, "now": after_text})
+    return out
+
+
+EXTRA = {"claim": "claim", "idea": "claim", "why": "why", "reason": "why", "kind": "kind", "do": "do", "task": "do"}
+
+
+def parse_extra(text: str) -> dict:
+    """The rest of the drafter's answer: `claim:` (the idea as one plain sentence), `why:` (what it changed, or why it kept
+    the test as it was), and, for one point of a longer message, `kind: task` with `do:` (it asks for work, not a test)."""
+    out, rest = {}, []
+    for line in str(text or "").splitlines():
+        m = re.match(r"^\s*[-*•]?\s*\**([A-Za-z]+)\**\s*[:=]\s*(.+?)\s*$", line)
+        k = EXTRA.get(m.group(1).lower()) if m else None
+        if k and k not in out:
+            v = " ".join(m.group(2).strip("`'\"“”*").split())
+            if k == "kind":
+                v = "task" if v.lower().startswith(("task", "instruction", "work", "do")) else "idea"
+            out[k] = v[:300]
+        elif not (m and (m.group(1).lower() in KEYS or m.group(1).lower() in ("new", "current", "metric", "better", "runs", "expect"))) \
+                and not re.match(r"^\s*[-*•]?\s*\**(new|current|metric) words|metric means", line, re.I) and line.strip():
+            rest.append(line.strip())
+    if "why" not in out and rest:                     # no why: line, its own words around the six lines are the reason
+        out["why"] = " ".join(" ".join(rest).split())[:300]
+    return out
+
+
+def ask_words(text: str, fields: Optional[dict] = None, note: str = "", point: Optional[tuple] = None) -> tuple:
+    """The drafter's task: what it asks, and the brief that says exactly how to answer. point: (i, n, the whole message)
+    when this is one numbered point of a longer message, which may ask for work instead of a test."""
+    words = ' '.join(text.split())[:400]
+    what = (f"Point {point[0]} of {point[1]}: draft its test, or say it is a task: “{words}”" if point
+            else f"Draft the test for this idea, before any result: “{words}”")
+    brief = ""
+    if point:
+        brief = ("This is one numbered point of a longer message from the person (the whole message is below). If it asks you to "
+                 "do something rather than saying what is true (a fix, a check, a change to a run), answer with two lines and "
+                 "nothing else:\nkind: task\ndo: <what you will do, as one sentence>\nThe hub then gives it to you as its own task.\n"
+                 "Otherwise it is an idea: ")
+    brief += ("Answer in finish_task's result with these lines:\n"
+             "claim: <the idea as ONE plain sentence a person reads, 30 words at most; keep their words when they already said it in one sentence>\n"
              "metric: <the METRIC name the code will print, e.g. accuracy>\n"
              "new: <the arm name for the new way, as the code will print it>\n"
              "current: <the arm name for the current way it should beat>\n"
@@ -401,8 +483,19 @@ def ask_words(text: str, fields: Optional[dict] = None, note: str = "") -> tuple
              "Don't search or run anything: this only drafts the test, and the person approves it before it is locked.")
     if fields and note:
         brief += ("\nYour last draft: " + ", ".join(f"{k} {fields.get(k)}" for k in ("metric", "arm", "baseline", "higher", "seeds", "predicted"))
-                  + f".\nThe person asks for this change: {note}")
+                  + f".\nThe person asks for this change: {note}\n"
+                  "Add one more line, why: <what you changed and why in one short sentence, or, if the note asks for the test "
+                  "as it already is, why you kept it as it was>. The person sees it next to the test.")
+    if point:
+        brief += f"\nThe whole message, point {point[0]} of {point[1]}: “{' '.join(str(point[2]).split())[:1500]}”"
     return what, brief
+
+
+def _rev(r) -> Optional[dict]:
+    try:
+        return json.loads(r["revision"]) if "revision" in r.keys() and r["revision"] else None
+    except ValueError:
+        return None
 
 
 class Ideas:
@@ -418,6 +511,8 @@ class Ideas:
                 c.execute("ALTER TABLE idea_drafts ADD COLUMN run TEXT")     # drafted by the hub from a run that measures the question
             if "guessed" not in cols:      # the fields the hub made up because nobody said them: the person checks those first
                 c.execute("ALTER TABLE idea_drafts ADD COLUMN guessed TEXT")
+            if "revision" not in cols:     # the last redraft from a note: what it changed, or why it kept the test as it was
+                c.execute("ALTER TABLE idea_drafts ADD COLUMN revision TEXT")
 
     # ------------------------------------------------------------ reading
     def row(self, c, did: str):
@@ -460,7 +555,10 @@ class Ideas:
             if gloss and words.get(m) == d:
                 words[m] = humanise(m)
         gloss = gloss or f.get("gloss") or (GLOSS.get(str(m).lower()) if m else None)
-        return {"id": r["id"], "lab": r["lab"], "by": r["by"], "text": r["text"], "bar": bool(r["bar"]), "from": r["refines"],
+        rev = _rev(r)
+        return {"revision": rev if rev and not rev.get("pending") else None,
+                "redoing": bool(rev and rev.get("pending") and r["status"] == "drafting"),     # a note is being worked in
+                "id": r["id"], "lab": r["lab"], "by": r["by"], "text": r["text"], "bar": bool(r["bar"]), "from": r["refines"],
                 "drafter": r["drafter"], "status": r["status"], "fields": f, "sentence": sentence(f) if r["status"] != "drafting" else None,
                 "complete": complete(f), "notes": json.loads(r["notes"] or "[]"), "said": r["said"], "hypothesis": r["hypothesis"],
                 "task": r["task"], "task_status": task, "created": r["created"], "updated": r["updated"], "run": run_out,
@@ -516,9 +614,9 @@ class Ideas:
         c.execute("UPDATE idea_drafts SET fields=?, status='ready', drafter=NULL, said=?, guessed=?, updated=? WHERE id=?",
                   (json.dumps(clean(fields)), said, json.dumps(guessed if guessed is not None else guessed_of(r)), self.hub.now(), r["id"]))
 
-    def _ask(self, c, me: str, r, lab, lead: str, note: str = "") -> bool:
+    def _ask(self, c, me: str, r, lab, lead: str, note: str = "", point: Optional[tuple] = None) -> bool:
         """Give the lead the drafting task. False when it can't take one now (the hub drafts instead)."""
-        what, brief = ask_words(r["text"], json.loads(r["fields"] or "{}") if note else None, note)
+        what, brief = ask_words(r["text"], json.loads(r["fields"] or "{}") if note else None, note, point)
         try:
             n = self.hub.tasks.give(c, me, lab["id"], lead, what, brief=brief)["task"]["id"]
         except Exception:
@@ -527,6 +625,19 @@ class Ideas:
         c.execute("UPDATE idea_drafts SET drafter=?, task=?, status='drafting', said=NULL, updated=? WHERE id=?",
                   (lead, n, self.hub.now(), r["id"]))
         return True
+
+    def _landed(self, c, did: str, by: Optional[str], why: Optional[str] = None) -> None:
+        """A redraft from a note is in (the lead's, or the hub's): what it changed against the test and the sentence before
+        the note, each part {field, was, now}; or that it kept the test as it was, and why. Worked out here and only here."""
+        r = self.row(c, did)
+        rev = _rev(r)
+        if not rev or not rev.get("pending"):
+            return
+        before = rev.get("before") or {}
+        moved = changes(before.get("fields") or {}, before.get("text") or "", json.loads(r["fields"] or "{}"), r["text"])
+        out = {"by": by, "at": self.hub.now(), "note": rev.get("note"), "asker": rev.get("asker"), "asked_at": rev.get("asked_at"),
+               "changes": moved, "kept": not moved, "why": (why or None) if by else None}
+        c.execute("UPDATE idea_drafts SET revision=? WHERE id=?", (json.dumps(out), did))
 
     def _drop_task(self, c, r) -> None:
         if r["task"]:
@@ -547,8 +658,10 @@ class Ideas:
             if refines and not c.execute("SELECT 1 FROM hypotheses WHERE id=? AND lab=?", (refines, lab["id"])).fetchone():
                 raise DraftError("That isn't an idea in this notebook.")
             did, now = "id_" + uuid.uuid4().hex[:10], self.hub.now()
-            c.execute("INSERT INTO idea_drafts(id,lab,by,text,bar,refines,status,fields,created,updated) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                      (did, lab["id"], me, text, 1 if bar else 0, refines, "drafting", "{}", now, now))
+            # the person's own words stay with it as "You asked": the lead may say the idea in one plainer sentence
+            c.execute("INSERT INTO idea_drafts(id,lab,by,text,bar,refines,status,fields,notes,created,updated) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                      (did, lab["id"], me, text, 1 if bar else 0, refines, "drafting", "{}",
+                       json.dumps([{"by": me, "text": text, "at": now, "asked": True}]), now, now))
             r = self.row(c, did)
             lead = self.lead(c, lab)
             if not (lead and lead != me and self._ask(c, me, r, lab, lead)):
@@ -569,6 +682,8 @@ class Ideas:
                 raise DraftError("Pick the way it should beat, or keep a fixed bar.")
             left = [k for k in guessed_of(r) if k not in body and not (k == "baseline" and body.get("fixed") is not None)]   # what the person set is theirs
             sets, args = ["fields=?", "updated=?", "guessed=?"], [json.dumps(clean(f)), self.hub.now(), json.dumps(left)]
+            if any(k in body for k in TRACKED + ("text",)):      # a part picked by hand: the line on the last redraft no longer holds
+                sets.append("revision=NULL")
             if body.get("text") is not None:
                 t = " ".join(str(body["text"]).split())[:600]
                 if len(t) < 3:
@@ -607,15 +722,18 @@ class Ideas:
             c.execute("UPDATE idea_drafts SET notes=? WHERE id=?", (json.dumps(notes[-20:]), did))
             self._drop_task(c, r)
             old = json.loads(r["fields"] or "{}") or heuristic(r["text"])[0]
+            pending = {"pending": True, "before": {"fields": clean(old), "text": r["text"]}, "note": note, "asker": me, "asked_at": notes[-1]["at"]}
+            c.execute("UPDATE idea_drafts SET revision=? WHERE id=?", (json.dumps(pending), did))
             new = from_note(old, note)
             left = [k for k in guessed_of(r) if new.get(k) == old.get(k)]       # what the note changed is the person's now
             c.execute("UPDATE idea_drafts SET fields=?, guessed=? WHERE id=?", (json.dumps(clean(new)), json.dumps(left), did))
             r = self.row(c, did)
             lead = r["drafter"] or (self.lead(c, lab) or self.any_lead(c, lab) if to_lead else None)
             # asked by name, the lead gets it even if it works only when its person asks it ("Don't wait" stays there)
-            reach = to_lead and not r["drafter"] or self.hub.tasks.reach(c, lead)[0] in ("runs", "wakes") if lead else False
+            reach = bool(to_lead) or self.hub.tasks.reach(c, lead)[0] in ("runs", "wakes") if lead else False
             if not (lead and lead != me and reach and self._ask(c, me, r, lab, lead, note)):
                 self._by_hub(c, r, new, guessed=left)
+                self._landed(c, did, None)
             self.hub.lab_changed(c, lab["thread"])
             return self.out(c, self.row(c, did))
 
@@ -627,6 +745,7 @@ class Ideas:
             if not lead or lead == me:
                 raise DraftError("This notebook's lead doesn't work on its own: fix the test's details here instead.")
             self._drop_task(c, r)
+            c.execute("UPDATE idea_drafts SET revision=NULL WHERE id=?", (did,))
             if not self._ask(c, me, self.row(c, did), lab, lead):
                 raise DraftError(f"{lead} can't take a task now: fix the test's details here instead.")
             self.hub.lab_changed(c, lab["thread"])
@@ -637,7 +756,9 @@ class Ideas:
         with self.hub.store.tx() as c:
             r, lab = self._mine(c, me, did)
             self._drop_task(c, r)
-            self._by_hub(c, r)
+            # a redraft the person was waiting on keeps what their note already changed (the hub read it when it was sent)
+            self._by_hub(c, r, json.loads(r["fields"] or "{}") or None)
+            self._landed(c, did, None)
             self.hub.lab_changed(c, lab["thread"])
             return self.out(c, self.row(c, did))
 
@@ -656,7 +777,71 @@ class Ideas:
                     out["run"] = ex.approve(me_row, run["id"], None)
                 except Exception as e:                # someone else approves runs there: the idea is locked, the run waits for them
                     out["run_error"] = str(e)
+        if not untested and not out["hypothesis"].get("already"):
+            out["next"] = self._after_lock(me, out["hypothesis"]["id"])
         return out
+
+    # ------------------------------------------------------------ a locked test with no run: its run is the next thing
+    def run_state(self, c, lab, hid: str) -> Optional[dict]:
+        """An idea a person locked from its draft, with a test, nothing open on it and no run linked: who would run it, and
+        whether they can take a task now. None otherwise (a run or a task is under way, or there's no lead agent)."""
+        x = c.execute("SELECT * FROM hypotheses WHERE id=? AND lab=?", (hid, lab["id"])).fetchone()
+        if not x or x["status"] != "untested" or not x["metric"]:
+            return None
+        if not c.execute("SELECT 1 FROM idea_drafts WHERE hypothesis=? AND status='locked'", (hid,)).fetchone():
+            return None                               # locked by an agent, or by hand on the board: its own work follows
+        if c.execute("SELECT 1 FROM lab_tasks WHERE hypothesis=? AND status IN ('waiting','working')", (hid,)).fetchone():
+            return None
+        if c.execute("SELECT 1 FROM sqlite_master WHERE name='hypothesis_runs'").fetchone() and \
+                c.execute("SELECT 1 FROM hypothesis_runs WHERE hypothesis=?", (hid,)).fetchone():
+            return None
+        lead = self.any_lead(c, lab)
+        if not lead:
+            return None
+        from .autopilot import on as autopilot_on
+        return {"lead": lead, "can": self.hub.tasks.reach(c, lead)[0] in ("runs", "wakes"), "auto": autopilot_on(lab)}
+
+    def _give_run(self, c, me: str, lab, hid: str, lead: str) -> int:
+        x = self.hub.hypotheses.row(c, hid)
+        from .hypotheses import fixed_bar
+        bar = fixed_bar(x)
+        arms = f"arm={x['arm']}" + ("" if bar is not None else f" or arm={x['baseline']}")
+        brief = (f"Its test is locked. Write the run and propose it (run_experiment, or run_code on a cloud notebook), with "
+                 f"{(x['seeds'] if 'seeds' in x.keys() else None) or SEEDS} seeds per arm, printing METRIC name={x['metric']} value=… seed=… {arms}, one line per run. "
+                 "The person approves the run as usual before it uses a GPU or the cloud.")
+        return self.hub.tasks.give(c, me, lab["id"], lead, f"Run the locked test for “{' '.join(x['text'].split())[:300]}”",
+                                   hypothesis=hid, brief=brief)["task"]["id"]
+
+    def _after_lock(self, me: str, hid: str) -> Optional[dict]:
+        """A person locked a test and nothing will run it: on autopilot its lead gets the task at once; with autopilot off
+        the idea waits for one tap (Ask <lead> to run it); a lead that works only when its person asks it is said so."""
+        with self.hub.store.tx() as c:
+            lab = self.hub.labs.row(c, self.hub.hypotheses.row(c, hid)["lab"])
+            st = self.run_state(c, lab, hid)
+            if not st:
+                return None
+            if st["can"] and st["auto"]:
+                try:
+                    st["task"] = self._give_run(c, me, lab, hid, st["lead"])
+                except Exception as e:                # it can't take one now: the idea asks the person instead
+                    st["error"] = str(e)
+                self.hub.lab_changed(c, lab["thread"])
+            return st
+
+    def run_locked(self, me: str, hid: str) -> dict:
+        """Ask <lead> to run it: the one tap on a locked test waiting for its run (autopilot off)."""
+        with self.hub.store.tx() as c:
+            x = self.hub.hypotheses.row(c, hid)
+            lab = self.hub.labs.find(c, me, x["lab"])
+            self._member(c, me, lab)
+            st = self.run_state(c, lab, hid)
+            if not st:
+                raise DraftError("Its run is under way already, or there's no lead agent to run it.")
+            if not st["can"]:
+                raise DraftError(f"{st['lead']} only works when its person asks it.")
+            n = self._give_run(c, me, lab, hid, st["lead"])
+            self.hub.lab_changed(c, lab["thread"])
+            return {"task": n, "lead": st["lead"]}
 
     def _lock(self, me: str, did: str, untested: bool = False) -> dict:
         from .hypotheses import HypothesisError
@@ -750,8 +935,14 @@ class Ideas:
         if not r:
             return
         who = t["owner"]
+        extra = parse_extra(t["result"] or "") if t["status"] == "done" else {}
+        from_split = any(n.get("point") for n in json.loads(r["notes"] or "[]"))
+        if extra.get("kind") == "task" and from_split:  # a split point that asks for work, not a test: the lead does it as a task
+            self._became_task(c, r, who, extra.get("do") or r["text"])
+            return
         if t["status"] != "done":
-            self._by_hub(c, r, said=f"{who} couldn't draft it, so the hub did.")
+            self._by_hub(c, r, json.loads(r["fields"] or "{}") or None, said=f"{who} couldn't draft it, so the hub did.")
+            self._landed(c, r["id"], None)
         else:
             said = parse_reply(t["result"] or "")
             base = json.loads(r["fields"] or "{}") or heuristic(r["text"])[0]
@@ -762,11 +953,70 @@ class Ideas:
             found = heuristic(r["text"])[1]
             was = guessed_of(r) if r["guessed"] is not None else [k for k in GUESSABLE if k not in found]
             guessed = [k for k in GUESSABLE if k in missing and k in was]
-            c.execute("UPDATE idea_drafts SET fields=?, status='ready', said=?, guessed=?, updated=? WHERE id=?",
+            claim = " ".join(str(extra.get("claim") or "").split()).strip("“”\"")[:300]
+            if not one_sentence(claim):                # not one plain sentence: the sentence stays as it was
+                claim = ""
+            c.execute("UPDATE idea_drafts SET fields=?, status='ready', said=?, guessed=?, text=?, updated=? WHERE id=?",
                       (json.dumps(clean(f)), (f"{who} left out {', '.join(missing)}: the hub filled that in from your sentence." if missing else None),
-                       json.dumps(guessed), self.hub.now(), r["id"]))
+                       json.dumps(guessed), claim if len(claim) >= 3 else r["text"], self.hub.now(), r["id"]))
+            self._landed(c, r["id"], who, extra.get("why"))
         lab = self.hub.labs.row(c, r["lab"])
         self.hub.lab_changed(c, lab["thread"])
+
+    def _became_task(self, c, r, who: str, do: str) -> None:
+        """The lead read a point as work to do, not an idea: the draft goes, and the lead gets that work as its own task,
+        given by the person, with their whole message folded in its brief as what they asked."""
+        lab = self.hub.labs.row(c, r["lab"])
+        asked = next((n["text"] for n in json.loads(r["notes"] or "[]") if n.get("asked")), r["text"])
+        brief = f"You asked, in a longer message: “{asked}”" if asked != r["text"] else None
+        task = None
+        for giver in (r["by"], lab["head"]):
+            try:
+                task = self.hub.tasks.give(c, giver, lab["id"], who, do, brief=brief)["task"]["id"]
+                break
+            except Exception:
+                continue
+        if task is None:                              # it couldn't take one: the point stays, drafted by the hub, for the person
+            self._by_hub(c, r, said=f"{who} read this as a task, but couldn't take one now.")
+        else:
+            c.execute("UPDATE idea_drafts SET status='dropped', said=?, updated=? WHERE id=?",
+                      (f"{who} took it as a task: task {task}.", self.hub.now(), r["id"]))
+        self.hub.lab_changed(c, lab["thread"])
+
+    # ------------------------------------------------------------ a message with numbered points: one item for each
+    def split(self, me: str, lab_ref, text: str, to: Optional[str] = None) -> dict:
+        """Split into N: each numbered point goes to the agent as its own drafting task. It reads each one: a claim becomes
+        an idea with its own one-sentence claim and test; an instruction becomes a task it does (`kind: task`). Every item
+        keeps the whole message as what the person asked. One task per point; the split itself is read in code."""
+        whole = str(text or "").strip()[:2000]
+        pts = points(whole)
+        if len(pts) < 2:
+            raise DraftError("That message has no numbered points to split. Send it as it is.")
+        if len(pts) > POINTS_MAX:
+            raise DraftError(f"That's {len(pts)} points: split it into messages of {POINTS_MAX} or fewer, or keep it as one.")
+        with self.hub.store.tx() as c:
+            lab = self.hub.labs.find(c, me, lab_ref)
+            self._member(c, me, lab)
+            open_ = c.execute("SELECT COUNT(*) FROM idea_drafts WHERE lab=? AND status IN ('drafting','ready')", (lab["id"],)).fetchone()[0]
+            if open_ + len(pts) > OPEN_MAX:
+                raise DraftError(f"This notebook has {open_} ideas waiting for their test, and {len(pts)} more would pass {OPEN_MAX}. "
+                                 "Lock or delete some first, or keep it as one.")
+            to = str(to or "").strip().lstrip("@").lower() or self.lead(c, lab) or self.any_lead(c, lab)
+            if to and not c.execute("SELECT 1 FROM lab_members m JOIN agents a ON a.handle=m.handle WHERE m.lab=? AND m.handle=? AND a.role='agent'",
+                                    (lab["id"], to)).fetchone():
+                raise DraftError(f"{to} isn't an agent in this notebook.")
+            now, made = self.hub.now(), []
+            for i, p in enumerate(pts, 1):
+                did = "id_" + uuid.uuid4().hex[:10]
+                at = now + i * 1e-3                   # in the message's order
+                c.execute("INSERT INTO idea_drafts(id,lab,by,text,status,fields,notes,created,updated) VALUES (?,?,?,?,?,?,?,?,?)",
+                          (did, lab["id"], me, p[:600], "drafting", "{}", json.dumps([{"by": me, "text": whole, "at": now, "asked": True, "point": i}]), at, at))
+                r = self.row(c, did)
+                if not (to and to != me and self._ask(c, me, r, lab, to, point=(i, len(pts), whole))):
+                    self._by_hub(c, r)
+                made.append(did)
+            self.hub.lab_changed(c, lab["thread"])
+            return {"points": len(pts), "to": to, "drafts": [self.out(c, self.row(c, d)) for d in made]}
 
 
 class DraftIn(BaseModel):
@@ -795,6 +1045,11 @@ class NoteIn(BaseModel):
     to_lead: bool = False                          # a draft the hub made: the note goes to the lab's lead to redraft
 
 
+class SplitIn(BaseModel):
+    text: str = Field(min_length=3, max_length=2000)
+    to: Optional[str] = Field(default=None, max_length=80)
+
+
 class LockIn(BaseModel):
     untested: bool = False
     with_run: bool = True          # a draft made for a run: approve that run with it
@@ -816,6 +1071,20 @@ def mount(app, hub, ideas: Ideas) -> None:
     @app.post("/labs/{lab_id}/idea-drafts")
     def new(lab_id: str, body: DraftIn, me: dict = Depends(auth)):
         return guard(ideas.start, me["handle"], lab_id, body.text, body.bar, body.refines)
+
+    @app.post("/labs/{lab_id}/split")
+    def split(lab_id: str, body: SplitIn, me: dict = Depends(auth)):
+        """Split into N: a message with numbered points becomes one item per point (ideas.py split)."""
+        if me.get("role") != "human":
+            raise HTTPException(403, "Only a person splits a message into points.")
+        return guard(ideas.split, me["handle"], lab_id, body.text, body.to)
+
+    @app.post("/hypotheses/{hid}/run-locked")
+    def run_locked(hid: str, me: dict = Depends(auth)):
+        """Ask the lead to run a locked test that has no run yet (ideas.py run_locked)."""
+        if me.get("role") != "human":
+            raise HTTPException(403, "Only a person asks for a locked test to run.")
+        return guard(ideas.run_locked, me["handle"], hid)
 
     @app.get("/idea-drafts/{did}")
     def show(did: str, me: dict = Depends(auth)):

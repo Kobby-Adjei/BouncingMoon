@@ -712,7 +712,11 @@ def test_an_idea_is_one_plain_box_and_its_test_one_sentence_to_approve():
     assert 'draft: draftIdeaCell' in js
     cell = js[js.index("function draftIdeaCell(c)"):js.index("// ---- a notebook file's bytes in the page")]
     assert '"Lock this test"' in cell and '`Ask ${nm(asks)} to change it`' in cell and 'h("summary", { "data-k": "details-" + id }, "More")' in cell
-    assert "Don't wait: draft it here" in cell and "is drafting its test\"), h(\"span\", { class: \"keepon\"" in cell
+    assert "Don't wait: draft it here" in cell and 'redo ? " is redoing the test from your note" : " is drafting its test")' in cell
+    assert 'h("span", { class: "keepon", text: ` · ${KEEP_GOING}` })' in cell
+    # a redraft says what it changed, or that it kept the test, and the person's own words stay under it
+    assert "function revisionLine(c)" in js and "revisionLine(c)" in cell and '`${by} kept it as it was`' in js and "changed ${n === 1" in js
+    assert 'class: "asked", "data-k": "asked-" + id' in cell and ".tsent .inpick.chg" in html
     assert '"It passes if ", arm, " gets a ", dir, " ", metric, " than ", ...against, ", over ", runs, " each"' in cell
     assert "Once locked, the hub judges it as written, and changes after any result show as a re-lock." in cell
     for gone in ("It counts as true", "Check this test", "Lock it as it is", "METRIC lines, no model"):
@@ -1184,7 +1188,7 @@ def test_the_ask_box_is_plain_and_says_where_it_goes_in_one_line():
         assert gone not in box, gone
     assert 'ta.placeholder = w ? (matchMedia("(max-width: 760px), (max-height: 500px)").matches ? `Reply to ${nm(w.c.by)}…` : waits(w) ? "Your answer…" : "Your reply…") : ASK_REST;' in box
     assert 'if (!m.what) { ta.focus(); return; }' in box and "Write what to ask or tell." not in js        # nothing typed: no red, the cursor goes in
-    assert 'h("div", { class: "askhead" }, lines, h("div", { class: "askfoot" }, toLine)), ideaLine, h("div", { class: "askrow" }, whoSlot, at, ta, send)' in box          # the line sits above the box, face chip on the row's left
+    assert 'h("div", { class: "askhead" }, lines, h("div", { class: "askfoot" }, toLine)), ideaLine, splitLine, h("div", { class: "askrow" }, whoSlot, at, ta, send)' in box          # the line sits above the box, face chip on the row's left
     foot = html[html.index("\n.askfoot {"):html.index("\n", html.index("\n.askfoot {") + 1)]
     assert "flex-wrap: nowrap" in foot and "white-space: nowrap" in foot and "overflow: hidden" in foot             # one line, never more
     assert ".asktxt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }" in html

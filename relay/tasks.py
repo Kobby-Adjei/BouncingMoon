@@ -926,7 +926,8 @@ class Tasks:
                 said, done = waiting_says(waiting["title"], approver_of(c, self.hub, waiting, waiting["head"])), done | {"waits"}
             elif "chore" not in done and r["kind"] == "work" and chore_ask(result):
                 said, done = CHORE_SAID, done | {"chore"}
-            elif "repeat" not in done:
+            elif "repeat" not in done and not ("purpose" in r.keys() and r["purpose"] == "draft_test"):
+                # a redrafted test may rightly come back as it was (ideas.py says it kept it, with why): never a repeat
                 before = r["result"] or ""
                 if not before:                         # its last result in this notebook, in the last few hours
                     prev = c.execute("SELECT result FROM lab_tasks WHERE lab=? AND owner=? AND status='done' AND id!=? AND finished>? "
