@@ -395,6 +395,19 @@ class Files:
         self._ensure_thread()
         return self.get(mid)
 
+    def from_bytes(self, by: str, name: str, data: bytes, mime: str = "application/octet-stream") -> dict:
+        """Bytes the hub made for someone (a report read aloud: report.py) become a real file, kept as a download. The hub
+        knows what they are, so there is nothing to read first: ready at once."""
+        fd, tmp = tempfile.mkstemp(dir=self.tmp)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        name = safe_name(name, "file")
+        aid, size = self._store(tmp, name, by, None, "upload", mime)
+        with self.store.tx() as c:
+            mid = self._new(c, by, name, artifact=aid, size=size, origin_artifact=aid, status="ready", stage=None, kind="file",
+                            mime=mime, digest=json.dumps({"note": "kept as a download"}))
+        return self.get(mid)
+
     IMPORTED = "fetched"           # the kind of a stored file one import made its own (keep_import, share_import)
 
     def _import_row(self, aid: str, name: str, by: str, mime: str, size: int, meta: dict,

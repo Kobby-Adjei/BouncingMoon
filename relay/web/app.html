@@ -1601,10 +1601,56 @@ table.t.newteam td { vertical-align: middle; }
 .rpcell .cbody { padding: 18px 0 8px; display: grid; gap: 6px; }
 .rpkick { font-size: 13.5px; color: var(--ink2); }
 .rptitle { font: 400 24px/1.25 "BM Serif", Georgia, serif; }
-.rpcell .row { display: flex; gap: 8px; margin-top: 6px; }
+.rpcell .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+/* version 2 on: which version, when, the lead's own line on what changed, and the one before one press away */
+.rpver { font-size: 13.5px; color: var(--ink2); }
+.rpver b { color: var(--ink); font-weight: 600; }
+.rpver .rpchanged { color: var(--ink); }
+.rpver .link, .rpasking .link { font-size: 13.5px; }
+.rpasking { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 13.5px; color: var(--ink); }
 .reader { position: fixed; inset: 0; z-index: 60; overflow: auto; background: var(--bg); color: var(--ink); }
 .rdbar { position: sticky; top: 0; display: flex; align-items: center; gap: 8px; padding: 12px 56px; border-bottom: 1px solid var(--line2); background: var(--bg); }
 .rdname { margin-right: auto; color: var(--ink2); font-size: 13.5px; }
+.rdbar { flex-wrap: wrap; z-index: 2; }
+/* the report on the left; on the right, the changes being written to the lead (notes on sentences, and any other words) */
+.rdwrap { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
+.rdwrap > .rdbody { justify-self: start; width: calc(100% - 112px); }
+.rdside { position: sticky; top: 72px; width: 380px; max-height: calc(100vh - 96px); overflow: auto; margin: 40px 56px 40px 0; padding: 0 0 0 24px;
+  border-left: 1px solid var(--line2); font: 15px/1.45 var(--sans); display: grid; gap: 12px; align-content: start; }
+.rdside[hidden] { display: none; }
+.rdside-head { display: flex; align-items: center; gap: 10px; }
+.rdside-head h3 { margin: 0; font: 400 18px/1.3 var(--serif); }
+.rdside-to { display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; color: var(--ink2); margin-right: auto; }
+.rdside .x { border: 0; background: none; color: var(--ink2); cursor: pointer; padding: 4px; }
+.rdside > .dim, .rdside-said { margin: 0; font-size: 13.5px; }
+.rdside-said { color: var(--ink); padding: 10px 12px; border-left: 3px solid var(--green); background: var(--code); }
+.rdnotes { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.rdnote { display: grid; gap: 4px; padding: 10px 12px; border: 1px solid var(--line2); border-radius: 4px; }
+.rdnote.draft { border-color: var(--edge); }
+.rdnote blockquote, .yq-note blockquote { margin: 0; padding-left: 10px; border-left: 2px solid var(--line); color: var(--ink2); font: 15px/1.45 var(--serif); }
+.rdnote p { margin: 0; }
+.rdnote .link { justify-self: start; font-size: 13.5px; }
+.rdnote .row, .rdside > .row { display: flex; gap: 8px; }
+.rdnotebtn { position: fixed; z-index: 3; box-shadow: var(--shadow); }
+.rdnotebtn[hidden] { display: none; }
+::highlight(rdnoted) { text-decoration: underline dotted var(--ink2); text-decoration-thickness: 2px; text-underline-offset: 3px; }
+/* read aloud: the paragraph being read softly marked, its word highlighted; the player sits in the bar */
+.rdplay { display: inline-flex; align-items: center; gap: 6px; margin-right: 8px; font-size: 13.5px; }
+.rdplay[hidden] { display: none; }
+.rdplay .rdtime { min-width: 92px; color: var(--ink2); font-variant-numeric: tabular-nums; }
+.rdplay .rdmsg { color: var(--ink); }
+.rdplay .rdmsg.dim { color: var(--ink2); }
+.rdbody .rdnow { background: var(--hover); box-shadow: -10px 0 0 var(--hover), 10px 0 0 var(--hover); border-radius: 2px; transition: background .2s; }
+::highlight(rdword) { background-color: var(--hl); color: var(--ink); }
+.yq-note { margin-top: 8px; }
+.yq-note p { margin: 4px 0 0; }
+@media (max-width: 1100px) {
+  .rdwrap { display: block; }
+  .rdwrap > .rdbody { width: auto; }
+  .rdside { position: fixed; left: 0; right: 0; bottom: 0; top: auto; width: auto; max-height: 55vh; margin: 0; padding: 14px 20px 18px;
+    border-left: 0; border-top: 1px solid var(--line); background: var(--bg); box-shadow: var(--shadow); z-index: 3; }
+}
+@media print { .rdside, .rdnotebtn, .rdplay { display: none !important; } .rdbody .rdnow { background: none; box-shadow: none; } }
 .rdbody { max-width: 900px; margin: 40px 56px 96px; font: 18px/1.6 "BM Serif", Georgia, serif; }
 .rdbody h1 { font-size: 32px; line-height: 1.15; margin: 0 0 18px; font-weight: 400; }
 .rdbody h2 { font-size: 24px; line-height: 1.25; margin: 30px 0 10px; font-weight: 400; }

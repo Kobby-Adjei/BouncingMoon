@@ -2698,6 +2698,11 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     questions = questions_mod.Questions(SimpleNamespace(store=store, now=_now, labs=labs, talk=talk))
     app.state.questions = questions
     questions_mod.mount(app, auth, questions)
+    from . import report as report_mod                # the report after it's written: changes asked of its lead, read aloud
+    report = report_mod.Report(SimpleNamespace(store=store, now=_now, labs=labs, tasks=tasks, files=files, vault=vault,
+                                               lab_changed=lab_changed))
+    app.state.report = report
+    report_mod.mount(app, auth, report)
     from . import notebook as notebook_mod; notebook_mod.mount(app, auth)    # a lab as cells in order, one read (notebook.py)
     from . import notebook_export
     notebook_export.mount(app, auth, signer, lambda: mail_home())

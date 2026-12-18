@@ -63,7 +63,7 @@ const ICON = {
 const i16 = (...kids) => s("svg", { class: "i", viewBox: "0 0 16 16", width: "15", height: "15", "aria-hidden": "true", focusable: "false", ...line }, ...kids);
 const p16 = (...ds) => () => i16(...ds.map((d) => s("path", { d })));
 const IC = {
-  check: p16("M3 8.6l3.2 3.1L13 4.6"), x: p16("M4 4l8 8M12 4l-8 8"), nextDown: p16("M8 2.5v10.5M3.8 8.8L8 13l4.2-4.2"), play: p16("M5 3.2v9.6L12.6 8z"), plus: p16("M8 3v10M3 8h10"), dash: p16("M4 8h8"),
+  check: p16("M3 8.6l3.2 3.1L13 4.6"), x: p16("M4 4l8 8M12 4l-8 8"), nextDown: p16("M8 2.5v10.5M3.8 8.8L8 13l4.2-4.2"), play: p16("M5 3.2v9.6L12.6 8z"), pause: p16("M5.5 3.5v9", "M10.5 3.5v9"), back: p16("M3.8 3.5v9", "M12.6 3.8L6.4 8l6.2 4.2z"), fwd: p16("M12.2 3.5v9", "M3.4 3.8L9.6 8l-6.2 4.2z"), plus: p16("M8 3v10M3 8h10"), dash: p16("M4 8h8"),
   stop: () => i16(s("rect", { x: "3.8", y: "3.8", width: "8.4", height: "8.4", rx: "1.2" })),
   down: p16("M8 2.5v8.2M4.4 7.3L8 10.9l3.6-3.6M3 13.5h10"),                       // into a tray: a download
   reply: p16("M6.5 3.8L2.8 7.5l3.7 3.7", "M2.8 7.5h6.7a3.7 3.7 0 0 1 3.7 3.7v1.3"),
@@ -1720,7 +1720,7 @@ function questionsSheet(key) {
     const line = x.kind === "agent_ask" && x.state === "went_ahead" ? `${nm(x.owner)} went ahead: ${x.went_ahead}` : x.said || (ans ? ans.text : "");
     return h("button", { class: "yq-item" + (x.key === pick ? " on" : ""), type: "button", "data-k": "yq-" + x.key, "aria-current": x.key === pick ? "true" : null,
       onclick: () => { pick = x.key; openEarlier = false; bodyEl.classList.add("one"); paint(true); if (getComputedStyle(list).display === "none") back.focus({ preventScroll: true }); } },
-      h("span", { class: "yq-q", text: `“${x.text}”` }), qsState(x, fresh.has(x.key)),
+      h("span", { class: "yq-q", text: x.kind === "report" ? (x.words ? `Changes to the report: “${x.text}”` : `Changes to the report: ${x.text}`) : `“${x.text}”` }), qsState(x, fresh.has(x.key)),
       line ? h("span", { class: "yq-a", text: line.replace(/\n\s*(?:[-*•]|\d+[.)])\s+/g, " ").replace(/\s+/g, " ") }) : null, h("span", { class: "yq-m", text: meta }));
   }
   function goCell(x) {
@@ -1730,7 +1730,11 @@ function questionsSheet(key) {
   function body(x) {
     const no = qsCell(x), ans = x.answer, owner = nm(x.owner);
     const on = x.on ? `on cell${no ? ` [${no}]` : ""}, “${short(x.on, 70)}”` : no ? `on cell [${no}]` : null;
-    const you = x.kind === "agent_ask"
+    const you = x.kind === "report"           // changes to the report: your words, and each sentence you noted with yours
+      ? h("div", { class: "yq-you" }, h("div", { class: "yq-hd" }, h("b", { text: "You" }), ` · ${hhmm(x.at)} · to ${owner} · changes to the report`),
+        x.words ? h("p", { text: x.words }) : null,
+        ...(x.notes || []).map((n) => h("div", { class: "yq-note" }, h("blockquote", { text: n.quote }), n.text ? h("p", { text: n.text }) : null)))
+      : x.kind === "agent_ask"
       ? h("div", { class: "yq-you agent" }, h("div", { class: "yq-hd" }, h("b", { text: `${owner} asked you` }), ` · ${hhmm(x.at)}` + (on ? ` · ${on}` : "")),
         h("p", { text: x.text }))
       : h("div", { class: "yq-you" }, h("div", { class: "yq-hd" }, h("b", { text: "You" }), ` · ${hhmm(x.at)} · to ${owner}` + (on ? ` · ${on}` : "")),
@@ -3451,6 +3455,49 @@ async function fileText(f) {
   return r.text();
 }
 const atLastStep = () => { const n = ((NB && NB.lab.steps) || []).length; return n > 0 && NB.lab.step >= n - 1; };
+// what the cell knows from the hub beyond the file list (relay/report.py): older versions, what changed, changes being
+// made, and whether it can be heard. Read once per version, and again when the notebook's report work moves on
+const rpState = new Map();
+let rpLoading = null;
+function reportState(f) {
+  const sig = f.id + "|" + NB.cells.filter((k) => k.kind === "task" && k.purpose === "report").map((k) => `${k.task}:${k.status}`).join(",");
+  const got = rpState.get(f.id);
+  if ((!got || got.sig !== sig) && rpLoading !== sig) {
+    const lab = LAB; rpLoading = sig;
+    api("GET", `/labs/${enc(lab)}/report?file=${enc(f.id)}`).then((x) => { if (LAB !== lab) return; x.sig = sig; rpState.set(f.id, x); draw(); })
+      .catch(() => {}).finally(() => { if (rpLoading === sig) rpLoading = null; });
+  }
+  return got || null;
+}
+const rpFresh = (f) => { if (f) { const x = rpState.get(f.id); if (x) x.sig = ""; } draw(); };
+// the version before this one, one press away; earlier ones in a menu
+function olderVersions(st) {
+  const o = (st && st.older) || [];
+  if (!o.length) return [];
+  const open = (x) => openReport({ id: x.id, name: x.name, time: x.time, version: x.version });
+  return [" · ", h("button", { class: "link", type: "button", "data-k": `report-v${o[0].version}`, onclick: () => open(o[0]) }, `Version ${o[0].version}`),
+    o.length > 1 ? [" · ", h("button", { class: "link", type: "button", "data-k": "report-versions", "aria-haspopup": "menu",
+      onclick: (e) => menu(e.currentTarget, o.slice(1).map((x) => ({ label: `Version ${x.version}`, about: ago(x.time), run: () => open(x) }))) }, "Earlier")] : null];
+}
+// changes asked for and not in yet: who is making them, as a word and a dot (amber working, grey not started, red stuck)
+function rpAsking(st) {
+  const a = st && st.asking;
+  if (!a) return null;
+  const who = a.by === ME.handle ? "you" : nm(a.by), owner = nm(a.owner);
+  const [tone, words] = a.status === "working" ? ["amber", `${owner} is making the changes ${who} asked for`]
+    : a.status === "stuck" ? ["red", `${owner} got stuck on the changes ${who} asked for`]
+    : ["grey", `${owner} has the changes ${who} asked for, and starts on them next`];
+  return h("p", { class: "rpasking", "data-k": "report-asking" }, h("span", { class: `yq-dot ${tone}`, "aria-hidden": "true" }), words, " · ",
+    h("button", { class: "link", type: "button", "data-k": "report-asking-go", onclick: () => jump(`t${a.task}`) }, "Go to the task"));
+}
+// Listen: the report read aloud with your own ElevenLabs key (Keys); without one, the button says so and opens Keys
+function listenButton(f, st, cls = "btn", k = "report-listen") {
+  const l = st && st.listen, ready = l && l.status === "ready", keyless = l && !l.key && !ready && l.status !== "making";
+  return h("button", { class: cls, type: "button", "data-k": k, onclick: () => {
+    if (keyless) openKeys("elevenlabs", true).then(() => rpFresh(f));
+    else openReport(f, false, { listen: true });
+  } }, keyless ? "Add your ElevenLabs key to listen" : [IC.play(), "Listen"]);
+}
 function reportCell() {
   if (!NB) return null;
   const f = reportFile(), html = reportHtmlFile(f), last = atLastStep();
@@ -3460,9 +3507,16 @@ function reportCell() {
     fileText(f).then((t) => { const m = t.match(/^#\s+(.+)$/m); reportTitles.set(f.id, m ? m[1].trim() : null); draw(); }).catch(() => {});
   }
   const lead = leadOf(), writing = !f && NB.cells.find((k) => k.kind === "task" && k.purpose === "report" && ["waiting", "working", "stuck"].includes(k.status));
+  const st = f ? reportState(f) : null, member = isPerson() && NB.me.member, ver = st ? st.version : f && f.version || 1;
+  // version 2 on: which version, when, and the lead's own line on what changed; the one before is one press away
+  const line = f && ver > 1 ? h("p", { class: "rpver", "data-k": "report-version" }, h("b", { text: `Version ${ver}` }), ` · ${ago(f.time)}`,
+    st && st.changed ? [" · what changed: ", h("span", { class: "rpchanged", text: st.changed })] : null, ...olderVersions(st))
+    : f ? h("p", { class: "dim", text: `${f.from ? nm(f.from) + " · " : ""}${ago(f.time)}` }) : null;
   const kids = f ? [h("p", { class: "rpkick", text: "Report" }), h("h2", { class: "rptitle", text: reportTitles.get(f.id) || NB.lab.question || NB.lab.name }),
-    h("p", { class: "dim", text: `${f.from ? nm(f.from) + " · " : ""}${ago(f.time)}` }),
+    line, rpAsking(st),
     h("div", { class: "row" }, h("button", { class: "btn primary", type: "button", "data-k": "report-read", onclick: () => openReport(f) }, "Read"),
+      member && st && !st.asking && st.lead ? h("button", { class: "btn", type: "button", "data-k": "report-changes", onclick: () => askChanges(f, st) }, "Ask for changes") : null,
+      member && st ? listenButton(f, st) : null,
       h("button", { class: "btn", type: "button", "data-k": "report-pdf", onclick: () => openReport(f, true) }, "PDF"),
       h("button", { class: "btn", type: "button", "data-k": "report-md", onclick: (e) => downloadFile(f, e.currentTarget) }, "Download"),
       html ? h("button", { class: "btn", type: "button", "data-k": "report-html", onclick: (e) => downloadFile(html, e.currentTarget) }, "Download HTML") : null,
@@ -3573,26 +3627,53 @@ function reportShareSheet(f) {
   paint();
   return sheet({ title: "Share report", body, yes: null, no: "Done" });
 }
-async function openReport(f, print) {
+async function openReport(f, print, opts = {}) {
   let text;
   try { text = await fileText(f); } catch (x) { toast(x.message); return; }
   let then = null;
   const lab = f.lab || LAB, here = !f.lab || f.lab === LAB;
   if (lab && f.time && /!\[/.test(text)) { try { then = (await api("GET", `/labs/${enc(lab)}/files?at=${f.time}`)).files; } catch {} }
+  // in this notebook, for a person in it: its versions, its lead, changes being made, and its audio (relay/report.py)
+  let st = null;
+  if (here && !print && NB && isPerson() && NB.me.member) { try { st = await api("GET", `/labs/${enc(LAB)}/report?file=${enc(f.id)}`); } catch {} }
+  const cur = here && NB ? reportFile() : null, newest = !!(cur && cur.id === f.id);
+  const ver = (st && st.version) || f.version || 1;
+  let canAsk = !!(st && newest && st.lead && !st.asking);           // changes are asked of the newest version only
   const back = document.activeElement;
-  const esc = (e) => { if (e.key === "Escape") { e.preventDefault(); close(); } };
-  const close = () => { box.remove(); document.removeEventListener("keydown", esc, true); if (back && back.focus) back.focus({ preventScroll: true }); };
+  const nodes = [...mdNodes(text, then)];
+  nodes.forEach((n, i) => { if (n && n.setAttribute) n.setAttribute("data-b", String(i)); });     // the hub's spoken parts point here
+  const art = h("article", { class: "rdbody" }, ...nodes,
+    h("footer", { class: "rdmade" }, ICON.mark(22), h("span", null, "Created with ", h("a", { href: "https://bouncingmoon.space", target: "_blank", rel: "noopener noreferrer", text: "BouncingMoon" })),
+      h("span", { class: "dim", text: new Date((f.time || Date.now() / 1000) * 1000).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" }) })),
+    isPerson() ? h("p", { class: "rdask" }, h("button", { class: "link", type: "button", "data-k": "reader-feedback", onclick: async (e) => { const b = e.currentTarget;
+      if (await feedbackSheet("report", "How did this notebook go?")) { b.textContent = "Thank you. It went to whoever runs this hub."; b.disabled = true; } } }, "How did this notebook go? Tell us")) : null);
+  const side = h("aside", { class: "rdside", "aria-label": "Changes to the report", "data-k": "reader-side", hidden: true });
+  const player = h("div", { class: "rdplay", role: "group", "aria-label": "Read aloud", "data-k": "reader-player", hidden: true });
+  const askBtn = canAsk ? h("button", { class: "btn small", type: "button", "data-k": "reader-changes", onclick: () => notes.open() }, "Ask for changes") : null;
+  // Listen: here, in this reader; with no ElevenLabs key of yours, it says so and opens Keys
+  const l = st && st.listen;
+  let keyless = !!(l && !l.key && l.status !== "ready" && l.status !== "making");
+  const listenBtn = st ? h("button", { class: "btn small", type: "button", "data-k": "reader-listen", onclick: async () => {
+    if (!keyless) return voice.start();
+    await openKeys("elevenlabs", true);
+    try { const y = await api("GET", `/labs/${enc(LAB)}/report?file=${enc(f.id)}`); keyless = !y.listen.key && y.listen.status !== "ready"; } catch {}
+    if (!keyless) fill(listenBtn, IC.play(), "Listen");
+    rpFresh(f);
+  } }, keyless ? "Add your ElevenLabs key to listen" : [IC.play(), "Listen"]) : null;
+  const noteBtn = h("button", { class: "btn small primary rdnotebtn", type: "button", "data-k": "reader-add-note", hidden: true,
+    onpointerdown: (e) => e.preventDefault(), onclick: () => notes.draft() }, "Add a note");
+  const close = () => { voice.stop(); notes.off(); box.remove(); document.removeEventListener("keydown", esc, true); if (back && back.focus) back.focus({ preventScroll: true }); };
+  const esc = (e) => { if (e.key === "Escape") { e.preventDefault(); if (!noteBtn.hidden) { noteBtn.hidden = true; getSelection().removeAllRanges(); } else close(); } };
   const box = h("div", { class: "reader", role: "dialog", "aria-modal": "true", "aria-label": "Report" },
-    h("div", { class: "rdbar" }, h("span", { class: "rdname", text: f.name }),
+    h("div", { class: "rdbar" }, h("span", { class: "rdname", text: f.name + (ver > 1 || (st && st.older && st.older.length) || f.version ? ` · version ${ver}` : "") }),
+      player, askBtn, listenBtn,
       h("button", { class: "btn small", type: "button", "data-k": "reader-pdf", onclick: () => window.print() }, "PDF"),
       h("button", { class: "btn small", type: "button", "data-k": "reader-md", onclick: () => saveFile(text, f.name || "report.md", "text/markdown") }, "Download"),
       here && isHead() ? h("button", { class: "btn small", type: "button", "data-k": "reader-share", onclick: () => reportShareSheet(f) }, "Share") : null,
       h("button", { class: "btn small", type: "button", "data-k": "reader-close", onclick: close }, "Close")),
-    h("article", { class: "rdbody" }, ...mdNodes(text, then),
-      h("footer", { class: "rdmade" }, ICON.mark(22), h("span", null, "Created with ", h("a", { href: "https://bouncingmoon.space", target: "_blank", rel: "noopener noreferrer", text: "BouncingMoon" })),
-        h("span", { class: "dim", text: new Date((f.time || Date.now() / 1000) * 1000).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" }) })),
-      isPerson() ? h("p", { class: "rdask" }, h("button", { class: "link", type: "button", "data-k": "reader-feedback", onclick: async (e) => { const b = e.currentTarget;
-        if (await feedbackSheet("report", "How did this notebook go?")) { b.textContent = "Thank you. It went to whoever runs this hub."; b.disabled = true; } } }, "How did this notebook go? Tell us")) : null));
+    h("div", { class: "rdwrap" }, art, side), noteBtn);
+  const notes = readerNotes({ f, st, art, side, noteBtn, ok: () => canAsk, sent: () => { canAsk = false; if (askBtn) askBtn.remove(); } });
+  const voice = readerVoice({ f, art, player, box, button: listenBtn });
   document.body.append(box);
   document.addEventListener("keydown", esc, true);
   box.querySelector('[data-k="reader-close"]').focus({ preventScroll: true });
@@ -3602,6 +3683,213 @@ async function openReport(f, print) {
       new Promise((ok) => setTimeout(ok, 4000))]);
     window.print();
   }
+  if (opts.listen && listenBtn && !keyless) voice.start();
+  if (opts.changes && canAsk) notes.open();
+}
+// ---- the reader's text as ranges: what the spoken words and the noted sentences mark, without changing the page
+function textMap(el) {
+  const nodes = [], w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  let all = "", n;
+  while ((n = w.nextNode())) { nodes.push([n, all.length]); all += n.data; }
+  return { all, nodes };
+}
+function rangeIn(map, a, b) {
+  const at = (pos, end) => { for (const [n, o] of map.nodes) if (end ? pos > o && pos <= o + n.data.length : pos >= o && pos < o + n.data.length) return [n, pos - o]; return null; };
+  const x = at(a, false), y = at(b, true);
+  if (!x || !y) return null;
+  const r = document.createRange(); r.setStart(x[0], x[1]); r.setEnd(y[0], y[1]);
+  return r;
+}
+const marks = () => window.CSS && CSS.highlights && typeof Highlight === "function";
+// ---- notes on sentences: select a sentence, Add a note, and it waits beside the report with your words until you send
+// them to the lead with whatever else should change (relay/report.py). Kept on this device per version until sent.
+const rpNotes = new Map();
+function notesOf(fid) {
+  if (!rpNotes.has(fid)) { let x = []; try { x = JSON.parse(localStorage.getItem(`bm_rpnotes_${fid}`) || "[]"); } catch {} rpNotes.set(fid, Array.isArray(x) ? x : []); }
+  return rpNotes.get(fid);
+}
+function keepNotes(fid) { try { const x = notesOf(fid); if (x.length) localStorage.setItem(`bm_rpnotes_${fid}`, JSON.stringify(x)); else localStorage.removeItem(`bm_rpnotes_${fid}`); } catch {} }
+async function sendChanges(fid, text) {
+  const x = await api("POST", `/labs/${enc(LAB)}/report/changes`, { file: fid, text, notes: notesOf(fid).map((n) => ({ quote: n.quote, text: n.text })) });
+  rpNotes.set(fid, []); keepNotes(fid);
+  return x;
+}
+// Ask for changes from the report cell: the Ask box at the bottom, pinned to the report (in the reader, its side panel)
+function askChanges(f, st) {
+  if (!askNode || askLab !== LAB) return openReport(f, false, { changes: true });
+  askState.report = { file: f.id, lead: st.lead };
+  askState.pin = null; askState.asNew = null; askState.lock = null; ui.reply = null;
+  askNode.paint(); askNode.ta.focus({ preventScroll: true });
+}
+function readerNotes({ f, st, art, side, noteBtn, ok, sent }) {
+  let quote = null, draft = null, said = null, shown = false;
+  const lead = st && st.lead;
+  const list = () => notesOf(f.id);
+  const ta = area({ rows: "3", maxlength: "4000", "data-k": "reader-changes-text", "aria-label": "What else should change", placeholder: "Anything else to change?" });
+  const err = h("p", { class: "err", role: "alert" });
+  const send = h("button", { class: "btn primary", type: "button", "data-k": "reader-changes-send" }, `Send to ${lead ? nm(lead) : "the lead"}`);
+  function mark() {                                  // the sentences with a note, underlined in the report
+    if (!marks()) return;
+    const map = textMap(art), hl = new Highlight();
+    for (const n of list()) { const i = map.all.indexOf(n.quote); if (i >= 0) { const r = rangeIn(map, i, i + n.quote.length); if (r) hl.add(r); } }
+    CSS.highlights.set("rdnoted", hl);
+  }
+  function paint() {
+    side.hidden = !shown;
+    if (!shown) return;
+    const xs = list();
+    fill(side, h("div", { class: "rdside-head" }, h("h3", null, "Changes to the report"), lead ? h("span", { class: "rdside-to" }, avatar(lead, "sm"), nm(lead)) : null,
+        h("button", { class: "x", type: "button", "aria-label": "Close changes", title: "Close", "data-k": "reader-side-close", onclick: () => { shown = false; paint(); } }, IC.x())),
+      said ? h("p", { class: "rdside-said", role: "status", "data-k": "reader-changes-said", text: said }) : [
+        h("p", { class: "dim", text: "Select any sentence in the report to add a note on it." }),
+        draft ? h("form", { class: "rdnote draft", "data-k": "reader-note-draft", onsubmit: (e) => { e.preventDefault(); add(); } },
+          h("blockquote", { text: draft.quote }), draft.ta,
+          h("div", { class: "row" }, h("button", { class: "btn small primary", type: "submit", "data-k": "reader-note-add" }, "Add note"),
+            h("button", { class: "btn small", type: "button", onclick: () => { draft = null; paint(); } }, "Cancel"))) : null,
+        xs.length ? h("ol", { class: "rdnotes", "data-k": "reader-notes" }, ...xs.map((n, i) => h("li", { class: "rdnote" },
+          h("blockquote", { text: n.quote }), n.text ? h("p", { text: n.text }) : null,
+          h("button", { class: "link", type: "button", "data-k": `reader-note-remove-${i}`, onclick: () => { list().splice(i, 1); keepNotes(f.id); mark(); paint(); } }, "Remove")))) : null,
+        ta, h("div", { class: "row" }, send), err]);
+  }
+  function add() {
+    const words = draft.ta.value.trim();
+    if (!words) { draft.ta.focus(); return; }
+    list().push({ quote: draft.quote, text: words }); keepNotes(f.id);
+    draft = null; mark(); paint(); ta.focus({ preventScroll: true });
+  }
+  send.addEventListener("click", async () => {
+    err.textContent = "";
+    const words = ta.value.trim();
+    if (!words && !list().length) { err.textContent = "Write what should change, or select a sentence to add a note on it."; ta.focus(); return; }
+    send.disabled = true; send.textContent = "Sending…";
+    try { const x = await sendChanges(f.id, words); ta.value = ""; said = x.said; sent(); mark(); paint(); refresh(true); }
+    catch (x) { err.textContent = x.message || "That didn't work."; send.disabled = false; send.textContent = `Send to ${lead ? nm(lead) : "the lead"}`; }
+  });
+  const onSel = () => {
+    const sel = getSelection();
+    if (!ok() || !sel || sel.isCollapsed || !sel.rangeCount) { noteBtn.hidden = true; return; }
+    const r = sel.getRangeAt(0), q = sel.toString().replace(/\s+/g, " ").trim();
+    if (!art.contains(r.commonAncestorContainer) || q.length < 2) { noteBtn.hidden = true; return; }
+    const rc = r.getBoundingClientRect(), w = 110;
+    noteBtn.style.top = Math.min(innerHeight - 44, rc.bottom + 8) + "px";
+    noteBtn.style.left = Math.max(12, Math.min(innerWidth - w - 12, rc.left)) + "px";
+    noteBtn.hidden = false; quote = q.length > 600 ? q.slice(0, 599).trimEnd() + "…" : q;
+  };
+  document.addEventListener("selectionchange", onSel);
+  if (list().length) { mark(); if (ok()) { shown = true; paint(); } }
+  return {
+    open() { shown = true; paint(); ta.focus({ preventScroll: true }); },
+    draft() {
+      if (!quote) return;
+      draft = { quote, ta: area({ rows: "2", maxlength: "1000", "data-k": "reader-note-text", "aria-label": "Your note", placeholder: "Your note" }) };
+      draft.ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); add(); } });
+      noteBtn.hidden = true; getSelection().removeAllRanges(); shown = true; paint(); draft.ta.focus();
+    },
+    off() { document.removeEventListener("selectionchange", onSel); if (marks()) CSS.highlights.delete("rdnoted"); },
+  };
+}
+// ---- read aloud: the hub makes the audio once per version with your ElevenLabs key (relay/report.py) and keeps it; here it
+// plays, the paragraph being read softly marked and its word highlighted from ElevenLabs' own timings, kept in view
+const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+const mmss = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+function readerVoice({ f, art, player, box, button }) {
+  let au = null, url = null, parts = [], raf = 0, cur = -1, curW = -1, gone = false;
+  const cache = new Map();
+  const say = (...kids) => { player.hidden = false; if (button) button.hidden = true; fill(player, ...kids); };
+  const elOf = (p) => { const b = art.querySelector(`[data-b="${p.b}"]`); return b && p.i != null ? b.querySelectorAll(":scope > li")[p.i] || b : b; };
+  function ranges(k) {                              // each spoken word of part k as a range on the page, found in order
+    if (cache.has(k)) return cache.get(k);
+    const p = parts[k], el = elOf(p), out = [];
+    if (el && (p.words || []).length) {
+      const map = textMap(el);
+      let at = 0;
+      for (const w of p.words) {
+        const core = p.text.slice(w[2], w[3]).replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+        const i = core ? map.all.indexOf(core, at) : -1;
+        if (i < 0 || i - at > 240) { out.push(null); continue; }
+        out.push(rangeIn(map, i, i + core.length)); at = i + core.length;
+      }
+    }
+    cache.set(k, out);
+    return out;
+  }
+  function show(k, wi) {
+    if (k !== cur) {
+      const was = cur >= 0 && elOf(parts[cur]); if (was) was.classList.remove("rdnow");
+      cur = k; curW = -1;
+      const el = k >= 0 && elOf(parts[k]);
+      if (el) {
+        el.classList.add("rdnow");
+        const r = el.getBoundingClientRect(), top = (box.querySelector(".rdbar") || box).getBoundingClientRect().bottom;
+        if (r.top < top + 12 || r.bottom > innerHeight - 48) el.scrollIntoView({ block: "center", behavior: "smooth" });
+      }
+    }
+    if (wi !== curW && marks()) {
+      curW = wi;
+      const r = k >= 0 && wi >= 0 ? ranges(k)[wi] : null;
+      if (r) CSS.highlights.set("rdword", new Highlight(r)); else CSS.highlights.delete("rdword");
+    }
+  }
+  const partAt = (t) => { let k = -1; for (let i = 0; i < parts.length; i++) if (parts[i].start != null && parts[i].start <= t + 0.02) k = i; return k; };
+  const wordAt = (k, t) => { const ws = k >= 0 ? parts[k].words || [] : []; let i = -1; for (let j = 0; j < ws.length; j++) if (ws[j][0] <= t + 0.02) i = j; return i; };
+  function tick() {
+    if (!au) return;
+    const t = au.currentTime, k = partAt(t);
+    show(k, wordAt(k, t));
+    const time = player.querySelector(".rdtime"); if (time) time.textContent = `${mmss(t)} / ${mmss(au.duration || 0)}`;
+    raf = au.paused ? 0 : requestAnimationFrame(tick);
+  }
+  const go = (k) => { if (!au) return; k = Math.max(0, Math.min(parts.length - 1, k)); while (k < parts.length - 1 && parts[k].start == null) k++;
+    au.currentTime = (parts[k].start || 0) + 0.01; cur = cur === k ? -1 : cur; tick(); };
+  function controls() {
+    const playing = au && !au.paused;
+    say(h("button", { class: "btn small ibtn", type: "button", "data-k": "reader-prev", "aria-label": "Previous paragraph", title: "Previous paragraph",
+        onclick: () => { const p = parts[cur]; go(p && au.currentTime - p.start > 2 ? cur : cur - 1); } }, IC.back()),
+      h("button", { class: "btn small ibtn", type: "button", "data-k": "reader-play", "aria-label": playing ? "Pause" : "Play", title: playing ? "Pause" : "Play",
+        onclick: () => { if (au.paused) au.play().catch(() => {}); else au.pause(); } }, playing ? IC.pause() : IC.play()),
+      h("button", { class: "btn small ibtn", type: "button", "data-k": "reader-next", "aria-label": "Next paragraph", title: "Next paragraph", onclick: () => go(cur + 1) }, IC.fwd()),
+      h("span", { class: "rdtime", text: `${mmss(au ? au.currentTime : 0)} / ${mmss(au && au.duration || 0)}` }));
+  }
+  async function start() {
+    if (au) { au.play().catch(() => {}); return; }
+    say(h("span", { class: "rdmsg", text: "Getting the audio…" }));
+    let x;
+    try { x = await api("POST", `/labs/${enc(LAB)}/report/listen`, { file: f.id }); }
+    catch (e) { return fail(e.message || "That didn't work.", /ElevenLabs key/.test(e.message || "")); }
+    while (!gone && x.status === "making") {
+      say(h("span", { class: "yq-dot amber", "aria-hidden": "true" }),
+        h("span", { class: "rdmsg", "data-k": "reader-making", text: `Making the audio… paragraph ${Math.min(x.total, x.done + 1)} of ${x.total}` }),
+        x.chars ? h("span", { class: "rdmsg dim", text: `Once, with about ${x.chars.toLocaleString()} of your ElevenLabs characters. Every replay is free.` }) : null);
+      await sleep(1200);
+      try { x = await api("GET", `/labs/${enc(LAB)}/report/listen?file=${enc(f.id)}`); } catch {}
+    }
+    if (gone) return;
+    if (x.status !== "ready") return fail(x.error || "Making the audio didn't work.", false, true);
+    parts = x.parts || [];
+    say(h("span", { class: "rdmsg", text: "Loading the audio…" }));
+    try {
+      const r = await fetch(`/files/${enc(x.audio)}/original`, { headers: { Authorization: "Bearer " + KEY }, cache: "no-store" });
+      if (!r.ok) throw new Error("Couldn't load the audio. Press Listen again.");
+      url = URL.createObjectURL(new Blob([await r.arrayBuffer()], { type: "audio/mpeg" }));
+    } catch (e) { return fail(e.message, false, true); }
+    if (gone) { URL.revokeObjectURL(url); return; }
+    au = new Audio(url);
+    au.addEventListener("play", () => { controls(); if (!raf) raf = requestAnimationFrame(tick); });
+    au.addEventListener("pause", () => { controls(); tick(); });
+    au.addEventListener("ended", () => { controls(); show(-1, -1); });
+    au.addEventListener("loadedmetadata", () => controls());
+    controls();
+    au.play().catch(() => controls());              // a browser that wants a press first: the play button is there
+  }
+  function fail(why, keyless, again) {
+    say(h("span", { class: "yq-dot red", "aria-hidden": "true" }), h("span", { class: "rdmsg", role: "alert", "data-k": "reader-listen-error", text: why }),
+      keyless ? h("button", { class: "btn small", type: "button", "data-k": "reader-listen-key", onclick: () => openKeys("elevenlabs", true) }, "Add your key") : null,
+      again ? h("button", { class: "btn small", type: "button", "data-k": "reader-listen-again", onclick: () => start() }, "Try again") : null);
+  }
+  return {
+    start,
+    stop() { gone = true; if (au) au.pause(); if (raf) cancelAnimationFrame(raf); if (url) URL.revokeObjectURL(url); if (marks()) CSS.highlights.delete("rdword"); },
+  };
 }
 function emptyCell() {
   const ags = agentsIn(), rt = NB.lab.runtime;
@@ -5962,7 +6250,7 @@ function threadItem(c, x, can) {
 const replyingTo = (c) => !!(askState.pin && askState.pin.cid === c.id && askNode && askLab === LAB);
 function openReply(c, ask, text) {
   if (!askNode || askLab !== LAB) return;
-  askState.asNew = null; askState.thread = null; askState.pin = { cid: c.id, qid: ask || null }; ui.reply = null;
+  askState.asNew = null; askState.thread = null; askState.pin = { cid: c.id, qid: ask || null }; ui.reply = null; askState.report = null;
   if (text) { askNode.ta.value = text; askNode.fit(); }
   draw(); askNode.paint(); askNode.ta.focus({ preventScroll: true });
   const el = $("c-" + c.id); if (el) requestAnimationFrame(() => el.scrollIntoView({ block: "center" }));     // what it replies to, in sight
@@ -6418,7 +6706,7 @@ const onScreenRaw = (el) => { const r = el.getBoundingClientRect(); return r.top
 function askBar() {
   if (!NB || !isPerson() || !NB.me.member) return null;
   if (askNode && askLab === LAB) { askNode.paint(); askNode.live(); return askNode; }
-  askLab = LAB; askState.idea = null; askState.open = false; askState.pin = null; askState.lock = null; askState.thread = null;
+  askLab = LAB; askState.idea = null; askState.open = false; askState.pin = null; askState.lock = null; askState.thread = null; askState.report = null;
   const ta = h("textarea", { class: "askta", rows: "1", maxlength: "1000", id: "ask-text", "data-k": "ask-text", placeholder: ASK_REST,
     "aria-label": "Ask or tell an agent", role: "combobox", "aria-autocomplete": "list", "aria-expanded": "false", "aria-controls": "ask-list", "aria-describedby": "ask-to" });
   const list = h("ul", { class: "asklist", id: "ask-list", role: "listbox", "aria-label": "Members to ask", hidden: true });
@@ -6459,6 +6747,7 @@ function askBar() {
   }
   const xBtn = (label, run) => h("button", { class: "askx", type: "button", "data-k": "ask-as-new", "aria-label": label, title: label, onclick: run }, IC.x());
   function paint() {
+    if (askState.report) return paintReport();
     // replying with @another agent first: the task goes to that agent with the words, whatever else waits
     const ags = agentsIn(), m = mentioned(ta.value), r = route(), hand = handTo(m.to), w = hand ? null : r.answer, to = m.to || r.thread || leadOf();
     askState.sig = `${w ? w.key : ""}|${r.skipped ? r.skipped.key : ""}`;
@@ -6544,6 +6833,22 @@ function askBar() {
     if (x) fill(ideaLine, kw("test:"), ` ${iname(x)} `, h("button", { class: "link", type: "button", "aria-label": "Don't tie it to this idea", onclick: () => { askState.idea = null; paint(); } }, "not this idea"));
     measureAsk();
   }
+  // pinned to the report (Ask for changes): what's typed, and the notes on its sentences, go to its lead as changes to make
+  // (relay/report.py); the revision is the report's next version
+  function paintReport() {
+    const rp = askState.report, n = notesOf(rp.file).length;
+    form.classList.remove("waiting");
+    fill(whoSlot);
+    fill(toLine, h("span", { class: "asktxt askans askreply", "data-k": "ask-report" }, "Changes to the report · ", h("b", { text: nm(rp.lead) })),
+      n ? h("span", { class: "dim asktxt askhint", text: `with ${n} note${n === 1 ? "" : "s"} on its sentences` }) : null,
+      xBtn("Not about the report", () => { askState.report = null; paint(); ta.focus(); }));
+    ta.placeholder = "What should change?";
+    sendLabel = `Send to ${nm(rp.lead)}`;
+    if (!send.disabled) send.textContent = sendLabel;
+    send.title = "";
+    ideaLine.hidden = true;
+    measureAsk();
+  }
   const sent = () => { ta.value = ""; fit(); askState.asNew = null; askState.pin = null; askState.lock = null; askState.closedOk = null; keepAsk(); };
   // what's typed here is kept on this device per notebook, like a draft: a reload, a lost signal or reopening loses nothing
   const askKey = `bm_ask_${askLab}`;
@@ -6551,6 +6856,18 @@ function askBar() {
   try { const kept = localStorage.getItem(askKey); if (kept && !ta.value) ta.value = kept; } catch {}
   async function go() {
     if (send.disabled) return;
+    if (askState.report) {
+      const rp = askState.report, text = ta.value.trim(), lab = LAB;
+      err.textContent = "";
+      if (!text && !notesOf(rp.file).length) { err.textContent = "Write what should change."; ta.focus(); return; }
+      sending(true);
+      try {
+        const x = await sendChanges(rp.file, text);
+        if (LAB === lab) { sent(); askState.report = null; paint(); await refresh(true); showSent(`t${x.task}`); done(send, x.said, true); }
+      } catch (x) { err.textContent = x.message || "That didn't work."; }
+      finally { sending(false); }
+      return;
+    }
     const r0 = route(), m = mentioned(ta.value), hand = handTo(m.to), w = hand ? null : r0.answer, to = m.to || r0.thread || leadOf();
     err.textContent = "";
     if (!m.what) { ta.focus(); return; }          // nothing typed: the cursor goes in the box, and nothing turns red
@@ -7843,8 +8160,8 @@ function keyMark(k) {
 }
 // Keys holds many keys per company, tried in the order shown; a key that stops working asks before the next is used.
 // ui.keyOpen: { id: the company, what: add | replace | rename | remove, key: one key's name, prefill, stops }
-const KEY_SECTIONS = [["ai", "AI models"], ["servers", "Model servers"], ["cloud", "Cloud machines"], ["data", "Data"]];
-const KEY_SHORT = { claude: "Claude", openai: "GPT", gemini: "Gemini", grok: "Grok", freesound: "sound clips", lambda: "GPU machines for runs" };
+const KEY_SECTIONS = [["ai", "AI models"], ["servers", "Model servers"], ["cloud", "Cloud machines"], ["data", "Data"], ["voice", "Voice"]];
+const KEY_SHORT = { claude: "Claude", openai: "GPT", gemini: "Gemini", grok: "Grok", freesound: "sound clips", lambda: "GPU machines for runs", elevenlabs: "reads reports aloud to you" };
 const groupOf = (id) => ((KEYS && KEYS.groups) || []).find((g) => g.id === id) || null;
 const keyTitle = (g, x) => x.label || (g.id === "own" ? x.host || "Model server" : `${g.name} key`);
 function keyState(x) {
@@ -7868,7 +8185,7 @@ function keyUse(g, x, i) {
 }
 // the paste box: a key or an address goes under its company, its form open with what was pasted
 const KEY_SHAPES = [[/^https?:\/\//i, "own", "url"], [/^sk-ant-/, "claude"], [/^sk-or-/, "openrouter"], [/^xai-/, "grok"], [/^AIza/, "gemini"],
-  [/^sk-/, "openai"], [/^hf_/, "huggingface"], [/^ak-/, "modal", "tid"], [/^wk-/, "own", "key"], [/^secret_/, "lambda"]];
+  [/^sk-/, "openai"], [/^sk_/, "elevenlabs"], [/^hf_/, "huggingface"], [/^ak-/, "modal", "tid"], [/^wk-/, "own", "key"], [/^secret_/, "lambda"]];
 function keyPaste() {
   const err = h("p", { class: "err", role: "alert" });
   const box = input({ type: "password", autocomplete: "new-password", placeholder: "Paste a key or server address", "aria-label": "Paste a key or server address", "data-k": "key-paste" });
