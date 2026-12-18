@@ -97,3 +97,75 @@ def test_a_hosted_lead_that_asked_reads_an_answer_that_came_back_in_one_more_tur
 
 
 from relay.tests.test_talk import runs  # noqa: E402,F401  (runs is a fixture)
+
+
+def proposed(c, t, lab, title, who="codex", task=None):
+    r = c.post("/experiments", headers=H(t[who]), json={"lab": lab["id"], "title": title, "code": "print(1)", **({"task": task} if task else {})})
+    assert r.status_code == 200, r.text
+    return r.json()["id"]
+
+
+def review_after_close(app, c, t, lab):
+    lead = give(c, t, lab, "codex", "Propose the stitching run and get it reviewed.")
+    app.state.tasks.start("codex", lead)
+    run = proposed(c, t, lab, "Locked test v3", task=lead)
+    n = handed(app, c, t, lab, lead)
+    app.state.tasks.finish("codex", lead, "Proposed v3; Codex is rechecking it.", [])
+    app.state.tasks.start("gemini", n)
+    return lead, run, n
+
+
+def follow_ups(app, c, t, lab):
+    with app.state.store.ro() as cx:
+        return cx.execute("SELECT * FROM lab_tasks WHERE owner='codex' AND giver=? AND status IN ('waiting','working')",
+                          (app.state.tasks.hub.SYSTEM,)).fetchall()
+
+
+def test_a_review_that_comes_back_after_the_lead_finished_is_a_task_while_its_run_waits(hub):
+    app, c, t, lab = hub
+    lead, run, n = review_after_close(app, c, t, lab)
+    app.state.tasks.finish("gemini", n, "Fix the timer before locking v3.", [])
+    got = follow_ups(app, c, t, lab)
+    assert len(got) == 1 and got[0]["what"].startswith(
+        f"Your run “Locked test v3” ({run}) waits for an OK, and work you handed on about it came back. "
+        f"Task {n} you gave gemini answered: Fix the timer before locking v3.")
+    assert f"withdraw {run} with stop_experiment" in got[0]["what"]
+    k = c.post(f"/labs/{lab['id']}/tasks", headers=H(t["kobby"]), json={"to": "gemini", "what": "Also look at the chart."}).json()["task"]["id"]
+    with app.state.store.tx() as cx:                          # a second review of the same run, handed on from the same task
+        cx.execute("UPDATE lab_tasks SET giver='codex', from_task=? WHERE id=?", (lead, k))
+    app.state.tasks.start("gemini", k)
+    app.state.tasks.finish("gemini", k, "The chart clips negative damage.", [])
+    got = follow_ups(app, c, t, lab)
+    assert len(got) == 1                                      # one follow-up per run: the second answer is a note on it
+    with app.state.store.ro() as cx:
+        assert [x["text"] for x in app.state.talk.pending(cx, "codex", got[0]["id"])] == [f"Task {k} you gave gemini answered: The chart clips negative damage."]
+
+
+def test_a_review_hidden_by_a_blind_step_is_not_copied_to_the_lead(hub, monkeypatch):
+    app, c, t, lab = hub
+    lead, run, n = review_after_close(app, c, t, lab)
+    real = app.state.labs.blind_hidden
+    monkeypatch.setattr(app.state.labs, "blind_hidden", lambda cx, step, who: {**real(cx, step, who), "tasks": {n}} if who == "codex" else real(cx, step, who))
+    app.state.tasks.finish("gemini", n, "SECRET: fix the timer.", [])
+    assert follow_ups(app, c, t, lab) == []
+
+
+def test_no_task_when_nothing_of_the_lead_waits(hub):
+    app, c, t, lab = hub
+    lead = give(c, t, lab, "codex", "Summarise the papers.")
+    app.state.tasks.start("codex", lead)
+    n = handed(app, c, t, lab, lead)
+    app.state.tasks.finish("codex", lead, "Summarised.", [])
+    app.state.tasks.start("gemini", n)
+    app.state.tasks.finish("gemini", n, "Two more papers found.", [])
+    assert c.get("/tasks/mine", headers=H(t["codex"])).json()["tasks"] == []       # a pipeline hand-off: nothing to act on
+
+
+def test_declining_an_older_version_while_the_newer_waits_says_just_that(hub):
+    app, c, t, lab = hub
+    old = proposed(c, t, lab, "Locked test: stitched layer, real vs never-trained")
+    new = proposed(c, t, lab, "Locked test v2: stitched layer, equal-size maps")
+    assert c.post(f"/experiments/{old}/decline", headers=H(t["kobby"])).status_code == 200
+    said = [x["what"] for x in c.get("/tasks/mine", headers=H(t["codex"])).json()["tasks"]]
+    assert len(said) == 1 and f"Your newer run “Locked test v2: stitched layer, equal-size maps” ({new}) still waits for an OK" in said[0]
+    assert "smaller run" not in said[0]                       # not read as the whole plan turned down
