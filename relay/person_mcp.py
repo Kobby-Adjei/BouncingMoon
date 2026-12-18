@@ -477,10 +477,11 @@ def mount(app, hub) -> None:
         with store.ro() as c:
             asks = c.execute("SELECT * FROM task_notes WHERE task=? AND kind='ask' AND closed IS NULL ORDER BY id", (n,)).fetchall() \
                 if t["status"] in ("waiting", "working", "stuck", "done") else []
-        for q in asks:                         # its open questions, blocking or not, with the answers it offered
+        from .talk import waits
+        for q in asks:                         # its open questions, with the answers it offered
             opts = json.loads(q["options"] or "[]")
             lines.append(f"It asks {'you' if q['ask_for'] == me['handle'] else q['ask_for']}: {q['text']}"
-                         + (f" (answers: {' | '.join(opts)})" if opts else "") + (" It waits for the answer." if q["blocking"] else ""))
+                         + (f" (answers: {' | '.join(opts)})" if opts else "") + (" It waits for the answer." if waits(q) else ""))
         card = ((cell or {}).get("narration") or {}).get("stuck")
         if t["status"] == "stuck" and card:
             lines.append(f"Why it stopped: {card.get('what')}")

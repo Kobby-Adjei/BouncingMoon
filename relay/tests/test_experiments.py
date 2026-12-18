@@ -252,11 +252,14 @@ def test_approving_a_run_answers_the_question_that_asked_to_run_it(lab):
     c, app, t, thread = lab
     n = c.post(f"/labs/{thread}/tasks", headers=H(t["kobby"]), json={"to": "claude", "what": "Test the rotation."}).json()["task"]["id"]
     tool(c, t["claude"], "start_task", {"task": n})
-    for q in ("Plot or table?", "Run it in the cloud or locally?"):                                # not asking to go ahead: they stay
-        assert not tool(c, t["claude"], "ask_person", {"task": n, "question": q})["isError"]
     asked = tool(c, t["claude"], "ask_person", {"task": n, "question": "Run the rotation test? About 5 minutes.",
                                                 "options": ["Approve and run", "Not yet"], "blocking": True})
     assert not asked["isError"], asked["content"][0]["text"]
+    with app.state.store.tx() as db:            # asked before it, while an older hub let a task keep several open (a question
+        lab_id = db.execute("SELECT lab FROM lab_tasks WHERE id=?", (n,)).fetchone()["lab"]     # now always waits: one at a time)
+        for i, q in enumerate(("Plot or table?", "Run it in the cloud or locally?")):          # not asking to go ahead: they stay
+            db.execute("INSERT INTO task_notes(task,lab,by,kind,text,at,blocking,ask_for) VALUES (?,?,?,?,?,?,0,?)",
+                       (n, lab_id, "claude", "ask", q, app.state.talk.hub.now() - 10 + i, "kobby"))
     x = propose(c, t, thread, task=n)
     assert c.get("/me/needs", headers=H(t["kobby"])).json()["count"] >= 2
     turn = c.get("/tasks/mine", headers=H(t["claude"])).json()["cursor"]
@@ -264,7 +267,7 @@ def test_approving_a_run_answers_the_question_that_asked_to_run_it(lab):
     cell = next(y for y in c.get(f"/labs/{thread}/notebook", headers=H(t["kobby"])).json()["cells"] if y.get("task") == n and y["kind"] == "task")
     asks = [(y["text"], y["open"]) for y in cell["thread"] if y["kind"] == "ask"]
     assert asks == [("Plot or table?", True), ("Run it in the cloud or locally?", True), ("Run the rotation test? About 5 minutes.", False)]
-    assert not cell.get("asking")
+    assert cell["asking"]["text"] == "Run it in the cloud or locally?"        # what still waits on the person
     said = [y["text"] for y in cell["thread"] if y["kind"] == "answer"]
     assert said == ["Approved: “Mean of 1..10” runs."]
     needs = c.get("/me/needs", headers=H(t["kobby"])).json()["items"]

@@ -687,6 +687,64 @@ dialog.sheet.full { width: calc(100vw - 48px); max-width: 1400px; }
 .costs .cwho { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 @media (max-width: 760px) { .costs .csum { grid-template-columns: 1fr; gap: 20px; } dialog.sheet.full { width: calc(100vw - 24px); } }
 dialog.sheet::backdrop { background: rgba(31, 35, 40, .32); }
+/* Your questions: a wide sheet from the right, under the top bar; the notebook stays still behind it (questions.py) */
+.yq-btn { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 12px; border: 1px solid var(--edge); border-radius: 6px; background: var(--bg); color: var(--ink); font: inherit; font-size: 15px; white-space: nowrap; }
+.yq-btn.has { border-color: var(--blue); }
+.yq-btn b { color: var(--blue); font-weight: 600; }
+.yq-btn:hover { background: var(--hover); }
+.yq-dot { flex: none; display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--ink2); }
+.yq-dot.blue { background: var(--blue); } .yq-dot.amber { background: var(--amber); } .yq-dot.green { background: var(--green); } .yq-dot.grey { background: var(--mute); } .yq-dot.red { background: var(--red); }
+dialog.sheet.yq { position: fixed; inset: var(--top, 56px) 0 0 auto; margin: 0; width: min(78vw, 100vw); max-width: none; height: calc(100svh - var(--top, 56px)); max-height: none;
+  border: 0; border-left: 1px solid var(--line); border-radius: 0; box-shadow: none; overflow: hidden; }
+/* the page is held still under a modal (overflow: hidden), which lets the sticky top bar scroll away: held fixed instead */
+html.yqopen header.top { position: fixed; top: 0; left: 0; right: 0; }
+html.yqopen .frame { padding-top: var(--top, 56px); }
+dialog.sheet.yq[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+dialog.sheet.yq::backdrop { top: var(--top, 56px); background: rgba(31, 35, 40, .28); }
+.yq-head { display: flex; align-items: center; gap: 16px; padding: 14px 20px 12px 28px; border-bottom: 1px solid var(--line2); min-width: 0; }
+.yq-head h2 { font: 400 24px/1.25 var(--serif); margin: 0; white-space: nowrap; }
+.yq-sub { color: var(--ink2); font-size: 13.5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.yq-head .grow { flex: 1; }
+.yq-filter .pick { width: auto; min-width: 150px; }
+.yq-body { display: grid; grid-template-columns: minmax(300px, 42%) minmax(0, 1fr); min-height: 0; }
+.yq-list { border-right: 1px solid var(--line2); overflow-y: auto; overscroll-behavior: contain; }
+.yq-group { font-size: 13.5px; color: var(--ink2); padding: 12px 28px 6px; }
+.yq-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; width: 100%; padding: 13px 24px 13px 28px; border: 0; border-bottom: 1px solid var(--line2);
+  background: none; color: var(--ink); font: inherit; font-size: 15px; text-align: left; cursor: pointer; }
+.yq-item:hover { background: var(--hover); }
+.yq-item.on { background: var(--code); box-shadow: inset 3px 0 0 var(--ink); }
+.yq-q { font-weight: 600; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; }
+.yq-a { grid-column: 1 / -1; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.yq-m { grid-column: 1 / -1; font-size: 13.5px; color: var(--ink2); }
+.yq-st { display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; white-space: nowrap; color: var(--ink); }
+.yq-st.strong { color: var(--blue); font-weight: 600; }
+.yq-none { color: var(--ink2); padding: 16px 28px; margin: 0; }
+.yq-detail { overflow-y: auto; overscroll-behavior: contain; padding: 22px 32px; min-width: 0; }
+.yq-hd { font-size: 13.5px; color: var(--ink2); display: flex; flex-wrap: wrap; gap: 0 6px; align-items: center; }
+.yq-hd b { color: var(--ink); }
+.yq-you { border-left: 3px solid var(--ink); padding: 2px 0 2px 14px; }
+.yq-you + .yq-you { margin-top: 14px; }
+.yq-you p { margin: 4px 0 0; font-size: 15px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.yq-ans { margin-top: 18px; display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 10px; }
+.yq-text { font-size: 15px; margin: 6px 0 0; overflow-wrap: anywhere; }
+.yq-where { margin-top: 12px; font-size: 13.5px; color: var(--ink2); display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
+.yq-where .btn { font-size: 15px; }
+.yq-where .link { color: var(--ink); font-size: 13.5px; }
+.yq-earlier { margin: 18px 0 0; font-size: 13.5px; color: var(--ink2); overflow-wrap: anywhere; }
+.yq-earlier .link { color: var(--ink); font-size: 13.5px; }
+.yq-follow { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--line2); display: grid; gap: 8px; }
+.yq-follow:empty { display: none; }
+.yq-opts { display: flex; flex-wrap: wrap; gap: 8px; }
+.yq-box { display: flex; gap: 10px; align-items: flex-end; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.yq-box textarea { flex: 1; border: 0; resize: none; padding: 4px 2px; font-size: 15px; min-height: 0; background: none; }
+.yq-box textarea:focus { outline: none; }
+.yq-box:focus-within { border-color: var(--blue); }
+.yq-back { display: none; font-size: 15px; margin-bottom: 14px; }
+@media (max-width: 1180px) { .yq-sub { display: none; } }
+@media (max-width: 760px) { dialog.sheet.yq { width: 100vw; } .yq-body { grid-template-columns: 1fr; } .yq-list { border-right: 0; }
+  .yq-head { padding: 12px 12px 10px 16px; gap: 10px; } .yq-head h2 { font-size: 22px; } .yq-filter .pick { min-width: 0; }
+  .yq-item { padding: 13px 16px; } .yq-group { padding: 12px 16px 6px; } .yq-detail { padding: 16px; }
+  .yq-body:not(.one) .yq-detail { display: none; } .yq-body.one .yq-list { display: none; } .yq-back { display: inline-block; } }
 .sheet .shead { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 20px 0; }
 .sheet .shead h2 { font: 400 24px/1.25 var(--serif); }
 .sheet .sbody { padding: 12px 20px 18px; display: grid; gap: 12px; }

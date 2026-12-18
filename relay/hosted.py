@@ -367,7 +367,7 @@ TOOLS = [
                 "from": {"type": "string", "description": "The idea on the board this one refines or goes deeper on (hy_…), if any"}},
                 "required": ["text"], "additionalProperties": False}},
     *RESEARCH_TOOLS,
-    {"name": "ask_person", "description": "Ask the person behind your task one question, when only they can decide (which data, whether to go on, what they meant). Give up to 4 short options they can tap. With blocking true you stop here: BouncingMoon starts you again on this task with their answer. Without it, carry on: the answer comes with a later tool result. Don't ask what you can find out yourself.",
+    {"name": "ask_person", "description": "Ask the person behind your task one question. A question always waits for them: you stop here, and BouncingMoon starts you again on this task with their answer (during an overnight run only this task parks; the night's other tasks go on). So ask only when you truly need the person (which data, whether to go on, what they meant), never what you can find out yourself. Propose a default: give up to 4 short options to tap, your pick first.",
      "schema": {"type": "object", "properties": {"question": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}},
                                                  "blocking": {"type": "boolean"}},
                 "required": ["question"], "additionalProperties": False}},

@@ -212,13 +212,14 @@ class Needs:
         hidden = set() if head else labs.blind_hidden(c, x, p)["tasks"]
         talk = getattr(hub, "talk", None)
         if talk and has("task_notes"):              # an agent asks them something, on a task they can see
+            from .talk import waits
             for q in talk.open_for(c, r["id"]):
                 if q["ask_for"] != p or q["task"] in hidden:
                     continue
                 if col(r, "paused") and col(tasks.get(q["task"]), "held"):
                     continue                         # stopped: its question waits with it, and comes back on Resume
                 out.append(it("question", f"question:{q['id']}", cell=f"t{q['task']}", at=q["at"], actor=q["by"],
-                              who=name(q["by"]), what=q["text"], blocking=bool(q["blocking"])))
+                              who=name(q["by"]), what=q["text"], blocking=waits(q) and not q["went_ahead"], went=bool(q["went_ahead"])))
 
         for k in tasks.values():                    # a second opinion that doesn't agree
             if k["kind"] != "check" or k["status"] != "done" or k["verdict"] not in ("fails", "partly") or k["id"] in hidden:
@@ -291,7 +292,8 @@ class Needs:
             return f"{x['who']} is stuck on “{gist(x['what'])}”"
         if k == "question":
             q = " ".join((x["what"] or "").split())                     # a short question whole, with its question mark
-            return f"{x['who']} asks you: “{q if len(q.split()) <= 12 else gist(q, 12)}”" + (" It waits for your answer." if x.get("blocking") else "")
+            return f"{x['who']} asks you: “{q if len(q.split()) <= 12 else gist(q, 12)}”" + (" It waits for your answer." if x.get("blocking") else
+                                                                                       " It went ahead without your answer." if x.get("went") else "")
         if k == "verdict":
             label = labels.get(x["idea"])
             return (f"{label} {VERDICT[x['status']]}" if label else f"Verdict: {VERDICT[x['status']]}") + f": “{gist(x['what'])}”"

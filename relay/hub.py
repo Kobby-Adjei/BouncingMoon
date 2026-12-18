@@ -2587,6 +2587,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                                      lab_changed=lab_changed), start=hosted_workers)
     app.state.nights = nights
     nights.hub.chooser = chooser                         # a night never waits on a model proposal: it settles them
+    nights.hub.talk = talk                               # a task waiting on a person's answer parks; the night goes on
     from . import autopilot as autopilot_mod          # the head's one switch: agents go ahead without asking, inside the caps
     autopilot = autopilot_mod.Autopilot(SimpleNamespace(store=store, now=_now, labs=labs, experiments=experiments, cloud=cloud,
                                                         person_of=person_of, lab_changed=lab_changed, chooser=chooser))
@@ -2630,6 +2631,10 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                             nights=nights))
     app.state.chain = tasks.hub.chain = autopilot.hub.chain = labs.hub.chain = chain
     chain_mod.mount(app, auth, chain)
+    from . import questions as questions_mod          # Your questions: what a person asked, and where each was answered
+    questions = questions_mod.Questions(SimpleNamespace(store=store, now=_now, labs=labs, talk=talk))
+    app.state.questions = questions
+    questions_mod.mount(app, auth, questions)
     from . import notebook as notebook_mod; notebook_mod.mount(app, auth)    # a lab as cells in order, one read (notebook.py)
     from . import notebook_export
     notebook_export.mount(app, auth, signer, lambda: mail_home())

@@ -203,12 +203,19 @@ in the code where used.
   when stuck, it tries again with it; with `to`, the task goes to that member with the note. Who may reply: the head, the
   task's giver, and the agent's own person (for a note); sending back and giving away stay the head's and the giver's.
   The cell shows what was said as a short thread, with when the agent read each note.
-- **ask_person** (agent tool, MCP and hosted): a question, up to four quick answers, and `blocking`. It goes to the
-  person who gave the task if they can see it (not in a blind step), else the head. It shows on the asking agent's cell,
-  in Next step and Now, in the daily email and as a "needs you" notification (kind `question`). The answer comes back like a
-  note; a blocking question stops the agent (a hosted run ends there and isn't "quiet") and the answer makes the task its
-  turn again, so its helper wakes it or BouncingMoon runs it again with the thread. During an overnight run nothing stops for a person:
-  a blocking question is asked without blocking, the agent is told so, and the head sees it in the morning.
+- **ask_person** (agent tool, MCP and hosted): a question and up to four quick answers. It goes to the person who gave
+  the task if they can see it (not in a blind step), else the head. It shows on the asking agent's cell, in Next step and
+  Now, in the daily email and as a "needs you" notification (kind `question`). A question to a person always waits for
+  them, whatever `blocking` the agent passes and whether autopilot is on (autopilot never answers one): the task stops
+  (a hosted run ends there and isn't "quiet") and the answer makes the task its turn again, so its helper wakes it or
+  BouncingMoon runs it again with the thread. During an overnight run only that task parks; the night's other tasks and
+  rounds go on, and the parked task stays for the answer when the night ends. Nothing closes a question silently: a
+  newer question never replaces an older one; an agent that finishes with its question open went ahead without the
+  answer (`went_ahead`, its result's first line, shown on the cell and in Your questions), and a late answer sends the
+  task back as a correction; a task that gets stuck or is taken back closes its questions with the reason kept.
+- **Your questions** (`GET /labs/{id}/questions`, `POST /labs/{id}/questions/seen`, the app only): what the person
+  asked in this notebook (notes on cells, tasks from the Ask box; never an Approve), each with its answer and state:
+  new answer, working on it, answered, no answer yet, and the agents' questions that went ahead without them.
 - **The brief for agents** (`labs.brief`, `PUT /labs/{id}` with `brief`, the head only, each change a line in the
   activity): plain text every agent reads in `lab`, `my_tasks`, `start_task` and its system context. Until the head
   writes one it is made from the lab's rules, would-change-my-mind and stance, which stay in their columns as they were.

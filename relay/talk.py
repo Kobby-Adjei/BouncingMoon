@@ -7,11 +7,17 @@ A person replies on an agent's cell. What the reply does depends on where the ta
 - stuck: the agent tries again, with the note (what Retry did);
 - to another member: the task goes to them, with the note (what Give to another agent did).
 
-An agent asks a person with ask_person: a question, up to four quick answers to tap, and whether it waits for the answer
-(blocking; during an overnight run it never does: the question is kept for the morning and the night goes on). The
-question shows on the agent's own cell, in Next step and Now, and as a "needs you" notification (needs.py). The answer
-comes back into the task like a note; a blocking question stops the agent, and the answer makes the task its turn
-again, so a helper wakes its app and BouncingMoon starts a hosted agent again.
+An agent asks a person with ask_person: a question and up to four quick answers to tap. A question to a person always
+waits for them, whatever the agent asked for and whether autopilot is on: working with a person means not deciding for
+them. The asking task stops on it, and the answer makes the task its turn again, so a helper wakes its app and
+BouncingMoon starts a hosted agent again. During an overnight run only that task parks; the night's other tasks go on.
+(A model proposal, choose.py, is the hub's own question about a task's model: it keeps its own rules.) The question
+shows on the agent's own cell, in Next step and Now, and as a "needs you" notification (needs.py).
+
+Nothing closes a person's question silently. A newer question never replaces an older one. An agent that finishes its
+task with its question still open went ahead without the answer: that is kept on the question (went_ahead, what it
+did), and an answer that comes later sends the task back as a correction. A task that gets stuck or is taken back
+closes its questions with the reason kept on them (effect).
 
 A note only ever goes to the task's owner, about its own task. A person reaches only the tasks they can see (in a blind
 step, nobody else's work, labs.blind_hidden), and only as the lab's head, the task's giver or the agent's own person.
@@ -191,6 +197,12 @@ def gist(text: str, n: int = 12) -> str:
     return " ".join(w[:n]) + ("…" if len(w) > n else "")
 
 
+def waits(q) -> bool:
+    """Does the asking task stop for this question? A question to a person always does; a model proposal (choose.py) only
+    when it was asked so."""
+    return bool(q["blocking"]) or not (q["proposal"] if "proposal" in q.keys() else None)
+
+
 class Talk:
     def __init__(self, hub):
         """hub: store, now, labs, tasks, person_of, lab_changed."""
@@ -199,8 +211,11 @@ class Talk:
             for stmt in SCHEMA.split(";"):
                 if stmt.strip():
                     c.execute(stmt)
-            if "proposal" not in {r["name"] for r in c.execute("PRAGMA table_info(task_notes)")}:
+            cols = {r["name"] for r in c.execute("PRAGMA table_info(task_notes)")}
+            if "proposal" not in cols:
                 c.execute("ALTER TABLE task_notes ADD COLUMN proposal TEXT")   # a question proposing the task's model (choose.py)
+            if "went_ahead" not in cols:                 # the task finished without the answer: what it did instead
+                c.execute("ALTER TABLE task_notes ADD COLUMN went_ahead TEXT")
 
     # ------------------------------------------------------------ reading
     def waiting_ok(self, c, lab_id: str, me: str, to: str) -> Optional[tuple]:
@@ -229,9 +244,11 @@ class Talk:
         return c.execute("SELECT * FROM task_notes WHERE task=? AND kind='ask' AND closed IS NULL ORDER BY id", (n,)).fetchall()
 
     def blocked(self, c, n: int) -> Optional[dict]:
-        """The question the task's agent stopped for, while it waits: it doesn't run, and it hasn't gone quiet."""
-        r = c.execute("SELECT * FROM task_notes WHERE task=? AND kind='ask' AND blocking=1 AND closed IS NULL ORDER BY id DESC LIMIT 1",
-                      (n,)).fetchone()
+        """The question the task's agent stopped for, while it waits: it doesn't run, and it hasn't gone quiet. Every
+        question to a person is one (waits), whatever `blocking` it was asked with, until the agent went ahead without it
+        (finished its task: then its answer comes back as a correction, and the task isn't held for it)."""
+        r = c.execute("SELECT * FROM task_notes WHERE task=? AND kind='ask' AND (blocking=1 OR proposal IS NULL) AND closed IS NULL"
+                      " AND went_ahead IS NULL ORDER BY id DESC LIMIT 1", (n,)).fetchone()
         return dict(r) if r else None
 
     def thread(self, c, n: int) -> list:
@@ -249,8 +266,8 @@ class Talk:
             if "proposal" in r.keys() and r["proposal"]:          # a model proposal: the app offers Approve and Pick another
                 x["proposal"] = json.loads(r["proposal"])
             if r["kind"] == "ask":
-                x.update(options=json.loads(r["options"] or "[]"), blocking=bool(r["blocking"]), to=r["ask_for"],
-                         open=r["closed"] is None,
+                x.update(options=json.loads(r["options"] or "[]"), blocking=waits(r), to=r["ask_for"],
+                         open=r["closed"] is None, went_ahead=r["went_ahead"] if "went_ahead" in r.keys() else None,
                          answer=next((a["id"] for a in rows if a["kind"] == "answer" and a["answers"] == r["id"]), None))
             elif r["kind"] == "answer":
                 q = asked.get(r["answers"])
@@ -425,12 +442,12 @@ class Talk:
                     a = self._note(c, n, lab["id"], me, text, kind="answer", answers=q["id"])
                     c.execute("UPDATE task_notes SET closed=? WHERE id=?", (hub.now(), q["id"]))
                     hub.labs.event(c, lab, "task", f"{me} answered {owner} on task {n}: {gist(text, 30)}", by=me, ref=n)
-                    if q["blocking"]:                       # it stopped for this: its turn again, so it starts or wakes
+                    if waits(q):                            # it stopped for this: its turn again, so it starts or wakes
                         c.execute("UPDATE lab_tasks SET turn=?, seen=NULL, touched=? WHERE id=?", (tasks._turn(c), hub.now(), n))
                         tasks._woke(owner, n)
                     hub.lab_changed(c, lab["thread"])
                     return {"task": n, "note": a, "did": "answered", "said": f"Answered. {owner} gets it " +
-                            ("now." if q["blocking"] else "with its next step.")}
+                            ("now." if waits(q) else "with its next step.")}
                 go = go_ahead(text) and proposes_run(r["result"] or "") if status == "working" else False
                 note = self._note(c, n, lab["id"], me, text, effect=GO_EFFECT if go else None)
                 hub.labs.event(c, lab, "task", f"{me} to {owner} on task {n}: {gist(text, 30)}", by=me, ref=n)
@@ -448,7 +465,7 @@ class Talk:
                 if ask is not None:
                     q = c.execute("SELECT * FROM task_notes WHERE id=? AND task=? AND kind='ask' AND closed IS NULL", (int(ask), n)).fetchone()
                     if not q:
-                        raise TalkError("That question was answered already, or a newer one replaced it.")
+                        raise TalkError("That question was answered already.")
                 else:
                     opens = self.asks_open(c, n)
                     q = opens[-1] if opens else None
@@ -456,8 +473,11 @@ class Talk:
                 a = self._note(c, n, lab["id"], me, text, kind="answer", answers=q["id"])
                 c.execute("UPDATE task_notes SET closed=? WHERE id=?", (hub.now(), q["id"]))
                 hub.labs.event(c, lab, "task", f"{me} answered {owner} on task {n}: {gist(text, 30)}", by=me, ref=n)
+                went = q["went_ahead"] if "went_ahead" in q.keys() else None
+                words = (f"you went ahead without {me}'s answer to “{gist(q['text'], 20)}”; their answer: {text}; redo what "
+                         "depended on it" if went else f"your question “{gist(q['text'], 20)}” has its answer: {text}")
                 try:
-                    tasks.back_in(c, me, n, f"your question “{gist(q['text'], 20)}” has its answer: {text}")
+                    tasks.back_in(c, me, n, words)
                 except Exception as e:
                     if type(e).__name__ != "TaskError":
                         raise
@@ -635,9 +655,13 @@ class Talk:
     # ------------------------------------------------------------ an agent asks a person
     def ask(self, me: str, n: int, question: str, options=None, blocking: bool = False, runs: bool = False,
             ask_for: Optional[str] = None, proposal: Optional[dict] = None) -> dict:
-        """`runs`: BouncingMoon runs the agent, so a blocking question ends its run here and the answer starts it again.
+        """A question to a person always waits for them: `blocking` is kept only for a model proposal. The task stops on
+        it, and the answer starts it again. `runs`: BouncingMoon runs the agent, so the question ends its run here.
+        During an overnight run only this task parks: the night's other tasks go on without it.
         `proposal`: the hub asks for the agent which model its task runs on (choose.py), to `ask_for`, whose key or plan
         pays: the task can't start without one, so even an overnight run waits for it."""
+        if not proposal:
+            blocking = True
         hub = self.hub
         question = " ".join((question or "").split())
         if len(question) < 3:
@@ -666,13 +690,12 @@ class Talk:
                                 + ("; ".join(f"{x['id']} “{x['title']}” ({x['status']}, by {x['by']})" for x in runs) or "There are none yet.")
                                 + " Open one with experiment_status.")
             opens = self.asks_open(c, n)
-            night = blocking and not proposal and bool(c.execute("SELECT 1 FROM sqlite_master WHERE name='campaigns'").fetchone()) and bool(
+            # an overnight run doesn't stop for a person: only this task parks, and the night's other tasks go on (campaigns.py)
+            night = not proposal and bool(c.execute("SELECT 1 FROM sqlite_master WHERE name='campaigns'").fetchone()) and bool(
                 c.execute("SELECT 1 FROM campaigns WHERE lab=? AND status='running'", (lab["id"],)).fetchone())
-            if night:                                    # an overnight run never stops for a person: asked, and the night goes on
-                blocking = False
             if len(opens) >= ASKS_OPEN_MAX:
-                raise TalkError(f"You have {len(opens)} questions waiting on this task. Wait for an answer, or carry on without one.")
-            if blocking and any(q["blocking"] for q in opens):
+                raise TalkError(f"You have {len(opens)} questions waiting on this task. Stop until an answer comes.")
+            if blocking and any(waits(q) and not q["went_ahead"] for q in opens):     # one it went ahead without doesn't hold it
                 raise TalkError("You're already waiting for an answer on this task. Stop until it comes.")
             if proposal and any(q["proposal"] for q in opens):
                 raise TalkError("A model for this task is already waiting for its OK.")
@@ -681,15 +704,14 @@ class Talk:
                             (n, lab["id"], me, "ask", question, hub.now(), json.dumps(opts) if opts else None, 1 if blocking else 0, who,
                              json.dumps(proposal) if proposal else None)).lastrowid
             c.execute("UPDATE lab_tasks SET touched=? WHERE id=?", (hub.now(), n))
-            if not proposal:                             # a newer question from this agent replaces the ones its finished tasks left open
-                c.execute("UPDATE task_notes SET closed=? WHERE lab=? AND by=? AND kind='ask' AND closed IS NULL AND proposal IS NULL"
-                          " AND task IN (SELECT id FROM lab_tasks WHERE lab=? AND status='done')", (hub.now(), lab["id"], me, lab["id"]))
             hub.labs.event(c, lab, "task", f"{me} asks {who} on task {n}: {question}", by=me, ref=n)
             hub.lab_changed(c, lab["thread"])
         if night:
-            said = (f"Asked {who}. An overnight run is going, and it doesn't stop for a person, so this was asked without "
-                    f"blocking: {who} sees it in the morning. Carry on with what you can: the answer comes with a later tool "
-                    "result, as a note.")
+            said = (f"Asked {who}. An overnight run is going: task {n} parks here until {who} answers, and the night's other "
+                    "tasks go on without it. " + ("You stop here: BouncingMoon starts you again on this task with the answer. "
+                                                   "Don't call any other tool now." if runs else
+                                                   f"Stop work on task {n} now: when the answer comes, it is yours again and "
+                                                   "my_tasks shows the answer."))
         elif blocking and runs:
             said = (f"Asked {who}. You stop here: BouncingMoon starts you again on task {n} with {who}'s answer. Don't call any "
                     "other tool now.")
@@ -814,7 +836,7 @@ class Talk:
                 continue
             self._note(c, n, t["lab"], me, f"Approved: “{r['title']}” runs.", kind="answer", answers=q["id"])
             c.execute("UPDATE task_notes SET closed=? WHERE id=?", (now, q["id"]))
-            if q["blocking"] and t["status"] in ("waiting", "working"):   # it stopped for this: its turn again
+            if waits(q) and t["status"] in ("waiting", "working"):      # it stopped for this: its turn again
                 tasks = self.hub.tasks
                 c.execute("UPDATE lab_tasks SET turn=?, seen=NULL, touched=? WHERE id=?", (tasks._turn(c), now, n))
                 if wake:                                 # at start (tidy) the hosted workers aren't up: they pick up the turn
@@ -845,11 +867,23 @@ class Talk:
         return done
 
     def close_asks(self, c, n: int, done: bool = False) -> None:
-        """The task ended: what it asked needs no answer now. done (finished with a result): its questions to the person
-        stay open, answerable with their buttons, until answered (the answer sends the task back, see reply) or a newer
-        question from the same agent replaces them (ask); only a proposed model for it is over."""
-        c.execute("UPDATE task_notes SET closed=? WHERE task=? AND kind='ask' AND closed IS NULL"
-                  + (" AND proposal IS NOT NULL" if done else ""), (self.hub.now(), n))
+        """The task ended. done (finished with a result): its questions to the person stay open, answerable with their
+        buttons, until answered (the answer sends the task back, see reply). It went ahead without the answer, so what it
+        did is kept on each (went_ahead: its result's first line), and a late answer reaches it as a correction. Only a
+        proposed model for it is over. Otherwise (stuck, taken back) its questions close, with why kept on them (effect),
+        never silently."""
+        now = self.hub.now()
+        c.execute("UPDATE task_notes SET closed=? WHERE task=? AND kind='ask' AND closed IS NULL AND proposal IS NOT NULL", (now, n))
+        t = c.execute("SELECT * FROM lab_tasks WHERE id=?", (n,)).fetchone()
+        if done:
+            did = (t["summary"] if t and "summary" in t.keys() and t["summary"] else None) or gist((t["result"] if t else "") or "", 40) \
+                or "it finished the task"
+            c.execute("UPDATE task_notes SET went_ahead=? WHERE task=? AND kind='ask' AND closed IS NULL AND proposal IS NULL",
+                      (did[:400], n))
+            return
+        why = ("its task got stuck" if t and t["status"] == "stuck" else "its task was taken back")
+        c.execute("UPDATE task_notes SET closed=?, effect=COALESCE(effect, ?) WHERE task=? AND kind='ask' AND closed IS NULL",
+                  (now, f"closed without an answer: {why}", n))
 
     def open_for(self, c, lab_id: str) -> list:
         """Questions in a lab still waiting for a person, with their task's owner and status."""

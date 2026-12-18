@@ -957,6 +957,9 @@ class Tasks:
                       (status, verdict, result[:RESULT_MAX] or None, first_line(result) or None, now, now,
                        json.dumps(need) if need else None, n))
             self._ended(c, n, done=not stuck)
+            went = [] if stuck else c.execute("SELECT text, ask_for FROM task_notes WHERE task=? AND kind='ask' AND closed IS NULL"
+                                              " AND went_ahead IS NOT NULL AND proposal IS NULL", (n,)).fetchall() \
+                if c.execute("SELECT 1 FROM sqlite_master WHERE name='task_notes'").fetchone() else []
             self.hub.labs.attach(c, lab["id"], me, media, task=n)          # what it wrote and what its code saved: the lab's files now
             head = (f"Task {n} stuck: " if stuck else f"Check of task {r['checks']}: {VERDICT_WORDS[verdict]}. " if r["kind"] == "check"
                     else f"Task {n} done: ")
@@ -1000,6 +1003,9 @@ class Tasks:
             nxt = [x for x in self.open_of(c, me) if not self.in_mode(c, x, mode, mode_lab)]   # a helper's wake: its own
             waiting = [x for x in self.waiting_on(c, lab["id"]) if x["owner"] != me]
         said = [f"Task {n} {'is marked stuck' if stuck else 'done'}."] + handed
+        for q in went:                                # it didn't wait: kept as going ahead without the answer (talk.close_asks)
+            said.append(f"You went ahead without {q['ask_for'] or lab['head']}'s answer to “{q['text'][:120]}”: that is kept on the "
+                        "question, and when they answer, the task comes back to you to redo what depended on it.")
         if nxt:
             x = nxt[0]
             said.append(f"Next for you: task {x['id']} from {x['giver']}: {x['what']}")

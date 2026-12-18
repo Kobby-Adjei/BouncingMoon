@@ -4,8 +4,8 @@ From a real notebook run with autopilot off ("Shared inner structure", Dec 17):
 - the head replied on the lead's finished plan, and the task waited for an unlabeled Go: the reply did nothing. Work the
   head sends themself (a send-back, an answer, a task they give) goes now; only what agents start on their own waits;
 - the lead asked "How close counts as a pass?" with buttons, then finished its task, and the buttons were gone. A
-  question stays answerable after its task is done, until answered or a newer one from the same agent replaces it, and
-  the answer sends the task back;
+  question stays answerable after its task is done until answered (a newer one never replaces it), and the answer
+  sends the task back;
 - the idea's test was locked, then the plan changed, and the hub kept judging the old test without a word. Now the idea
   and the sign-off say so, and signing off asks first. The gates judge exactly as before.
 """
@@ -148,7 +148,8 @@ def test_a_question_stays_answerable_after_its_task_is_done_and_the_answer_sends
     assert c.post(f"/tasks/{n}/reply", headers=H(t["kobby"]), json={"text": "50%", "ask": q["id"]}).status_code == 400   # once
 
 
-def test_a_newer_question_replaces_the_one_a_finished_task_left_and_a_taken_back_task_closes_its_own(hub):
+def test_a_newer_question_never_closes_an_older_one_and_a_taken_back_task_closes_its_own_with_why(hub):
+    # lab_beddd498f4: two of claudebob's questions were closed with no answer and no word, by its newer question
     app, c, t, lab = hub
     n = give(c, t, lab)
     c.post(f"/tasks/{n}/start", headers=H(t["lead"]))
@@ -157,18 +158,21 @@ def test_a_newer_question_replaces_the_one_a_finished_task_left_and_a_taken_back
     k = give(c, t, lab, what="Fetch the models.")
     c.post(f"/tasks/{k}/start", headers=H(t["lead"]))
     mcp(c, t["lead"], "ask_person", {"task": k, "question": "Five copies or ten?", "options": ["Five", "Ten"]})
-    assert not next(x for x in cell(c, t, lab, "task", n)["thread"] if x["kind"] == "ask")["open"]   # replaced
+    assert next(x for x in cell(c, t, lab, "task", n)["thread"] if x["kind"] == "ask")["open"]       # still there, still answerable
     assert next(x for x in cell(c, t, lab, "task", k)["thread"] if x["kind"] == "ask")["open"]
-    # a question on a task that's taken back, or stuck, ends with it
+    assert [x["kind"] for x in c.get("/me/needs", headers=H(t["kobby"])).json()["items"]].count("question") == 2
+    # a question on a task that's taken back, or stuck, ends with it, and says why
     c.post(f"/tasks/{k}/drop", headers=H(t["kobby"]))
     with app.state.store.ro() as db:
-        assert db.execute("SELECT closed FROM task_notes WHERE task=? AND kind='ask'", (k,)).fetchone()["closed"] is not None
+        q = db.execute("SELECT closed, effect FROM task_notes WHERE task=? AND kind='ask'", (k,)).fetchone()
+        assert q["closed"] is not None and q["effect"] == "closed without an answer: its task was taken back"
     j = give(c, t, lab, what="Try the run.")
     c.post(f"/tasks/{j}/start", headers=H(t["lead"]))
     mcp(c, t["lead"], "ask_person", {"task": j, "question": "Bigger machine?"})
     c.post(f"/tasks/{j}/finish", headers=H(t["lead"]), json={"result": "Out of memory.", "stuck": True})
     with app.state.store.ro() as db:
-        assert db.execute("SELECT closed FROM task_notes WHERE task=? AND kind='ask'", (j,)).fetchone()["closed"] is not None
+        q = db.execute("SELECT closed, effect FROM task_notes WHERE task=? AND kind='ask'", (j,)).fetchone()
+        assert q["closed"] is not None and q["effect"] == "closed without an answer: its task got stuck"
 
 
 def test_a_typed_reply_on_a_done_task_with_an_open_question_answers_it(hub):
