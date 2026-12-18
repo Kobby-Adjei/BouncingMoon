@@ -880,10 +880,11 @@ class Narration:
             agents = [{"handle": a, "spent": round(v, 4)} for a, v in c.execute(
                 "SELECT owner, COALESCE(SUM(cost), 0) FROM lab_tasks WHERE lab=? GROUP BY owner HAVING SUM(cost) > 0 ORDER BY 2 DESC, owner", (r["id"],))]
             calls = has_table(c)
-            runs = c.execute("SELECT COALESCE(SUM(cost), 0) FROM model_calls WHERE lab=?", (r["id"],)).fetchone()[0] if calls else 0
+            runs = c.execute("SELECT COALESCE(SUM(cost), 0) FROM model_calls WHERE lab=? AND experiment NOT LIKE 'quick:%'",
+                             (r["id"],)).fetchone()[0] if calls else 0
             tcols = {k["name"] for k in c.execute("PRAGMA table_info(lab_tasks)")}
             col = lambda k, d="NULL": k if k in tcols else d
-            rows, titles = [], {}
+            rows, titles, agents_extra = [], {}, {}
             for t in c.execute(f"SELECT id, owner, what, COALESCE(started, created) AS t, {col('model')} AS model, {col('tokens_in', '0')} AS i,"
                                f" {col('tokens_out', '0')} AS o, {col('cost', '0')} AS cost FROM lab_tasks WHERE lab=?", (r["id"],)):
                 titles[t["id"]] = t["what"]
@@ -898,11 +899,17 @@ class Narration:
             if calls:
                 for m in c.execute("SELECT experiment, COUNT(*) AS n, COALESCE(SUM(cost), 0) AS cost, MIN(created) AS t,"
                                    " GROUP_CONCAT(DISTINCT model) AS models, SUM(audio_tokens > 0) AS audio FROM model_calls WHERE lab=?"
-                                   " GROUP BY experiment HAVING SUM(cost) > 0", (r["id"],)):
+                                   " AND experiment NOT LIKE 'quick:%' GROUP BY experiment HAVING SUM(cost) > 0", (r["id"],)):
                     e = exps.get(m["experiment"])
                     rows.append({"time": m["t"], "kind": "calls", "what": e["title"] if e else m["experiment"], "run": m["experiment"],
                                  "by": e["proposed_by"] if e else None, "calls": m["n"], "models": [k for k in (m["models"] or "").split(",") if k],
                                  "audio": bool(m["audio"]), "cost": round(m["cost"], 4), "est": False})
+                for q in c.execute("SELECT m.*, t.id AS tid, t.what, t.owner FROM model_calls m LEFT JOIN lab_tasks t ON t.id=CAST(substr(m.experiment, 7) AS INTEGER)"
+                                   " WHERE m.lab=? AND m.experiment LIKE 'quick:%' AND m.cost > 0", (r["id"],)):
+                    rows.append({"time": q["created"], "kind": "model", "what": q["what"] or q["experiment"], "task": q["tid"],
+                                 "by": q["owner"], "model": q["model"], "tokens_in": q["tokens_in"], "tokens_out": q["tokens_out"],
+                                 "cost": round(q["cost"], 4), "est": False})       # a quick answer in the agent's name (quick.py)
+                    agents_extra[q["owner"]] = agents_extra.get(q["owner"], 0.0) + q["cost"]
             secs = {"cloud": 0.0, "gpu": 0.0, "own": 0.0}
             for k in c.execute("SELECT id, task, by, seconds, created FROM code_runs WHERE lab=?", (r["id"],)):
                 secs["cloud"] += k["seconds"] or 0
@@ -932,6 +939,14 @@ class Narration:
                 if cloud:
                     dollars[where] += s * per_second(gpu, ran)
         rows.sort(key=lambda w: w["time"] or 0, reverse=True)
+        if agents_extra:                                 # quick answers count as their agent's own model spend
+            have = {a["handle"]: a for a in agents}
+            for h_, v in agents_extra.items():
+                if h_ in have:
+                    have[h_]["spent"] = round(have[h_]["spent"] + v, 4)
+                elif h_:
+                    agents.append({"handle": h_, "spent": round(v, 4)})
+            agents.sort(key=lambda a: (-a["spent"], a["handle"]))
         cost = lambda where: round(dollars[where], 4) if where != "own" else 0.0
         return {"budget": x.get("budget"), "spent": x.get("spent") or 0, "agents": agents, "runs": round(runs or 0, 4),
                 "cloud": {"seconds": round(secs["cloud"]), "cost": cost("cloud"), "cpus": size["cpus"], "memory_gb": size["memory_gb"]},

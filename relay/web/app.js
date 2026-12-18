@@ -5195,7 +5195,7 @@ function threadItem(c, x, can) {
   const head = auto ? "Autopilot answered" : x.kind === "answer" ? `${x.by === "relay" ? "The hub" : nmYou(x.by)} answered` : x.by === "relay" ? "The hub" : nmYou(x.by);
   return h("li", { class: "tmsg" + (who(x.by).you ? " mine" : "") },
     h("div", { class: "thead" }, h("b", { text: head }), t,
-      h("span", { class: "tmeta", text: [x.effect, x.seen ? `read ${hhmm(x.seen)}` : ["waiting", "working"].includes(c.status) ? "not read yet" : null].filter(Boolean).join(" · ") })),
+      h("span", { class: "tmeta", text: x.kind === "quick" ? "" : [x.effect, x.seen ? `read ${hhmm(x.seen)}` : ["waiting", "working"].includes(c.status) ? "not read yet" : null].filter(Boolean).join(" · ") })),     // quick: the agent's own line (relay/quick.py), nothing for it to read
     h("p", { class: "ttext" }, ...tidy(x.text)));
 }
 // a phone has one box to write in: Reply on a cell sets the Ask box at the bottom to "replying to …" (a second box in the

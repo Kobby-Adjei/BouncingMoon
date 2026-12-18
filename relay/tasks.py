@@ -1756,7 +1756,12 @@ def mount(app, hub, tasks: Tasks) -> None:
                         brief = talk.context(c, lab, who(me)["handle"], to) or None
                 return tasks.give(c, who(me)["handle"], lab_id, body.to, body.what, body.checks, hypothesis=body.hypothesis,
                                   model=body.model, model_why=body.model_why, brief=brief)
-        return guard(run)
+        got = guard(run)
+        quick = getattr(tasks.hub, "quick", None)
+        if quick and not body.checks and not body.hypothesis and isinstance(got, dict) and not got.get("did") \
+                and isinstance(got.get("task"), dict):     # a question to a busy agent: a quick reply from the notebook (quick.py)
+            quick.heard(me, got["task"]["id"], body.what)
+        return got
 
     @app.get("/tasks/mine")
     def mine(after: Optional[int] = Query(None, ge=0), wait: float = Query(0, ge=0, le=50), me: dict = Depends(auth)):

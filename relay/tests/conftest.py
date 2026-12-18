@@ -20,6 +20,7 @@ def quiet_background(monkeypatch):
     monkeypatch.setenv("RELAY_DIGEST", "0")
     monkeypatch.setenv("RELAY_WATCH", "0")       # the live watchdog: tests call its sweep directly
     monkeypatch.setenv("RELAY_NEEDS", "0")      # "needs you" notifications: tests read a lab with needs.flush()
+    monkeypatch.setenv("RELAY_QUICK", "0")      # quick answers call a model: tests/test_quick.py turns them on, with a fake one
     monkeypatch.setenv("RELAY_SHARE_CACHE", "0")  # a shared page drawn fresh each time (tests/test_shared_notebook.py turns it on)
 
 
