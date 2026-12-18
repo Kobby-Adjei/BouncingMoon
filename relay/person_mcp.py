@@ -476,7 +476,7 @@ def mount(app, hub) -> None:
                  f"From {t['giver']} to {t['owner']} · {t['status']}" + (" · waits for the head's OK to start" if t.get("held") else "")]
         with store.ro() as c:
             asks = c.execute("SELECT * FROM task_notes WHERE task=? AND kind='ask' AND closed IS NULL ORDER BY id", (n,)).fetchall() \
-                if t["status"] in ("waiting", "working", "stuck") else []
+                if t["status"] in ("waiting", "working", "stuck", "done") else []
         for q in asks:                         # its open questions, blocking or not, with the answers it offered
             opts = json.loads(q["options"] or "[]")
             lines.append(f"It asks {'you' if q['ask_for'] == me['handle'] else q['ask_for']}: {q['text']}"
@@ -650,13 +650,12 @@ def mount(app, hub) -> None:
         steps = labs.get(me["handle"], lab["id"])["steps"]
         if s["step"] + 1 >= len(steps):
             raise Refused(f"{steps[s['step']]['name']} is the last step: there's no next step to move on to.")
-        if not args.get("confirm"):                  # as the app's OK, go: the person confirms first (hypotheses.relock)
-            from .hypotheses import relock
-            with store.ro() as c:
-                stale = sorted(set(relock(c, c.execute("SELECT * FROM labs WHERE id=?", (lab["id"],)).fetchone()).values()))
-            if stale:
-                raise Refused(" ".join(stale) + " To sign off anyway, call sign_off again with confirm: true.")
-        x = press("POST", "/labs/{lab_id}/step", me, lab_id=lab["id"], body=body(MoveIn, to=s["step"] + 1))
+        from .hypotheses import relock                # as the app's OK, go: the person confirms first
+        with store.ro() as c:
+            stale = sorted(set(relock(c, c.execute("SELECT * FROM labs WHERE id=?", (lab["id"],)).fetchone()).values()))
+        if stale and not args.get("confirm"):
+            raise Refused(" ".join(stale) + " To sign off anyway, call sign_off again with confirm: true.")
+        x = press("POST", "/labs/{lab_id}/step", me, lab_id=lab["id"], body=body(MoveIn, to=s["step"] + 1, seen=stale))
         return f"Signed off. {lab['name']} is now on step {s['step'] + 2}: {steps[s['step'] + 1]['name']}.", x
 
     def tool_ask_notebook(me, args):

@@ -4402,7 +4402,7 @@ const stopNight = (c) => async () => {
 
 // ---- the plan waits for your OK: an agent can never move the notebook past a step that needs one
 function signoffCell(c) {
-  const relock = c.relock || [], step = () => api("POST", `/labs/${enc(LAB)}/step`, { to: c.step + 1 });
+  const relock = c.relock || [], step = () => api("POST", `/labs/${enc(LAB)}/step`, { to: c.step + 1, seen: relock });
   const go = NB.me.head && c.next ? h("button", { class: "btn primary", type: "button", "data-k": "ok-" + c.id, onclick: relock.length    // the locked test is older than this plan: asked first
     ? () => signOffAnyway(relock, step)
     : press(async () => { await step(); return `Now at ${c.next}`; }) }, "OK, go") : null;
@@ -5159,7 +5159,7 @@ function replyPlan(c, to, text) {
   if (via) return ["Send", `Goes to ${nm(via)}: ${c.kind === "check" ? `${w}'s check can't run things` : `${w}'s task takes one exact answer`}.`];
   if (other) return c.status === "done" ? [`Give to ${other}`, `${other} does it again, with your note. ${w}'s work stays.`]
     : [`Give to ${other}`, `${other} gets this task, with your note. It's taken back from ${w}.`];
-  if (q.length) return ["Answer", c.status === "done" ? `${w} asked: your answer sends the task back to it, and it starts now.`
+  if (q.length) return ["Answer", c.status === "done" ? `${w} asked: your answer goes back to it with the task, if it can still take it up.`
     : `${w} asked: it gets your answer ${q[q.length - 1].blocking ? "and carries on" : "with its next step"}.`];
   if (c.status === "waiting") return ["Add to the task", `${w} reads it with the task when it starts.`];
   if (c.status === "working") return ["Send", who(c.by).person ? `${w} sees it on the task.` : c.reach === "asks" ? `${w} reads it the next time it checks BouncingMoon.` : `${w} reads it on its next step, while it works.`];
@@ -7391,8 +7391,8 @@ function stepsSheet() {
     h("div", { class: "row" }, can ? h("button", { class: "btn", type: "button", onclick: () => { closeSheets(); runStep(); } }, `Run ${lab.current ? lab.current.name : "this step"} now`) : null,
       isHead() && next ? h("button", { class: "btn", type: "button", onclick: async (e) => {
         const stale = lab.current && lab.current.signoff && NB.cells.find((k) => k.kind === "signoff" && (k.relock || []).length);
-        if (stale) { closeSheets(); return signOffAnyway(stale.relock, () => api("POST", `/labs/${enc(LAB)}/step`, { to: lab.step + 1 })); }   // as its OK, go: asked first
-        e.currentTarget.disabled = true; try { await api("POST", `/labs/${enc(LAB)}/step`, { to: lab.step + 1 }); closeSheets(); await refresh(true); done(null, `Now at ${next.name}`); } catch (x) { toast(x.message); e.currentTarget.disabled = false; } } }, `Move on to ${next.name}`) : null)], yes: null, no: "Done" });
+        if (stale) { closeSheets(); return signOffAnyway(stale.relock, () => api("POST", `/labs/${enc(LAB)}/step`, { to: lab.step + 1, seen: stale.relock })); }   // as its OK, go: asked first
+        e.currentTarget.disabled = true; try { await api("POST", `/labs/${enc(LAB)}/step`, { to: lab.step + 1, seen: [] }); closeSheets(); await refresh(true); done(null, `Now at ${next.name}`); } catch (x) { toast(x.message); e.currentTarget.disabled = false; } } }, `Move on to ${next.name}`) : null)], yes: null, no: "Done" });
 }
 async function openSheet() {
   let all;
