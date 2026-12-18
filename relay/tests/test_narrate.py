@@ -550,3 +550,14 @@ def test_a_task_stuck_again_after_answers_offers_another_agent_not_the_same_ques
     assert card["action"] == "assign" and card["tool"] == "inspect_data" and card["what"] == "Stuck: this checker can't open the data."
     assert narrate.stuck_card({**blocked, "result": "I can't use inspect_data in this app."})["action"] == "assign"
     assert narrate.stuck_card({**blocked, "result": "I opened every clip with inspect_data; two disagree."})["action"] == "answer"
+
+
+def test_a_finished_tasks_cell_shows_how_it_ended_not_its_last_line_from_while_it_worked(lab):
+    c, app, head, toks, x = lab
+    lead = toks["claude-lead"]
+    n = c.post(f"/labs/{x['id']}/tasks", headers=H(head), json={"to": "claude-lead", "what": "Update the research."}).json()["task"]["id"]
+    call(c, lead, "start_task", {"task": n})
+    call(c, lead, "narrate", {"task": n, "say": "Still reading the second paper"})      # a progress line, then the finish at once
+    call(c, lead, "finish_task", {"task": n, "result": "Both papers agree: early layers match.\nNext: the pilot."})
+    t = {v["id"]: v for v in notebook(c, head, x)["cells"]}[f"t{n}"]["narration"]
+    assert t["outcome"] == "Both papers agree: early layers match." and t["state"] == "ok", t

@@ -562,8 +562,8 @@ def attach(cells: list, said: dict, lab: Optional[dict] = None) -> None:
                 out = None                        # an outcome line is for a step that ended: while it runs, its progress
             if v["kind"] in ("task", "check") and v.get("status") not in ("done", "stuck"):
                 out = given_o if v.get("status") == "working" and given_o and not v.get("asking") else None
-            elif v["kind"] in ("task", "check") and given_o and (s.get("outcome_at") or 0) < (v.get("finished") or 0) - 1:
-                out = None                        # a line from while it worked: its finish says how it ended
+            elif v["kind"] in ("task", "check") and given_o and (s.get("outcome_at") or 0) < (v.get("finished") or 0):
+                out = None                        # a line from while it worked, even a moment before: its finish says how it ended
             n = {"intent": given_i or intent_of(v), "intent_given": bool(given_i), "outcome": out or fallback(v),
                  "outcome_given": bool(out), "state": st, "progress": progress(v), "next": None}
             if st == "fail" and v["kind"] in ("run", "experiment"):
