@@ -68,8 +68,9 @@ def jupyter(record: dict) -> dict:
         elif kind in ("idea", "verdict") and cell.get("idea") in ideas:
             idea = ideas[cell["idea"]]
             test = idea.get("test")
-            plan = (f"\n\nLocked test: {test['arm']} vs. {test['baseline']} on {test['metric']}, "
-                    f"{test['seeds']} seeds per group." if kind == "idea" and test else "")
+            plan = ((f"\n\nLocked test: {test['words']}, {test['seeds']} seeds." if test.get("bar") is not None else
+                     f"\n\nLocked test: {test['arm']} vs. {test['baseline']} on {test['metric']}, {test['seeds']} seeds per group.")
+                    if kind == "idea" and test else "")
             markdown(f"### {kind.title()} · {idea['label']}\n\n{idea['text']}\n\n"
                      f"{idea['status']}. {idea.get('reason') or ''}{plan}")
         elif kind == "paper":

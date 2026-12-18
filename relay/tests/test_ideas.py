@@ -95,7 +95,8 @@ def test_with_a_chat_app_lead_the_hub_drafts_and_lock_it_proposes_the_idea(chatl
     x = c.post(f"/idea-drafts/{d['id']}/lock", headers=H(kobby), json={}).json()
     hy = x["hypothesis"]
     assert hy["text"] == "Label smoothing beats plain training on accuracy" and hy["status"] == "untested"
-    assert hy["test"] == {"metric": "ece", "arm": "label-smoothing", "baseline": "plain-training", "higher": False, "seeds": 8, "predicted": 1.5}
+    assert hy["test"] == {"metric": "ece", "arm": "label-smoothing", "baseline": "plain-training", "higher": False, "seeds": 8, "predicted": 1.5,
+                          "bar": None, "words": "label-smoothing beats plain-training on ece"}
     after = nb(c, kobby, lab)
     assert not [x for x in after["cells"] if x["kind"] == "draft"] and after["ideas"][0]["id"] == hy["id"]
     assert c.post(f"/idea-drafts/{d['id']}/lock", headers=H(kobby), json={}).status_code == 400     # once

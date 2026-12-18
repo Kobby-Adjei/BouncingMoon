@@ -14,7 +14,8 @@ def _survivor(c, app, kobby, labx):
     _cloud(c, app, kobby, labx)
     P.run(app, c, kobby, labx, H, checker="gpt")
     hs = c.get(f"/labs/{labx['id']}/hypotheses", headers=H(kobby)).json()["hypotheses"]
-    return next(h for h in hs if h["status"] == "survived"), next(h for h in hs if h["status"] == "falsified")
+    acc = [h for h in hs if (h["test"] or {}).get("metric") == "acc"]           # the two-arm cases (the fixed-bar ones measure gap)
+    return next(h for h in acc if h["status"] == "survived"), next(h for h in acc if h["status"] == "falsified")
 
 
 def test_a_receipt_holds_offline_and_one_changed_number_breaks_it(board):

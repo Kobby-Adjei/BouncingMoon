@@ -12,7 +12,8 @@ A hypothesis survives only when the hub's three gates pass, worked out from the 
 - Code gate (a declared test: metric, the arm that should win, the baseline, which way is better): every METRIC line
   of that metric recorded after the test was declared, from any task linked to the hypothesis whatever it concluded,
   with the first value for each (arm, seed) standing. Each arm needs at least 3 seeds that differ; the win must clear a
-  one-sided Welch t-test at p < 0.01. Runs report metrics by printing lines like
+  one-sided Welch t-test at p < 0.01. Or, instead of a baseline, a fixed bar (a number the arm must clear, gates version 4):
+  the arm's per-seed values against it, a one-sided one-sample t-test at p < 0.01, under the same seed rules. Runs report metrics by printing lines like
   `METRIC name=accuracy value=41.2 seed=1 arm=short-first`; the hub reads them, so the numbers are the run's own.
 - Rival gate: someone other than the author checked the supporting task and it held, from a different company when
   the lab has one. With only one company's agents in the lab, a same-company check passes, and the page says so.
@@ -66,7 +67,14 @@ DECIDED = ("survived", "falsified", "inconclusive")
 FINDINGS = ("supports", "refutes", "inconclusive")
 SEEDS_MIN = 3
 ALPHA = 0.01                 # one-sided, each way: a win or a loss must be this unlikely by chance alone
-GATES_VERSION = 3            # bump when the rules change: stored verdicts are worked out again on start
+GATES_VERSION = 4            # bump when the rules change: stored verdicts are worked out again on start
+# 4: a test may be a fixed bar instead of a baseline arm (bar: one arm's per-seed values against a number, a one-sided
+# one-sample t-test at ALPHA, the same seed rules); a baseline arm named like a bar (bar_80) is never a measured arm.
+# Receipts name their version, and the verifier recomputes each by the rules of its own version (VERIFIABLE).
+VERIFIABLE = (3, 4)
+# a baseline that was a made-up arm standing for a fixed number (bar_80, bar-0.8): before version 4 a lab had no other
+# way to say "above 80", and nothing measures such an arm. Rows printed for it are a number someone typed, never a baseline.
+PRETEND_BAR = re.compile(r"(?i)bar(?:[\s_]+|-)?([+-]?\d+(?:\.\d+)?)%?")    # bar_80, bar-0.8, bar_-3 (a sign after the separator)
 # fixes inside GATES_VERSION 3, each worked out again once on start (meta 'gate_rules'), without a new version: a signed
 # receipt names its version, and a new one would make every receipt already issued fail to verify. 1: a grouped test's line
 # without group= can't count; no run prints more groups than recordings it read; every data format goes through the data
@@ -85,8 +93,10 @@ CUT_FULL = "[more METRIC lines were cut than fit here, so only the ones above co
 CUT_END = "[the end of the log]\n"
 PAIR = re.compile(r"(\w+)=(\"[^\"]*\"|\S+)")
 OPEN_MAX = 60
-STATUS_WORDS = {"untested": "Untested", "testing": "Testing", "survived": "Survived", "falsified": "Falsified",
+STATUS_WORDS = {"untested": "Not tested yet", "testing": "Testing", "survived": "Survived", "falsified": "Falsified",
                 "inconclusive": "Inconclusive", "withdrawn": "Withdrawn"}
+NOT_TESTED = "Not tested yet"     # an idea nothing has counted toward yet: untested, or stopped as inconclusive before any result
+REPLACED = "Replaced"
 PRIOR = ("shown", "close", "none_found")      # the only answers "has this been shown already?" takes
 QUERIES_MIN = 2              # different searches behind a none_found
 QUERIES_MAX = 6              # searches the hub runs again itself for one answer
@@ -112,6 +122,8 @@ class HypothesisIn(BaseModel):
     higher: Optional[bool] = None                # said outright with a test: never assumed
     seeds: Optional[int] = Field(default=None, ge=3, le=200)    # seeds per arm the verdict is taken on, fixed in advance
     predicted: Optional[float] = None            # the gain the proposer expects (arm over baseline, in the good direction)
+    # a fixed bar the arm must clear instead of a baseline arm (`bar` above is the "would change the lab's mind" mark)
+    bar_value: Optional[float] = None
     refines: Optional[str] = Field(default=None, max_length=40, alias="from")   # the idea on the board this one refines (hy_…)
     model_config = {"populate_by_name": True}
 
@@ -119,7 +131,8 @@ class HypothesisIn(BaseModel):
 class TestIn(BaseModel):
     metric: str = Field(min_length=1, max_length=80)
     arm: str = Field(min_length=1, max_length=80)
-    baseline: str = Field(min_length=1, max_length=80)
+    baseline: Optional[str] = Field(default=None, max_length=80)
+    bar: Optional[float] = None                  # a fixed bar instead of a baseline arm: the arm must clear this number
     higher: bool
     seeds: Optional[int] = Field(default=None, ge=3, le=200)
     predicted: Optional[float] = None
@@ -293,6 +306,67 @@ def welch(a: list, b: list) -> Optional[dict]:
     return {"flat": False, "t": t, "df": df, "p_above": pa, "p_below": pb}
 
 
+def one_sample(a: list, bar: float) -> Optional[dict]:
+    """One-sample t for mean(a) - bar, shaped as welch()'s answer: t, df = n - 1, and the one-sided chance of a gap this
+    big or bigger each way. None under 2 values, flat when the values didn't vary at all."""
+    if len(a) < 2:
+        return None
+    if len(set(a)) == 1:
+        return {"flat": True}
+    try:                                       # t doesn't change with shift or scale: centre on the bar, then scale
+        x = [v - bar for v in a]
+        big = max(abs(v) for v in x)
+        if not math.isfinite(big) or big == 0:
+            return None
+        x = [v / big for v in x]
+        sd = statistics.stdev(x)
+    except (OverflowError, ValueError, ZeroDivisionError):
+        return None
+    if not math.isfinite(sd) or sd == 0:
+        return {"flat": True}
+    t = statistics.fmean(x) / (sd / math.sqrt(len(x)))
+    df = float(len(x) - 1)
+    if not math.isfinite(t):
+        return None
+    pa, pb = t_upper(t, df), t_upper(-t, df)
+    if not (math.isfinite(pa) and math.isfinite(pb)):
+        return None
+    return {"flat": False, "t": t, "df": df, "p_above": pa, "p_below": pb}
+
+
+def bar_words(v) -> str:
+    """A fixed bar as it was declared: 80, 0.75, -3 (no padding zeros)."""
+    try:
+        return format(float(v), ".10g")
+    except (TypeError, ValueError):
+        return str(v)
+
+
+def pretend_bar(baseline) -> Optional[float]:
+    """The number a baseline named like a fixed bar stands for (bar_80 → 80), or None for a real arm's name."""
+    m = PRETEND_BAR.fullmatch(" ".join(str(baseline or "").split()))
+    return float(m.group(1)) if m else None
+
+
+def fixed_bar(r) -> Optional[float]:
+    """A stored idea's fixed bar (hypotheses.pass_bar), or None: a two-arm test, or a row from before version 4."""
+    try:
+        v = r["pass_bar"] if "pass_bar" in r.keys() else None
+    except (AttributeError, KeyError, IndexError):
+        v = r.get("pass_bar") if isinstance(r, dict) else None
+    return float(v) if v is not None else None
+
+
+def test_words(t: Optional[dict]) -> str:
+    """A declared test in a few words, the same everywhere it's shown: "matched_swap above 80 on gap_closed_pct" for a
+    fixed bar, "short-first beats base on acc" for two arms."""
+    if not t:
+        return ""
+    if t.get("bar") is not None:
+        return f"{t['arm']} {'above' if t.get('higher', True) else 'below'} {bar_words(t['bar'])} on {t['metric']}"
+    return f"{t['arm']} beats {t['baseline']} on {t['metric']}"
+
+
 def seed_test(rows: list) -> Optional[dict]:
     """For one metric with two or more arms: each arm's mean and seed spread, the effect (best arm minus the other
     arms' best), and whether the effect is bigger than the spread with enough seeds. None if there's nothing to test."""
@@ -318,14 +392,38 @@ def seed_test(rows: list) -> Optional[dict]:
 
 
 def clean_test(t: Optional[dict]) -> Optional[dict]:
-    """A declared test, or None. Half a test is refused: a metric without arms can't be judged."""
-    if not t or not any(t.get(k) for k in ("metric", "arm", "baseline")):
+    """A declared test, or None. Half a test is refused: a metric without arms can't be judged. A test is the arm against
+    a baseline arm, or against a fixed bar (a number, `bar`), never both."""
+    if not t or not any(t.get(k) not in (None, "") for k in ("metric", "arm", "baseline", "bar")):
         return None
     m, a, b = (" ".join(str(t.get(k) or "").split())[:80] for k in ("metric", "arm", "baseline"))
-    if not (m and a and b):
-        raise HypothesisError("A test needs all three: the metric, the arm that should win, and the baseline it should beat.")
-    if a == b:
+    bar = t.get("bar")
+    if bar in (None, ""):
+        bar = None
+    else:
+        if isinstance(bar, bool):
+            raise HypothesisError("bar: the fixed number the arm must clear, like 80.")
+        try:
+            bar = float(bar)
+        except (TypeError, ValueError):
+            raise HypothesisError("bar: the fixed number the arm must clear, like 80.") from None
+        if not math.isfinite(bar) or abs(bar) > 1e12:
+            raise HypothesisError("bar: a finite number.")
+        if b:
+            raise HypothesisError("Give a baseline arm to beat or a fixed bar to clear, not both.")
+    if bar is not None:
+        if not (m and a):
+            raise HypothesisError("A test against a fixed bar needs the metric and the arm that should clear it.")
+        b = None
+    elif not (m and a and b):
+        raise HypothesisError("A test needs all three: the metric, the arm that should win, and the baseline it should beat "
+                              "(or, instead of a baseline, a fixed bar: bar 80).")
+    elif a == b:
         raise HypothesisError("The arm and the baseline must be different.")
+    elif pretend_bar(b) is not None:
+        raise HypothesisError(f"{b} reads as a fixed number, not an arm a run measures. To test against a fixed bar, leave "
+                              f"baseline out and give bar: {bar_words(pretend_bar(b))}. If {b} is a real arm your runs measure, "
+                              "give it a name that isn't a bar (say, the setting it stands for).")
     if t.get("higher") not in (True, False):
         raise HypothesisError("Say which way is better: higher true if a higher metric is better, false if lower is.")
     n = t.get("seeds")
@@ -349,7 +447,7 @@ def clean_test(t: Optional[dict]) -> Optional[dict]:
                                   "positive when the arm is better).") from None
         if not math.isfinite(pr) or abs(pr) > 1e12:
             raise HypothesisError("predicted: a finite number.")
-    return {"metric": m, "arm": a, "baseline": b, "higher": bool(t["higher"]), "seeds": n, "predicted": pr}
+    return {"metric": m, "arm": a, "baseline": b, "bar": bar, "higher": bool(t["higher"]), "seeds": n, "predicted": pr}
 
 
 def seed_key(seed) -> Optional[str]:
@@ -370,15 +468,21 @@ def group_key(group) -> Optional[str]:
     return g or None
 
 
-def directed_test(rows: list, arm: str, baseline: str, higher: bool, seeds: Optional[int] = SEEDS_MIN) -> dict:
+def directed_test(rows: list, arm: str, baseline: Optional[str], higher: bool, seeds: Optional[int] = SEEDS_MIN,
+                  bar: Optional[float] = None) -> dict:
     """The declared test: does `arm` beat `baseline` on this metric, in the declared direction, beyond chance (a one-sided
     Welch t-test at p < ALPHA, each arm at least SEEDS_MIN seeds that differ)? A win the other way is a loss, not a pass. The first value reported for each (arm, seed) is the one that
     counts, a rule fixed before any run: reporting a seed again (a retry, a relabel) can't replace it, and how many
     repeats there were is said. The rows used and the runs they came from are returned, so a run again can be judged
-    on exactly them."""
+    on exactly them.
+
+    With `bar` (a fixed number declared with the test, version 4) there is no baseline arm: the arm's values (one per
+    seed, or per recording) are tested against the bar with a one-sided one-sample t-test at the same ALPHA, under the same
+    seed rules. Only the arm's own rows are read: a row for any other arm, one named like the bar included, can't count."""
+    sides = (arm,) if bar is not None else (arm, baseline)
     # rows with a group (METRIC … group=<source recording>): clips of one recording aren't independent, so each group
     # is one unit, its values averaged, and n is the number of groups. A value counts once per (arm, seed, group).
-    grouped = any(group_key(r.get("group")) for r in rows if " ".join(str(r.get("arm") or "").split()) in (arm, baseline))
+    grouped = any(group_key(r.get("group")) for r in rows if " ".join(str(r.get("arm") or "").split()) in sides)
     # A line without group= in a test whose lines have one (group None below) is never a unit of its own: clips of one
     # recording would pass as many. It's kept with the rows (a receipt carries it), and if its seed is among the planned
     # ones the test can't pass (judge: ungrouped); a later seed's doesn't move the verdict.
@@ -386,7 +490,7 @@ def directed_test(rows: list, arm: str, baseline: str, higher: bool, seeds: Opti
     for r in rows:
         a_ = " ".join(str(r.get("arm") or "").split())
         sk = seed_key(r.get("seed"))
-        if a_ in (arm, baseline) and sk is not None:
+        if a_ in sides and sk is not None:
             g = group_key(r.get("group")) if grouped else None
             k = (a_, sk, g) if grouped else (a_, sk)
             if k not in by:
@@ -399,14 +503,14 @@ def directed_test(rows: list, arm: str, baseline: str, higher: bool, seeds: Opti
                 reported[k] = reported.get(k, 0) + 1
     ungrouped = 0
     if grouped:
-        order = {arm: [], baseline: []}
+        order = {a: [] for a in sides}
         for u in seen:
             if u["seed"] not in order[u["arm"]]:
                 order[u["arm"]].append(u["seed"])
         ungrouped = sum(1 for u in seen if u["group"] is None and (seeds is None or u["seed"] in order[u["arm"]][:seeds]))
     # the verdict is taken on the first `seeds` seeds of each arm, a number fixed with the test: no looking again after
     # every new seed until it passes. Later seeds are kept (a replication can use them) but don't move the verdict.
-    used, count, firsts = [], {arm: 0, baseline: 0}, {arm: [], baseline: []}
+    used, count, firsts = [], {a: 0 for a in sides}, {a: [] for a in sides}
     for u in seen:
         if grouped:                               # the first `seeds` distinct seeds of the arm, every group in them
             if u["group"] is None:
@@ -422,7 +526,7 @@ def directed_test(rows: list, arm: str, baseline: str, higher: bool, seeds: Opti
     groups = {}
     if grouped:                                   # one value per group: the mean of its clips, in the order groups first came
         vals = {}
-        for a in (arm, baseline):
+        for a in sides:
             means = {}
             for u in used:
                 if u["arm"] == a:
@@ -432,9 +536,9 @@ def directed_test(rows: list, arm: str, baseline: str, higher: bool, seeds: Opti
             except (OverflowError, ValueError):
                 vals[a] = []
             groups[a] = list(means)
-        seeds_in = {a: len(firsts[a]) for a in (arm, baseline)}
+        seeds_in = {a: len(firsts[a]) for a in sides}
     else:
-        vals = {a: [u["value"] for u in used if u["arm"] == a] for a in (arm, baseline)}
+        vals = {a: [u["value"] for u in used if u["arm"] == a] for a in sides}
     def _mean(v):
         try:
             m = statistics.fmean(v)
@@ -449,30 +553,34 @@ def directed_test(rows: list, arm: str, baseline: str, higher: bool, seeds: Opti
             return None
     stats = {a: {"n": len(v), "mean": _mean(v) if v else None, "spread": _spread(v) if len(v) > 1 else None} for a, v in vals.items()}
     if grouped:                                   # every planned seed in, and enough independent recordings to compare
-        enough = all(seeds_in[a] >= (seeds or SEEDS_MIN) and stats[a]["n"] >= SEEDS_MIN for a in (arm, baseline))
+        enough = all(seeds_in[a] >= (seeds or SEEDS_MIN) and stats[a]["n"] >= SEEDS_MIN for a in sides)
     else:
-        enough = all(stats[a]["n"] >= (seeds or SEEDS_MIN) for a in (arm, baseline))
-    spreads = [stats[a]["spread"] for a in (arm, baseline) if stats[a]["spread"] is not None]
+        enough = all(stats[a]["n"] >= (seeds or SEEDS_MIN) for a in sides)
+    spreads = [stats[a]["spread"] for a in sides if stats[a]["spread"] is not None]
     spread = max(spreads) if spreads else None
     effect = None
-    if stats[arm]["mean"] is not None and stats[baseline]["mean"] is not None:
-        effect = (stats[arm]["mean"] - stats[baseline]["mean"]) * (1 if higher else -1)
-        if not math.isfinite(effect):
+    other = bar if bar is not None else stats[baseline]["mean"]
+    if stats[arm]["mean"] is not None and other is not None:
+        try:
+            effect = (stats[arm]["mean"] - other) * (1 if higher else -1)
+        except OverflowError:
             effect = None
-    w = welch(vals[arm], vals[baseline]) if enough else None
+        if effect is not None and not math.isfinite(effect):
+            effect = None
+    w = (one_sample(vals[arm], bar) if bar is not None else welch(vals[arm], vals[baseline])) if enough else None
     flat = bool(w and w["flat"])
     broken = bool(enough and (w is None or effect is None))   # numbers the arithmetic can't hold: never a verdict
     p_win = p_loss = None
     if w and not flat:
         p_win, p_loss = (w["p_above"], w["p_below"]) if higher else (w["p_below"], w["p_above"])
-    return {"arms": stats, "arm": arm, "baseline": baseline, "higher": higher, "effect": effect, "spread": spread, "seeds_ok": enough,
+    return {"arms": stats, "arm": arm, "baseline": baseline if bar is None else None, **({"bar": bar} if bar is not None else {}), "higher": higher, "effect": effect, "spread": spread, "seeds_ok": enough,
             "flat": flat, "broken": broken, "p_win": p_win, "p_loss": p_loss, "alpha": ALPHA, "planned": seeds,
             "extra": sum(1 for u in seen if not grouped or u["group"] is not None) - len(used), "repeats": sum(n - 1 for n in reported.values()), "rows": used, "all_rows": seen,
             "runs": sorted({u["run"] for u in used if u["run"]}),
             "beats_noise": bool(p_win is not None and p_win < ALPHA),
             "wrong_way": bool(p_loss is not None and p_loss < ALPHA),
-            **({"grouped": True, "groups": {a: len(groups[a]) for a in (arm, baseline)}, "ungrouped": ungrouped,
-                "seeds_in": seeds_in, "one_group": len(set(groups[arm]) | set(groups[baseline])) == 1} if grouped else {})}
+            **({"grouped": True, "groups": {a: len(groups[a]) for a in sides}, "ungrouped": ungrouped,
+                "seeds_in": seeds_in, "one_group": len(set().union(*(groups[a] for a in sides))) == 1} if grouped else {})}
 
 
 def _p(x: float) -> str:
@@ -511,19 +619,28 @@ def signed(v, digits: int = 4) -> str:
 
 
 def delta(d: dict) -> Optional[float]:
-    """Δ: the new arm's mean minus the current one's, from directed_test's result. None before both have a number."""
+    """Δ: the new arm's mean minus the current one's (or minus the fixed bar), from directed_test's result. None before
+    both have a number."""
     try:
-        a, b = d["arms"][d["arm"]]["mean"], d["arms"][d["baseline"]]["mean"]
+        a = d["arms"][d["arm"]]["mean"]
+        b = d["bar"] if d.get("bar") is not None else d["arms"][d["baseline"]]["mean"]
     except (KeyError, TypeError):
         return None
     if a is None or b is None:
         return None
-    x = a - b
+    try:
+        x = a - b
+    except OverflowError:
+        return None
     return x if math.isfinite(x) else None
 
 
 def delta_words(d: dict, metric: str) -> str:
-    """Δ as the verdict's sentence says it: "Δ = -0.0032 ece (lower is better)"."""
+    """Δ as the verdict's sentence says it: "Δ = -0.0032 ece (lower is better)"; against a fixed bar, "mean 83.10, Δ = +3.10
+    gap_closed_pct from the bar of 80 (higher is better)"."""
+    if d.get("bar") is not None:
+        return (f"mean {num((d['arms'].get(d['arm']) or {}).get('mean'))}, Δ = {signed(delta(d))} {metric} from the bar of "
+                f"{bar_words(d['bar'])} ({'higher' if d['higher'] else 'lower'} is better)")
     return f"Δ = {signed(delta(d))} {metric} ({'higher' if d['higher'] else 'lower'} is better)"
 
 
@@ -543,7 +660,7 @@ def replication_runs(d: dict) -> list:
     seen = []
     for key, us in by.items():
         one = directed_test([{"arm": u["arm"], "seed": u["seed"], "value": u["value"], "group": u.get("group")} for u in us], d["arm"], d["baseline"], d["higher"],
-                            d.get("planned"))
+                            d.get("planned"), d.get("bar"))
         values = sorted((u["arm"], u["value"]) for u in one["rows"])
         if one["beats_noise"] and values not in seen:
             seen.append(values)
@@ -551,22 +668,38 @@ def replication_runs(d: dict) -> list:
     return out
 
 
-def judge(d: dict, metric: str, bar: bool = False, planned: Optional[int] = None) -> dict:
+def judge(d: dict, metric: str, bar: bool = False, planned: Optional[int] = None, version: int = GATES_VERSION) -> dict:
     """The declared test's verdict from directed_test's result: {state, why, says}. The lab's code gate and the open
-    verdict API (POST /v1/verdict) both call this, so they can't disagree."""
-    arm, base = d["arm"], d["baseline"]
+    verdict API (POST /v1/verdict) both call this, so they can't disagree. `bar` here is the idea's "would change the
+    lab's mind" mark (a replication is needed), not the fixed bar a test may have (d["bar"]). `version`: the gate rules a
+    receipt was judged under, so one issued before version 4 still verifies by its own rules."""
+    arm, base, fixed = d["arm"], d["baseline"], d.get("bar")
     repeats = (f" {d['repeats']} value{'s were' if d['repeats'] != 1 else ' was'} reported again for a seed already counted; "
                "the first one stood.") if d["repeats"] else ""
     unit = "recordings" if d.get("grouped") else "seeds"
-    if d.get("grouped") and d.get("ungrouped"):
+    who = arm if fixed is not None else f"{arm} or {base}"
+    both = f"{arm}" if fixed is not None else f"both {arm} and {base}"
+    pretend = pretend_bar(base) if (fixed is None and version >= 4) else None
+    if pretend is not None:                   # a baseline arm that stands for a number: nothing measures it
+        if d["arms"][base]["n"]:
+            out = {"state": "fail", "why": "pretend_bar",
+                   "says": f"{base} isn't an arm a run measures: it stands for the fixed number {bar_words(pretend)}, so METRIC lines "
+                           f"printed for it are numbers someone typed and can't count. A fixed bar is declared with the test "
+                           f"(bar: {bar_words(pretend)}), and the test has to be locked again that way."}
+        else:
+            out = {"state": "waiting", "why": "relock",
+                   "says": f"Its test compares {arm} with {base}, an arm no run measures: it stands for the fixed number "
+                           f"{bar_words(pretend)}. Lock the test again with a fixed bar ({arm} {'above' if d['higher'] else 'below'} "
+                           f"{bar_words(pretend)} on {metric}); only numbers after that count."}
+    elif d.get("grouped") and d.get("ungrouped"):
         n = d["ungrouped"]
-        out = {"state": "fail", "why": "ungrouped", "says": f"{n} METRIC line{'s' if n != 1 else ''} for {arm} or {base} "
+        out = {"state": "fail", "why": "ungrouped", "says": f"{n} METRIC line{'s' if n != 1 else ''} for {who} "
                                                             f"{'say' if n != 1 else 'says'} no group= while others do. Every line of a grouped "
                                                             "test names its source recording, and a line without one can't count as a "
                                                             "recording of its own, so the test can't pass."}
-    elif d["arms"][arm]["n"] == 0 or d["arms"][base]["n"] == 0:
-        out = {"state": "waiting", "why": "not_run", "says": f"Its declared test hasn't run yet: no METRIC {metric} lines for both "
-                                                             f"{arm} and {base} since it was declared."}
+    elif d["arms"][arm]["n"] == 0 or (fixed is None and d["arms"][base]["n"] == 0):
+        out = {"state": "waiting", "why": "not_run", "says": f"Its declared test hasn't run yet: no METRIC {metric} lines for {both} "
+                                                             "since it was declared."}
     elif d.get("one_group"):
         out = {"state": "fail", "why": "one_group", "says": "n = 1 recording: every value comes from one source recording (one group), "
                                                             "so its clips count as one. Test clips from several recordings."}
@@ -575,29 +708,36 @@ def judge(d: dict, metric: str, bar: bool = False, planned: Optional[int] = None
         out = {"state": "fail", "why": "few_groups", "says": f"n = {few} recording{'s' if few != 1 else ''} for the arm with fewest: clips from one "
                                                              f"recording count as one, and each arm needs at least {SEEDS_MIN} recordings."}
     elif not d["seeds_ok"]:
-        have = min(d["seeds_in"].values()) if d.get("grouped") else min(d["arms"][arm]["n"], d["arms"][base]["n"])
-        out = {"state": "fail", "why": "few_seeds", "says": (f"Its test is taken on {planned} seeds per arm, fixed when it was declared; "
-                                                             f"{have} {'is' if have == 1 else 'are'} in for the arm with fewest.") if planned else
-               f"Each arm needs at least {SEEDS_MIN} different seeds before the effect can be told from chance."}
+        have = min(d["seeds_in"].values()) if d.get("grouped") else min(d["arms"][a]["n"] for a in d["arms"])
+        per = "" if fixed is not None else " per arm"
+        out = {"state": "fail", "why": "few_seeds", "says": (f"Its test is taken on {planned} seeds{per}, fixed when it was declared; "
+                                                             f"{have} {'is' if have == 1 else 'are'} in{'' if fixed is not None else ' for the arm with fewest'}.") if planned else
+               f"{'The arm needs' if fixed is not None else 'Each arm needs'} at least {SEEDS_MIN} different seeds before the effect can be told from chance."}
     elif d["broken"]:
         out = {"state": "fail", "why": "broken", "says": "Its numbers are too extreme to compare reliably. Check the run's output."}
     elif d["flat"]:
-        out = {"state": "fail", "why": "flat", "says": f"The seeds changed nothing: an arm gave the same {metric} on every seed, so there's "
+        out = {"state": "fail", "why": "flat", "says": f"The seeds changed nothing: {'the arm' if fixed is not None else 'an arm'} gave the same {metric} on every seed, so there's "
                                                        "no noise to judge the effect against. Check that the code uses its seed."}
     elif d["wrong_way"]:
-        out = {"state": "fail", "why": "wrong_way", "says": f"It went the other way: {base} beat {arm}, {delta_words(d, metric)}, {_p(d['p_loss'])}." + repeats}
+        lost = (f"{arm} came out {'below' if d['higher'] else 'above'} the bar of {bar_words(fixed)}" if fixed is not None else f"{base} beat {arm}")
+        out = {"state": "fail", "why": "wrong_way", "says": f"It went the other way: {lost}, {delta_words(d, metric)}, {_p(d['p_loss'])}." + repeats}
     elif not d["beats_noise"]:
         out = {"state": "fail", "why": "noise", "says": f"It could be chance: {delta_words(d, metric)}, {_p(d['p_win'])}, "
-                                                        f"and the bar is {ALPHA}." + repeats}
+                                                        + (f"and it needs p < {ALPHA}." if fixed is not None else f"and the bar is {ALPHA}.") + repeats}
     elif bar and replications(d) < 2:
-        out = {"state": "waiting", "why": "replicate", "says": f"{arm} beat {base} ({_p(d['p_win'])}). It addresses what would "
+        won = (f"{arm} cleared the bar of {bar_words(fixed)}" if fixed is not None else f"{arm} beat {base}")
+        out = {"state": "waiting", "why": "replicate", "says": f"{won} ({_p(d['p_win'])}). It addresses what would "
                                                               "change the lab's mind, so a second run on fresh seeds must clear the bar by itself too." + repeats}
+    elif fixed is not None:
+        out = {"state": "pass", "why": "pass", "says": f"{test_words({'arm': arm, 'bar': fixed, 'higher': d['higher'], 'metric': metric})}: "
+                                                       f"{delta_words(d, metric)}, {_p(d['p_win'])} "
+                                                       f"(one-sided one-sample t against the bar, {d['arms'][arm]['n']} {unit})." + repeats}
     else:
         out = {"state": "pass", "why": "pass", "says": f"{arm} beat {base}: {delta_words(d, metric)}, {_p(d['p_win'])} "
                                                        f"(one-sided Welch t, {d['arms'][arm]['n']} and {d['arms'][base]['n']} {unit})." + repeats}
     if d["extra"]:
-        out["says"] += (f" {d['extra']} more seed value{'s' if d['extra'] != 1 else ''} came in after the planned {planned} per arm; "
-                        "they don't move the verdict.")
+        out["says"] += (f" {d['extra']} more seed value{'s' if d['extra'] != 1 else ''} came in after the planned {planned}"
+                        f"{'' if fixed is not None else ' per arm'}; they don't move the verdict.")
     return out
 
 
@@ -624,10 +764,10 @@ def verdict(test: dict, rows: list) -> dict:
     """The open verdict: a declared test and the numbers, in; the gate's verdict and everything it was taken on, out.
     No lab, no account data, nothing stored. Rows: {arm, seed, value, run?} in the order they were produced."""
     if not isinstance(test, dict):
-        raise HypothesisError("test: an object with metric, arm, baseline and higher (and seeds per arm, default 3).")
+        raise HypothesisError("test: an object with metric, arm, baseline (or a fixed bar) and higher (and seeds per arm, default 3).")
     t = clean_test(test)
     if not t:
-        raise HypothesisError("test: metric, arm, baseline and higher (and seeds per arm, default 3).")
+        raise HypothesisError("test: metric, arm, baseline (or a fixed bar) and higher (and seeds per arm, default 3).")
     if not isinstance(rows, list) or not rows:
         raise HypothesisError("rows: the measurements, each {arm, seed, value}, in the order they were produced.")
     if len(rows) > ROWS_MAX:
@@ -645,12 +785,12 @@ def verdict(test: dict, rows: list) -> dict:
         clean.append({"arm": " ".join(str(x.get("arm") or "").split())[:80], "seed": x.get("seed"), "value": v,
                       "run": (str(x["run"])[:120] if x.get("run") not in (None, "") else None), "task": None,
                       "group": group_key(x.get("group"))})
-    d = directed_test(clean, t["arm"], t["baseline"], t["higher"], t["seeds"])
+    d = directed_test(clean, t["arm"], t["baseline"], t["higher"], t["seeds"], t["bar"])
     j = judge(d, t["metric"], False, t["seeds"])
     keep = ("arms", "effect", "spread", "seeds_ok", "flat", "broken", "p_win", "p_loss", "alpha", "planned", "extra", "repeats", "rows", "runs",
             "grouped", "groups", "one_group", "ungrouped")
-    return {"gates_version": GATES_VERSION, "test": t, "verdict": j["why"], "state": j["state"], "says": j["says"],
-            "counted": {k: d[k] for k in keep if k in d}}
+    return {"gates_version": GATES_VERSION, "test": t, "test_words": test_words(t), "verdict": j["why"], "state": j["state"],
+            "says": j["says"], "counted": {k: d[k] for k in keep if k in d}}
 
 
 # ---------------------------------------------------------------- novelty: has someone shown this already?
@@ -756,6 +896,8 @@ def novelty(c, r) -> dict:
 
 
 RELOCK = "The locked test was made before your last plan change. Ask {lead} to re-lock it so it matches."
+RELOCK_BAR = ("This test compares {arm} with “{base}”, a made-up arm that no run measures. Ask {lead} to lock it again as "
+              "{words}: only numbers after that count.")
 
 
 def relock(c, lab) -> dict:
@@ -768,12 +910,20 @@ def relock(c, lab) -> dict:
     has = lambda name: c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
     if not (has("hypotheses") and has("lab_tasks")):
         return {}
+    out = {}
+    lead = c.execute("SELECT handle FROM lab_members WHERE lab=? AND role='lead' ORDER BY joined, rowid", (lab["id"],)).fetchone()
+    for r in c.execute("SELECT * FROM hypotheses WHERE lab=? AND metric IS NOT NULL AND status IN ('untested','testing','inconclusive') "
+                       "AND decided_by IS NULL", (lab["id"],)).fetchall():
+        p = pretend_bar(r["baseline"]) if fixed_bar(r) is None else None
+        if p is not None and not (r["reason"] or "").startswith("Replaced by "):    # a fixed bar written as an arm (before version 4)
+            out[r["id"]] = RELOCK_BAR.format(arm=r["arm"], base=r["baseline"], lead=lead["handle"] if lead else "the lead",
+                                             words=test_words({"arm": r["arm"], "bar": p, "higher": bool(r["higher"]), "metric": r["metric"]}))
     since = c.execute("SELECT MAX(at) FROM lab_events WHERE lab=? AND kind='step'", (lab["id"],)).fetchone()[0] if has("lab_events") else None
     since = since if since is not None else (lab["created"] or 0)
     ideas = c.execute("SELECT * FROM hypotheses WHERE lab=? AND declared_at IS NOT NULL AND declared_at>=? AND metric IS NOT NULL"
                       " AND status IN ('untested','testing','inconclusive') AND decided_by IS NULL", (lab["id"], since)).fetchall()
     if not ideas:
-        return {}
+        return out
     leads = [m["handle"] for m in c.execute("SELECT handle FROM lab_members WHERE lab=? AND role='lead' ORDER BY joined, rowid", (lab["id"],))]
     plan = c.execute("SELECT * FROM lab_tasks WHERE lab=? AND step=? AND status='done' AND kind='work' AND finished IS NOT NULL AND (purpose IN "
                      f"('kickoff','wrapup'){' OR owner IN (' + ','.join('?' * len(leads)) + ')' if leads else ''}) ORDER BY finished",
@@ -791,8 +941,9 @@ def relock(c, lab) -> dict:
             return True
         return False
     newest = max(x["declared_at"] for x in c.execute("SELECT declared_at FROM hypotheses WHERE lab=? AND declared_at IS NOT NULL", (lab["id"],)))
-    out = {}
     for r in ideas:
+        if r["id"] in out:
+            continue
         at = r["declared_at"]
         changed = [t for t in plan if t["finished"] > at and (t["created"] > at or people(t, at))]
         if not changed or newest > changed[-1]["finished"]:
@@ -804,6 +955,24 @@ def relock(c, lab) -> dict:
             continue
         out[r["id"]] = RELOCK.format(lead=changed[-1]["owner"] if changed[-1]["owner"] in leads else (leads[0] if leads else changed[-1]["owner"]))
     return out
+
+
+def not_tested(c, r, gates: Optional[dict] = None) -> bool:
+    """Whether the person should read this idea as not tested yet: untested, or stopped as inconclusive by the gates while
+    nothing counted toward it (no number its test counted, no claim backed by a source or a run on any task that tested
+    it). A planning task linked to it that ended, or one stuck, is not a result. Words only: the status stays the gates'
+    (a head's decision and an idea replaced by a newer lock are never "not tested")."""
+    if r["status"] == "untested":
+        return True
+    if r["status"] != "inconclusive" or r["decided_by"] or (r["reason"] or "").startswith("Replaced by "):
+        return False
+    g = gates if gates is not None else json.loads(r["gates"] or "{}")
+    if ((g.get("code") or {}).get("test") or {}).get("rows"):
+        return False
+    if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='claims'").fetchone():
+        return True
+    return not c.execute("SELECT 1 FROM claims cl JOIN lab_tasks t ON t.id=cl.task WHERE t.hypothesis=? AND cl.kind IN ('source','run') "
+                         "LIMIT 1", (r["id"],)).fetchone()
 
 
 class Hypotheses:
@@ -818,7 +987,8 @@ class Hypotheses:
             hcols = {r["name"] for r in c.execute("PRAGMA table_info(hypotheses)")}
             for col, kind in (("metric", "TEXT"), ("arm", "TEXT"), ("baseline", "TEXT"), ("higher", "INTEGER NOT NULL DEFAULT 1"),
                               ("declared_at", "REAL"), ("seeds", "INTEGER"), ("decided_why", "TEXT"), ("gates_version", "INTEGER"),
-                              ("predicted", "REAL"), ("from_idea", "TEXT")):   # from_idea: the idea this one refines
+                              ("predicted", "REAL"), ("from_idea", "TEXT"),    # from_idea: the idea this one refines
+                              ("pass_bar", "REAL")):    # a test against a fixed bar instead of a baseline arm (version 4)
                 if col not in hcols:                   # the declared test (directed_test)
                     c.execute(f"ALTER TABLE hypotheses ADD COLUMN {col} {kind}")
             if "grp" not in {r["name"] for r in c.execute("PRAGMA table_info(metrics)")}:
@@ -864,10 +1034,15 @@ class Hypotheses:
                   "summary": t["summary"] if "summary" in t.keys() else None}
                  for t in c.execute("SELECT * FROM lab_tasks WHERE hypothesis=? AND status!='dropped' ORDER BY id", (r["id"],))]
         gates, reason = current_words(r, json.loads(r["gates"] or "{}"))
+        untried = not_tested(c, r, gates)
+        replaced = r["status"] == "inconclusive" and not r["decided_by"] and (r["reason"] or "").startswith("Replaced by ")
         return {"id": r["id"], "lab": r["lab"], "text": r["text"], "why": r["why"], "by": r["by"], "status": r["status"],
-                "status_words": STATUS_WORDS[r["status"]], "reason": reason, "bar": bool(r["bar"]), "decided_by": r["decided_by"],
+                "status_words": NOT_TESTED if untried else REPLACED if replaced else STATUS_WORDS[r["status"]],
+                "not_tested": untried, "replaced": replaced, "reason": reason, "bar": bool(r["bar"]), "decided_by": r["decided_by"],
                 "gates": gates, "tasks": tasks, "created": r["created"], "updated": r["updated"],
                 "test": ({"metric": r["metric"], "arm": r["arm"], "baseline": r["baseline"], "higher": bool(r["higher"]),
+                          "bar": fixed_bar(r), "words": test_words({"metric": r["metric"], "arm": r["arm"], "baseline": r["baseline"],
+                                                                     "bar": fixed_bar(r), "higher": bool(r["higher"])}),
                           "seeds": (r["seeds"] if "seeds" in r.keys() and r["seeds"] else SEEDS_MIN),
                           "predicted": r["predicted"] if "predicted" in r.keys() else None}
                          if "metric" in r.keys() and r["metric"] else None),
@@ -970,8 +1145,11 @@ class Hypotheses:
         if refines and not c.execute("SELECT 1 FROM hypotheses WHERE id=? AND lab=?", (refines, lab["id"])).fetchone():
             raise HypothesisError(f"from: {refines[:40]} isn't an idea in this lab.")
         superseded = None
-        if same and test and not same["metric"] and not same["decided_by"] and same["status"] in ("untested", "testing", "inconclusive"):
-            superseded = same                         # the same idea, now with its test said first: a fresh, declared version
+        if same and test and not same["decided_by"] and same["status"] in ("untested", "testing", "inconclusive") and (
+                not same["metric"] or self.relocks_bar(same, test)):
+            # the same idea, now with its test said first: a fresh, declared version. Or locked again with a fixed bar, its
+            # old test having had a made-up arm (bar_80) for one: only numbers after this lock count, so nothing seen is reused
+            superseded = same
         elif same:
             raise HypothesisError(f"That's {same['id']} already ({STATUS_WORDS[same['status']]}"
                                   + (f": {same['reason']}" if same["reason"] else "") + ").")
@@ -979,18 +1157,27 @@ class Hypotheses:
         c.execute("INSERT INTO hypotheses(id,lab,text,why,by,status,bar,created,updated) VALUES (?,?,?,?,?,?,?,?,?)",
                   (hid, lab["id"], text, (" ".join((why or "").split())[:1000] or None), me, "untested", 1 if bar else 0, now, now))
         if test:
-            c.execute("UPDATE hypotheses SET metric=?, arm=?, baseline=?, higher=?, seeds=?, predicted=?, declared_at=? WHERE id=?",
-                      (test["metric"], test["arm"], test["baseline"], 1 if test["higher"] else 0, test["seeds"], test["predicted"], now, hid))
+            c.execute("UPDATE hypotheses SET metric=?, arm=?, baseline=?, pass_bar=?, higher=?, seeds=?, predicted=?, declared_at=? WHERE id=?",
+                      (test["metric"], test["arm"], test["baseline"], test["bar"], 1 if test["higher"] else 0, test["seeds"], test["predicted"], now, hid))
         if refines:
             c.execute("UPDATE hypotheses SET from_idea=? WHERE id=?", (refines, hid))
         from . import record
         record.event(c, hid, lab["id"], None, "untested", me, None, now)
         if superseded:
             c.execute("UPDATE hypotheses SET status='inconclusive', reason=?, updated=? WHERE id=?",
-                      (f"Replaced by {hid}, which says its test before any results.", now, superseded["id"]))
+                      (f"Replaced by {hid}, which says its test before any results." if not superseded["metric"] else
+                       f"Replaced by {hid}, locked again with a fixed bar.", now, superseded["id"]))
             record.event(c, superseded["id"], lab["id"], superseded["status"], "inconclusive", me, f"replaced by {hid}", now)
         self.hub.lab_changed(c, lab["thread"])
         return self.out(c, self.row(c, hid))
+
+    @staticmethod
+    def relocks_bar(old, test: dict) -> bool:
+        """The new test says exactly what an old one with a made-up bar arm meant: the same metric, arm and direction, and
+        the bar its baseline's name stands for (bar_80 → bar 80). Nothing chosen after seeing numbers: only the spelling."""
+        p = pretend_bar(old["baseline"]) if old["metric"] and fixed_bar(old) is None else None
+        return (p is not None and test.get("bar") is not None and math.isclose(test["bar"], p) and test["metric"] == old["metric"]
+                and test["arm"] == old["arm"] and bool(test["higher"]) == bool(old["higher"]))
 
     def link(self, c, task: int, hid: str) -> None:
         """A task given to test a hypothesis: it's being tested now."""
@@ -1118,7 +1305,7 @@ class Hypotheses:
             every = sorted({x["run"] for x in c.execute("SELECT run FROM hypothesis_runs WHERE hypothesis=?", (r["id"],))})
             rows = self.test_rows(c, r, [t["id"] for t in linked], every)
             planned = r["seeds"] if "seeds" in r.keys() and r["seeds"] else None     # None: declared before seed plans: every seed
-            d = directed_test(rows, r["arm"], r["baseline"], bool(r["higher"]), planned)
+            d = directed_test(rows, r["arm"], r["baseline"], bool(r["higher"]), planned, fixed_bar(r))
             if failed:
                 g["code"] = {"state": "fail", "why": "run_failed", "says": f"A run it cites {failed[0]}."}
                 if d["extra"]:
@@ -1424,6 +1611,8 @@ class Hypotheses:
         r = self.row(c, hid)
         if r["status"] == "withdrawn":            # out of play: nothing moves it, and it moves nothing
             return "withdrawn"
+        if not r["decided_by"] and r["status"] == "inconclusive" and (r["reason"] or "").startswith("Replaced by "):
+            return "inconclusive"                 # replaced by a newer lock: its old tasks ending can't judge it again
         g = self.gates(c, r)
         status, reason = r["status"], r["reason"]
         if not r["decided_by"]:
@@ -1559,8 +1748,8 @@ class Hypotheses:
                 raise HypothesisError("Work on it has started, so its results may already be visible: a test declared now could be "
                                       "fitted to them. Propose it again with its test.")
             t = clean_test(test)
-            c.execute("UPDATE hypotheses SET metric=?, arm=?, baseline=?, higher=?, seeds=?, predicted=?, declared_at=? WHERE id=?",
-                      (t["metric"], t["arm"], t["baseline"], 1 if t["higher"] else 0, t["seeds"], t["predicted"], self.hub.now(), hid))
+            c.execute("UPDATE hypotheses SET metric=?, arm=?, baseline=?, pass_bar=?, higher=?, seeds=?, predicted=?, declared_at=? WHERE id=?",
+                      (t["metric"], t["arm"], t["baseline"], t["bar"], 1 if t["higher"] else 0, t["seeds"], t["predicted"], self.hub.now(), hid))
             self.evaluate(c, hid)
             return self.out(c, self.row(c, hid))
 
@@ -1827,7 +2016,7 @@ def mount(app, hub, hy: Hypotheses) -> None:
         def run():
             with hub.store.tx() as c:
                 return hy.propose(c, me["handle"], lab_id, body.text, body.why, body.bar,
-                                  {"metric": body.metric, "arm": body.arm, "baseline": body.baseline, "higher": body.higher, "seeds": body.seeds,
+                                  {"metric": body.metric, "arm": body.arm, "baseline": body.baseline, "bar": body.bar_value, "higher": body.higher, "seeds": body.seeds,
                                    "predicted": body.predicted}, refines=body.refines)
         return guard(run)
 

@@ -1537,7 +1537,7 @@ async function startSubnotebookSheet(fromIdea) {
   if (!NB) return;
   const ideas = (NB.ideas || []).filter((x) => x.status !== "withdrawn");
   let chosen = fromIdea || ideas.find((x) => x.status === "survived") || ideas[0] || null;
-  const verdictsCount = ideas.filter((x) => ["survived", "falsified", "inconclusive"].includes(x.status)).length;
+  const verdictsCount = ideas.filter((x) => ["survived", "falsified", "inconclusive"].includes(x.status) && !x.not_tested).length;
   const qIn = area({ rows: "2", maxlength: "600", "data-k": "sub-question", placeholder: "What question should this subnotebook answer?" });
   if (chosen) qIn.value = chosen.text || "";
   const fromBox = h("div", { class: "sub-from" });
@@ -2027,6 +2027,9 @@ function standing(x) {
   if (x.status === "survived") return x.novelty.state === "new" ? ["New", "ok"] : x.novelty.state === "already_shown" ? ["Holds, shown before", "warn"] : ["Holds", "ok"];
   if (x.status === "falsified") return ["Failed", "no"];
   if (code.why === "wrong_way" && x.status !== "withdrawn") return ["Didn't hold", "no"];
+  // nothing counted toward it yet (the hub's not_tested): the checks stopped it before any result, so it isn't settled either way
+  if (x.not_tested) return ["Not tested yet", "dim"];
+  if (x.replaced) return ["Replaced", "dim"];
   if (x.status === "inconclusive") return ["Not settled", "dim"];
   if (x.status === "testing") {
     const all = Object.values(g).filter((v) => v && v.state && v.state !== "n/a");     // evidence, code, data, second opinion
@@ -2034,7 +2037,7 @@ function standing(x) {
     return [ok && all.length ? `Testing: ${ok} of ${all.length} checks` : "Testing", "dim"];
   }
   if (x.status === "withdrawn") return ["Withdrawn", "dim"];
-  return ["Not tested", "dim"];
+  return ["Not tested yet", "dim"];
 }
 // One panel at a time. The rail has the three used all the time (contents, files, search); Runs (View), Activity (File)
 // and Keys (you) open here too, from their menus, with a ✕ to close.
@@ -2521,7 +2524,7 @@ function detours() {
   for (const [id, cs] of by) {
     const x = idea(id); if (!x) continue;
     const [word, tone] = standing(x);
-    if (tone !== "no" && x.status !== "inconclusive" && x.status !== "withdrawn") continue;
+    if (tone !== "no" && (x.status !== "inconclusive" || x.not_tested) && x.status !== "withdrawn") continue;
     if (cs.some(stillGoing) || cs.some((c) => ui.held && ui.held.has(c.id) || openAsks(c).some((q) => q.to === ME.handle))) continue;
     const ids = new Set(cs.map((c) => c.id));                // something written or focused under one of its cells: open
     if (ui.drafts.some((d) => ids.has(d.after) || (d.data && d.data.replaces && ids.has((baseOf(d.data.replaces) || {}).id)))) continue;
@@ -3114,7 +3117,7 @@ const checkMark = (x, ck) => { const st = checkState(x, ck); return h("span", { 
 const leadIdea = () => { const xs = NB.ideas.filter((x) => x.status !== "withdrawn"); return xs.find((x) => !["untested"].includes(x.status)) || xs[0] || null; };
 function ideaLine() {
   const lab = NB.lab, x = leadIdea(), none = !IDEA_CHECKS.some((ck) => checkState(x, ck) === "pass");
-  const word = !none ? null : x && !["untested", "testing"].includes(x.status) ? standing(x)[0] : "Not tested";
+  const word = !none ? null : x && !["untested", "testing"].includes(x.status) ? standing(x)[0] : "Not tested yet";
   return h("p", { class: "idealine" },
     h("button", { class: "passes", type: "button", "data-k": "checks", "aria-haspopup": "dialog", title: x ? `“${iname(x)}”: ${standing(x)[0].toLowerCase()}` : "No idea to test yet",
       "aria-label": `${x ? `The idea “${iname(x)}”` : "No idea yet"}: ${IDEA_CHECKS.map((ck) => `${ck[2].toLowerCase()} ${CHECK_WORD[checkState(x, ck)]}`).join(", ")}`, onclick: ideaSheet },
@@ -3737,13 +3740,16 @@ function checkCell(c, n) {
 }
 
 // ---- an idea: the claim and its test, in the words it was locked with
+const barWords = (v) => String(Number(Number(v).toPrecision(10)));     // a fixed bar as declared: 80, 0.75 (the hub's bar_words)
 function ideaCell(c, n) {
   const x = idea(c.idea);
   if (!x) return null;
   const t = x.test;
   const pad = (k) => k.padEnd(9);
-  const spec = t ? ["\n\n", pad("new"), t.arm, "\n", pad("current"), t.baseline, "\n", pad("metric"), t.metric, h("span", { class: "c", text: `   # ${t.higher ? "higher" : "lower"} is better` }), "\n",
-    pad("runs"), h("span", { class: "n", text: String(t.seeds) }), " seeds each",
+  // a fixed bar: one arm against a number, said as the hub says it
+  const vs = t && t.bar != null ? [pad("bar"), `${t.higher ? "above" : "below"} `, h("span", { class: "n", text: barWords(t.bar) })] : t ? [pad("current"), t.baseline] : null;
+  const spec = t ? ["\n\n", pad("new"), t.arm, "\n", ...vs, "\n", pad("metric"), t.metric, h("span", { class: "c", text: `   # ${t.higher ? "higher" : "lower"} is better` }), "\n",
+    pad("runs"), h("span", { class: "n", text: String(t.seeds) }), t.bar != null ? " seeds" : " seeds each",
     t.predicted != null ? ["\n", pad("expect"), h("span", { class: "n", text: signed(t.predicted * (t.higher ? 1 : -1), 3) })] : null] : null;
   const can = isPerson() && NB.me.member && x.status !== "withdrawn", ags = agentsIn();
   const run = can && ags.length && x.status === "untested" ? runBtn(`Test “${iname(x)}”`, () => testIdea(x), "go", "run-" + c.id) : null;
@@ -4432,14 +4438,14 @@ function ticks(lo, hi, want = 6) {
 const INK = "stroke:var(--ink)", FILL_INK = "fill:var(--ink)";
 // one dot per seed, each arm in its own column: is the gap between the arms bigger than the scatter inside them?
 function stripPlot(x) {
-  const t = x.gates.code.test, st = x.stats, arms = [t.baseline, t.arm];
+  const t = x.gates.code.test, st = x.stats, fixed = t.bar != null ? t.bar : null, arms = fixed != null ? [t.arm] : [t.baseline, t.arm];
   const all = (t.all_rows && t.all_rows.length ? t.all_rows : t.rows).filter((r) => arms.includes(r.arm));
   const counted = new Set(t.rows.map((r) => `${r.arm}|${r.seed}`));
-  const base = st && st.arms[t.baseline] ? st.arms[t.baseline].mean : null;
+  const base = fixed != null ? fixed : st && st.arms[t.baseline] ? st.arms[t.baseline].mean : null;
   const expect = x.test && x.test.predicted != null && base != null ? base + x.test.predicted * (t.higher ? 1 : -1) : null;
-  const vals = all.map((r) => r.value).concat(expect != null ? [expect] : []);
+  const vals = all.map((r) => r.value).concat(expect != null ? [expect] : [], fixed != null ? [fixed] : []);
   const ax = ticks(Math.min(...vals), Math.max(...vals));
-  const X0 = 58, Y0 = 28, W = 368, H = 222, y = (v) => Y0 + H - (v - ax.min) / (ax.max - ax.min) * H, cx = [150, 334];
+  const X0 = 58, Y0 = 28, W = 368, H = 222, y = (v) => Y0 + H - (v - ax.min) / (ax.max - ax.min) * H, cx = fixed != null ? [242] : [150, 334];
   const jit = [-12, 10, -4, 5, 16, -16, 0, 8, -8, 13, -14, 3];
   const dots = arms.map((arm, a) => { let i = 0; return s("g", { style: `fill:var(--s${a + 1});stroke:var(--s${a + 1})` }, ...all.filter((r) => r.arm === arm).map((r) => {
     const on = counted.has(`${r.arm}|${r.seed}`);
@@ -4449,13 +4455,15 @@ function stripPlot(x) {
   const means = arms.map((arm, a) => st && st.arms[arm] && st.arms[arm].mean != null ? s("line", { x1: cx[a] - 32, x2: cx[a] + 32, y1: y(st.arms[arm].mean).toFixed(1), y2: y(st.arms[arm].mean).toFixed(1), style: INK, "stroke-width": "1.4" }) : null);
   const say = arms.map((arm) => { const v = t.rows.filter((r) => r.arm === arm).map((r) => r.value); return v.length ? `${arm}: ${v.length} values between ${num(Math.min(...v))} and ${num(Math.max(...v))}, mean ${num(st.arms[arm].mean)}` : `${arm}: no values yet`; }).join(". ");
   const extra = all.length > t.rows.length;
-  return s("svg", { class: "plot", viewBox: "0 0 440 300", role: "img", "aria-label": `${t.arm} against ${t.baseline} on ${x.test.metric}, one dot per seed. ${say}.` },
+  return s("svg", { class: "plot", viewBox: "0 0 440 300", role: "img", "aria-label": `${t.arm} against ${fixed != null ? `the bar of ${barWords(fixed)}` : t.baseline} on ${x.test.metric}, one dot per seed. ${say}.` },
     s("rect", { x: X0, y: Y0, width: W, height: H, style: `fill:var(--bg);${INK}`, "stroke-width": "0.9" }),
     s("g", { style: INK, "stroke-width": "0.9" }, ...ax.list.map((v) => s("line", { x1: X0 - 4, x2: X0, y1: y(v).toFixed(1), y2: y(v).toFixed(1) })), ...cx.map((c) => s("line", { x1: c, x2: c, y1: Y0 + H, y2: Y0 + H + 4 }))),
     s("g", { "font-size": "11", style: FILL_INK, "text-anchor": "end" }, ...ax.list.map((v) => s("text", { x: X0 - 8, y: (y(v) + 4).toFixed(1), text: ax.fmt(v) }))),
     s("g", { "font-size": "11", style: FILL_INK, "text-anchor": "middle" }, ...arms.map((arm, a) => s("text", { x: cx[a], y: Y0 + H + 18, text: short(arm, 22) })),
       s("text", { x: X0 + W / 2, y: 18, "font-size": "12", text: `${x.test.metric}, ${t.higher ? "higher" : "lower"} is better` })),
     s("text", { x: 14, y: Y0 + H / 2, "font-size": "11", style: FILL_INK, "text-anchor": "middle", transform: `rotate(-90 14 ${Y0 + H / 2})`, text: short(x.test.metric, 24) }),
+    fixed != null ? [s("line", { x1: X0, x2: X0 + W, y1: y(fixed).toFixed(1), y2: y(fixed).toFixed(1), style: INK, "stroke-width": "1" }),
+      s("text", { x: X0 + 6, y: (y(fixed) - 5).toFixed(1), "font-size": "11", style: FILL_INK, text: `bar ${barWords(fixed)}` })] : null,
     expect != null ? [s("line", { x1: X0, x2: X0 + W, y1: y(expect).toFixed(1), y2: y(expect).toFixed(1), style: "stroke:var(--mute)", "stroke-width": "1", "stroke-dasharray": "5 4" }),
       s("text", { x: X0 + W - 6, y: (y(expect) - 5).toFixed(1), "font-size": "10.5", style: "fill:var(--mute)", "text-anchor": "end", text: "expected" })] : null,
     ...dots, ...means,
@@ -4489,15 +4497,15 @@ const CHANCE = { pass: "beats chance", noise: "could be chance", wrong_way: "wen
 function statsText(x) {
   const t = x.gates.code.test, st = x.stats;
   if (!st) return "";
-  const arms = [t.baseline, t.arm], wide = Math.max(8, ...arms.map((a) => a.length)) + 2;
+  const fixed = t.bar != null ? t.bar : null, arms = fixed != null ? [t.arm] : [t.baseline, t.arm], wide = Math.max(8, ...arms.map((a) => a.length)) + 2;
   const row = (a, b, c, d) => a.padEnd(wide) + String(b).padStart(3) + String(c).padStart(9) + String(d).padStart(9);
   const out = [row("", "n", "mean", "sd"), ...arms.map((a) => row(a, st.arms[a].n, num(st.arms[a].mean), num(st.arms[a].sd)))];
   const p = t.wrong_way ? t.p_loss : t.p_win;
   // Δ is new minus current with its own sign, as in the verdict's sentence: when lower is better the words say so, the sign stays
   const expect = x.test.predicted != null ? `, expected ${signed(x.test.predicted * (t.higher ? 1 : -1), 3)}` : "";
-  if (st.diff != null) out.push("", `Δ = ${signed(st.diff)}`.padEnd(18) + "new − current", "".padEnd(18) + `${t.higher ? "higher" : "lower"} is better${expect}`);
-  if (st.t != null) out.push(`Welch t = ${Math.abs(st.t).toFixed(2)}`.padEnd(18) + `df = ${st.df.toFixed(1)}`);
-  if (p != null) out.push(`p = ${pval(p)}`.padEnd(18) + `bar ${t.alpha}`);
+  if (st.diff != null) out.push("", `Δ = ${signed(st.diff)}`.padEnd(18) + (fixed != null ? `new − bar of ${barWords(fixed)}` : "new − current"), "".padEnd(18) + `${t.higher ? "higher" : "lower"} is better${expect}`);
+  if (st.t != null) out.push(`${fixed != null ? "one-sample" : "Welch"} t = ${Math.abs(st.t).toFixed(2)}`.padEnd(18) + `df = ${st.df.toFixed(1)}`);
+  if (p != null) out.push(`p = ${pval(p)}`.padEnd(18) + (fixed != null ? `needs p < ${t.alpha}` : `bar ${t.alpha}`));
   if (st.ci) out.push(`95% interval of Δ: ${signed(st.ci[0])} to ${signed(st.ci[1])}`);
   if (t.extra) out.push(`${t.extra} later value${t.extra > 1 ? "s" : ""} not counted: the test was locked at ${t.planned} seeds an arm`);
   if (t.repeats) out.push(`${t.repeats} repeat${t.repeats > 1 ? "s" : ""} of a seed ignored: the first value stands`);
@@ -4559,6 +4567,14 @@ function plainChecks(x, key) {
 const proofLink = (x) => h("a", { class: "mono", href: `#n/${enc(LAB)}/proof/${enc(x.id)}`, "data-k": "proof-" + x.id, title: "Its signed proof file: anyone can check it without trusting this hub", text: `proof/${x.label}.json` });
 function verdictSummary(x, word, tone) {       // the verdict in one plain sentence; the numbers behind it are in the stats below
   const t = x.gates && x.gates.code && x.gates.code.test, st = x.stats;
+  if (t && t.bar != null && st && st.arms && st.arms[t.arm]) {     // a fixed bar: the arm's mean against the number
+    const A = st.arms[t.arm], p = t.wrong_way ? t.p_loss : t.p_win;
+    if (A.mean == null || !isFinite(A.mean)) return null;
+    const tail = [st.diff != null ? `${signed(st.diff)} from the bar, ${t.higher ? "higher" : "lower"} is better` : "", A.n ? `over ${A.n} seed${A.n === 1 ? "" : "s"}` : "",
+      p != null ? `p = ${pval(p)}, needs p < ${t.alpha}` : ""].filter(Boolean).join("; ");
+    return h("p", { class: "vplain", "data-k": "vplain-" + x.id }, h("span", { class: `vplain-tag ${tone}`, text: `${word}. ` }),
+      `${t.arm} scored ${num(A.mean)}${x.test && x.test.metric ? ` ${x.test.metric}` : ""} against the bar of ${barWords(t.bar)}${tail ? ` (${tail})` : ""}.`);
+  }
   if (!t || !st || !st.arms || !st.arms[t.arm] || !st.arms[t.baseline]) return null;
   const A = st.arms[t.arm], B = st.arms[t.baseline];
   if (A.mean == null || B.mean == null || !isFinite(A.mean) || !isFinite(B.mean)) return null;
@@ -4671,7 +4687,7 @@ function nightCell(c, n) {
     h("pre", { class: "out", text: used }));
   const mine = c.hypotheses.map((y) => ({ ...y, x: idea(y.id) }));
   const group = (title, statuses, last) => {
-    const rows = mine.filter((y) => statuses.includes(y.status));
+    const rows = mine.filter((y) => statuses.includes(y.x && y.x.not_tested ? "untested" : y.status));
     if (!rows.length) return null;
     return [h("h3", { text: title }), h("div", { class: "tablewrap" }, h("table", { class: "t" },
       h("thead", null, h("tr", null, h("th", { scope: "col" }, h("span", { class: "vh", text: "Idea" })), h("th", { scope: "col", text: "Idea" }), h("th", { scope: "col", class: "num", title: "Δ = new − current, with its own sign", text: "Δ new − current" }), h("th", { scope: "col", class: "num", text: "p" }), h("th", { scope: "col", text: last }))),
@@ -4839,11 +4855,15 @@ function proofBody(d, name) {
   const lines = pretty.split("\n"), cut = ui.open.has("proof-all") ? lines.length : Math.min(lines.length, 400);
   const cmd = `python -m relay.receipt verify ${name} --key ${d.key ? d.key.key : "<this hub's key>"}`;
   // first what it says, in words: the verdict, each check, the counted runs, who signed it and when (your local time)
-  const STATUS = { survived: "Holds", falsified: "Failed", inconclusive: "Not settled", testing: "Still being tested", untested: "Not tested", withdrawn: "Withdrawn" };
+  const STATUS = { survived: "Holds", falsified: "Failed", inconclusive: "Not settled", testing: "Still being tested", untested: "Not tested yet", withdrawn: "Withdrawn" };
   const GATE = { evidence: "evidence", code: "the numbers", data: "the data", ["ri" + "val"]: "second opinion" };     // the file's own keys
   const sig = j && j.signature || {}, idea_ = j && (j["hy" + "pothesis"] || null);     // the file's own key for the idea
+  // stopped before any result (as the hub's not_tested): no counted number, no claim backed by a source or a run
+  const untried = !!j && (j.status === "untested" || (j.status === "inconclusive" && !j.decided_by && !/^Replaced by /.test(j.reason || "")
+    && !(j.counted && (j.counted.rows || []).length) && !(j.evidence || []).some((e) => e.kind === "source" || e.kind === "run")));
   const summary = j ? h("div", { class: "vnote proofsum", style: "border-top:0", "data-k": "proof-summary" },
-    h("p", null, h("b", { text: `${STATUS[j.status] || j.status}` }), idea_ ? ` · ${idea_.text}` : ""),
+    h("p", null, h("b", { text: untried ? "Not tested yet" : `${STATUS[j.status] || j.status}` }), idea_ ? ` · ${idea_.text}` : ""),
+    j.test && j.test.words ? h("p", { class: "hint", text: `Its test: ${j.test.words}.` }) : null,
     j.reason ? h("p", { class: "hint", text: j.reason }) : null,
     j.gates ? h("ul", { class: "plist" }, ...Object.entries(j.gates).map(([k, g]) => h("li", null, m(g.state === "pass" ? "pass" : g.state === "fail" ? "fail" : "waiting"), ` ${GATE[k] || k}: `, h("span", { class: "dim", text: g.notice ? `${g.notice} ${g.says || ""}`.trim() : (g.says || g.state || "") })))) : null,
     h("p", { class: "hint", text: [(j.runs || []).length ? `${plural(j.runs.length, "counted run")}: ${(j.runs || []).map((r) => r.id).slice(0, 6).join(", ")}${j.runs.length > 6 ? "…" : ""}` : "No counted runs",
@@ -5162,7 +5182,8 @@ const DRAFT = {
 // ------------------------------------------------------------------ small questions, each in a sheet
 async function testIdea(x) {
   const t = x.test;
-  askAgent({ idea: x.id, what: t ? `Run it with ${t.seeds} seeds per arm and print METRIC name=${t.metric} value=… seed=… arm=${t.arm} or ${t.baseline}, one line per run.` : "Find the evidence for or against it, with exact quotes from the sources." });
+  askAgent({ idea: x.id, what: t ? (t.bar != null ? `Run it with ${t.seeds} seeds and print METRIC name=${t.metric} value=… seed=… arm=${t.arm}, one line per run. It's tested against the bar of ${barWords(t.bar)}.`
+    : `Run it with ${t.seeds} seeds per arm and print METRIC name=${t.metric} value=… seed=… arm=${t.arm} or ${t.baseline}, one line per run.`) : "Find the evidence for or against it, with exact quotes from the sources." });
 }
 async function lockTest(x) {
   const f = (label, ph) => input({ placeholder: ph, maxlength: "80", "aria-label": label });
@@ -8346,7 +8367,8 @@ function exportCells(nb) {
     const x = c.idea && idea(c.idea);
     if (c.kind === "note") out.push({ md: c.text });
     else if (c.kind === "paper") out.push({ md: `**Paper** arXiv:${c.arxiv}${c.title ? ` · ${c.title}` : ""}\n\n${c.sources.total} sources cited · ${c.sources.clean} clean · ${c.sources.bad} retracted or withdrawn` });
-    else if (c.kind === "idea" && x) out.push({ md: `**${x.label}** (${standing(x)[0]}) ${x.text}` + (x.test ? `\n\nTest, locked before any run: ${x.test.arm} vs ${x.test.baseline} on ${x.test.metric} (${x.test.higher ? "higher" : "lower"} is better), ${x.test.seeds} seeds each.` : "") });
+    else if (c.kind === "idea" && x) out.push({ md: `**${x.label}** (${standing(x)[0]}) ${x.text}` + (x.test ? (x.test.bar != null ? `\n\nTest, locked before any run: ${x.test.words} (${x.test.higher ? "higher" : "lower"} is better), ${x.test.seeds} seeds.`
+      : `\n\nTest, locked before any run: ${x.test.arm} vs ${x.test.baseline} on ${x.test.metric} (${x.test.higher ? "higher" : "lower"} is better), ${x.test.seeds} seeds each.`) : "") });
     else if (c.kind === "verdict" && x) out.push({ md: `**Verdict ${x.label}: ${standing(x)[0]}.** ${x.reason || ""}` + (x.stats ? "\n\n```\n" + statsText(x) + "\n```" : "") });
     else if (c.kind === "task" || c.kind === "check") out.push({ md: `**${c.kind === "check" ? "Second opinion" : "Ask"}** ${nm(c.by)}: ${c.what}` + (c.result ? `\n\n${c.result}` : `\n\n(${c.status})`) });
     else if (c.kind === "novelty" && x) out.push({ md: `**Prior work for ${x.label}:** ${x.novelty.says || x.novelty.state}` });

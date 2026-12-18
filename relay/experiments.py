@@ -936,6 +936,20 @@ class Experiments:
             twin = twin_paid_run(c, me, thread, mine, body.code, body.inputs, models, model_ids)
             if twin:
                 raise ExperimentError(twin_words(twin))
+            if c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_tasks'").fetchone():
+                from .tasks import handed_off
+                dup = handed_off(c, mine, me)
+                if mine is None and c.execute("SELECT 1 FROM agents WHERE handle=? AND role='agent'", (me,)).fetchone():
+                    # an agent that named no task: any open coordinating task of its in this lab whose handed-out work is
+                    # still open holds the run (it could be that task's), and it is told to name the task it is for
+                    for o in c.execute("SELECT id FROM lab_tasks WHERE lab=? AND owner=? AND status IN ('waiting','working') ORDER BY id",
+                                       (lab["id"], me)).fetchall():
+                        dup = handed_off(c, o["id"], me)
+                        if dup:
+                            dup += f" (This run named no task, and task {o['id']} is one of yours: name the task a run is for.)"
+                            break
+                if dup:
+                    raise ExperimentError(dup)
             if models and not cloud_ok:
                 raise ExperimentError("Model calls run only in the lab's cloud machine, where the hub keeps the keys out of the "
                                       "machine. " + ("Leave runner out: it goes to the cloud." if CLOUD_RUNNER in pool else

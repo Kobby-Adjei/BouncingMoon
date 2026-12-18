@@ -160,7 +160,7 @@ STOP_WORDS = {"wrong_way": "went the wrong way", "noise": "could be chance", "fe
               "flat": "had seeds that changed nothing", "run_failed": "rested on a failed run", "source": "were refuted by a source",
               "retracted": "cited a retracted paper", "check_failed": "failed a check", "no_support": "found no support",
               "broken": "had numbers too extreme to compare", "ungrouped": "had clips that didn't say their recording",
-              "declared_late": "had a test declared after a run"}
+              "declared_late": "had a test declared after a run", "pretend_bar": "counted rows for a made-up baseline arm"}
 
 
 def _stop_reason(h) -> str:

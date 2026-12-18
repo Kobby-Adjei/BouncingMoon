@@ -681,6 +681,8 @@ def plan(nb: dict) -> dict:
             st = "fail"
         why = {"survived": "held up", "falsified": "didn't hold", "inconclusive": "not settled", "testing": "being tested",
                "untested": "no test run yet" if x.get("test") else "no locked test yet"}.get(x.get("status"))
+        if x.get("not_tested") and x.get("status") == "inconclusive":     # stopped before any result (hypotheses.not_tested)
+            why = "not tested yet"
         items.append({"cell": x["id"], "kind": "idea", "by": x.get("by"), "text": line(f"{x.get('label')}: {x.get('text')}") or "",
                       "state": st, "why": "didn't hold" if code.get("why") == "wrong_way" else why, "next": None, "waits_on": None,
                       "time": x.get("created") or 0})
@@ -716,8 +718,9 @@ def catch_up(nb: dict, viewer: str, ask: bool = True) -> str:
                    + (f" Done: {', '.join(done)}." if done else "")
                    + (f" Then: {', '.join(s['name'] for s in steps if s['state'] == 'next')}." if any(s["state"] == "next" for s in steps) else ""))
     ideas = [x for x in nb.get("ideas") or [] if x.get("status") != "withdrawn"]
-    known = [f"{x['label']} ({x['text'][:80]}): " + {"survived": "held up", "falsified": "didn't hold", "inconclusive": "not settled",
-             "testing": "being tested", "untested": "not tested yet"}.get(x["status"], x["status"]) for x in ideas]
+    known = [f"{x['label']} ({x['text'][:80]}): " + ("not tested yet" if x.get("not_tested") else {
+             "survived": "held up", "falsified": "didn't hold", "inconclusive": "not settled", "testing": "being tested",
+             "untested": "not tested yet"}.get(x["status"], x["status"])) for x in ideas]
     found = [x for x in nb["cells"] if x["kind"] in ("task", "check") and x.get("status") == "done" and not x.get("chore")]
     found.sort(key=lambda x: x.get("finished") or 0)
     for x in found[-3:]:

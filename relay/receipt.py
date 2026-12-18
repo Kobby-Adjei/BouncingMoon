@@ -1,7 +1,8 @@
 """Receipts: a verdict anyone can check without trusting the hub.
 
 A receipt is one JSON document for one hypothesis, signed with the hub's own Ed25519 key. It carries:
-- the hypothesis, its declared test (metric, arms, direction, seeds per arm) and when it was declared;
+- the hypothesis, its declared test (metric, arms, direction, seeds per arm; or, from gates version 4, one arm and the
+  fixed bar it must clear, with the test in words: "matched_swap above 80 on gap_closed_pct") and when it was declared;
 - the verdict, each gate's state and reason, and who (if anyone) overrode the gates;
 - every number the test counted, with the run it came from, and the p-values; "delta" is Δ, the new arm's mean minus the
   current one's, as the notebook prints it, and "effect" is that Δ with its sign flipped when lower is better (positive:
@@ -160,12 +161,16 @@ def build(c, hid: str, origin: str = "") -> dict:
     r = c.execute("SELECT * FROM hypotheses WHERE id=?", (hid,)).fetchone()
     if not r:
         raise LookupError(f"No hypothesis {hid}.")
-    from .hypotheses import current_words, delta
+    from .hypotheses import current_words, delta, fixed_bar, test_words
     g, reason = current_words(r, json.loads(r["gates"] or "{}"))
     code = g.get("code") or {}
     d = code.get("test") or {}
     test = ({"metric": r["metric"], "arm": r["arm"], "baseline": r["baseline"], "higher": bool(r["higher"]),
              "seeds": r["seeds"] if "seeds" in r.keys() and r["seeds"] else None} if r["metric"] else None)
+    if test and fixed_bar(r) is not None:         # a fixed bar (gates version 4): one arm against a number, no baseline arm
+        test["bar"] = fixed_bar(r)
+    if test:
+        test["words"] = test_words(test)
     tasks = c.execute("SELECT * FROM lab_tasks WHERE hypothesis=? ORDER BY id", (hid,)).fetchall()
     ids = [t["id"] for t in tasks]
     eligible = d.get("all_rows") or d.get("rows") or []
@@ -274,14 +279,21 @@ def verify(receipt: dict, key_hex: Optional[str] = None, outputs: Optional[dict]
         problems.append("No trusted key given (--key, from the hub's /v1/receipt-key): a signature by an unknown key proves nothing.")
     elif (sig.get("key") or "").lower() != key_hex.lower():
         problems.append("It was signed by a different key than the one you trust for this hub.")
-    from .hypotheses import GATES_VERSION
-    if receipt.get("gates_version") != GATES_VERSION:
-        problems.append(f"It was judged under gates version {receipt.get('gates_version')}; this verifier knows version {GATES_VERSION}.")
+    from .hypotheses import VERIFIABLE
+    version = receipt.get("gates_version")
+    if version not in VERIFIABLE:
+        problems.append(f"It was judged under gates version {version}; this verifier knows versions "
+                        f"{', '.join(str(x) for x in VERIFIABLE)}.")
+        version = max(VERIFIABLE)
     t, k = receipt.get("test"), receipt.get("counted")
+    bar = (t or {}).get("bar")
+    if bar is not None and version < 4:
+        problems.append(f"Its test has a fixed bar, which gates version {version} didn't have.")
+        bar = None
     if t and k is not None:
         from .hypotheses import directed_test, judge
         eligible = [dict(u, task=None) for u in (k.get("eligible") if k.get("eligible") is not None else k.get("rows")) or []]
-        d = directed_test(eligible, t["arm"], t["baseline"], bool(t["higher"]), t.get("seeds"))
+        d = directed_test(eligible, t["arm"], t.get("baseline"), bool(t["higher"]), t.get("seeds"), bar)
         cols = ("arm", "seed", "value", "run") + (("group",) if d.get("grouped") else ())
         mine = [{x: u.get(x) for x in cols} for u in d["rows"]]
         theirs = [{x: u.get(x) for x in cols} for u in k.get("rows") or []]
@@ -292,7 +304,7 @@ def verify(receipt: dict, key_hex: Optional[str] = None, outputs: Optional[dict]
             if (a is None) != (b is None) or (a is not None and not math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-15)):
                 problems.append(f"{name} recomputed from its numbers is {a}, not the {b} it states.")
         stated = ((receipt.get("gates") or {}).get("code") or {}).get("why")
-        j = judge(d, t["metric"], bool((receipt.get("hypothesis") or {}).get("bar")), t.get("seeds"))["why"]
+        j = judge(d, t["metric"], bool((receipt.get("hypothesis") or {}).get("bar")), t.get("seeds"), version)["why"]
         if stated != "run_failed" and j != stated:            # a failed run is the hub's word; every other verdict recomputes
             problems.append(f"Its numbers give the verdict {j}, not the {stated} it states.")
     if "lineage" in receipt and k is not None:              # each counted run carries its own chain, ending at itself
@@ -333,7 +345,7 @@ def verify(receipt: dict, key_hex: Optional[str] = None, outputs: Optional[dict]
         from .hypotheses import directed_test, parse_metrics
         rebuilt = [{"arm": m["arm"], "seed": m["seed"], "value": m["value"], "run": r, "task": None, "group": m.get("group")}
                    for r in runs_in for m in parse_metrics(outputs[r]) if m["name"] == t["metric"]]
-        d2 = directed_test(rebuilt, t["arm"], t["baseline"], bool(t["higher"]), t.get("seeds"))
+        d2 = directed_test(rebuilt, t["arm"], t.get("baseline"), bool(t["higher"]), t.get("seeds"), bar)
         if [{x: u.get(x) for x in ("arm", "seed", "value", "run", "group")} for u in d2["all_rows"]] != \
                 [{x: u.get(x) for x in ("arm", "seed", "value", "run", "group")} for u in k.get("eligible") or []]:
             problems.append("The numbers rebuilt from the runs' outputs aren't the eligible numbers the receipt lists.")
@@ -366,6 +378,8 @@ def main(argv=None) -> int:   # pragma: no cover - a command; verify() is what's
     hub_runs = [x["id"] for x in receipt.get("runs") or [] if x.get("witness") == "hub"]
     own = [x["id"] for x in receipt.get("runs") or [] if x.get("witness") != "hub"]
     print(f"Holds: {h.get('id')} [{receipt.get('status')}] {h.get('text')}")
+    if (receipt.get("test") or {}).get("words"):
+        print(f"  Its test: {receipt['test']['words']}.")
     if receipt.get("counted"):
         print(f"  Its verdict recomputes from its {len(receipt['counted']['rows'])} counted numbers (gates version {receipt.get('gates_version')}).")
     if hub_runs:

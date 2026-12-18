@@ -1445,7 +1445,7 @@ def test_needs_you_is_one_row_per_decision_and_the_question_says_where_its_idea_
     # under the question
     line = cut("function ideaLine() {", "function ideaSheet() {")
     assert 'const IDEA_CHECKS = [["evidence", "quote", "Evidence", (g) => g.evidence], ["code", "code", "Code", (g) => g.code], ["data", "data", "Data", (g) => g.data], ["second", "eye", "Second opinion", (g) => g.rival]];' in js
-    assert '"Not tested"' in line
+    assert '"Not tested yet"' in line
     assert 'class: "labeled-check" }, checkMark(x, ck), h("span", { text: ck[2] })' in line
     assert "onclick: stepsSheet }, `Step ${lab.step + 1} of ${lab.steps.length}`)" in line
     for icon in ("quote", "data", "eye", "pin"):

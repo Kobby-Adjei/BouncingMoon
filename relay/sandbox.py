@@ -976,6 +976,10 @@ class Cloud:
             why = halted(c, lab["id"], task)          # read now: Stop everything may have come since the lab was read
             if why:
                 raise SandboxError(why)
+            from .tasks import handed_off             # a coordinating task doesn't run the job it handed to another member
+            why = handed_off(c, task, me)
+            if why:
+                raise SandboxError(why)
             left = TASK_SECONDS - self.used(c, task)
             lab_left = self.lab_left(c, lab)
             nights = getattr(hub, "nights", None)

@@ -83,11 +83,11 @@ def _t_crit(df: float, p: float = 0.025) -> Optional[float]:
 def stats(test: Optional[dict]) -> Optional[dict]:
     """What the verdict cell prints, from the rows the code gate counted: per arm n, mean and sd; the difference
     (arm minus baseline) with Welch's t, its degrees of freedom and a 95% interval. None before any number is in."""
-    from .hypotheses import welch
+    from .hypotheses import one_sample, welch
     if not test or not test.get("rows"):
         return None
-    arm, base = test["arm"], test["baseline"]
-    vals = {a: [r["value"] for r in test["rows"] if r["arm"] == a] for a in (arm, base)}
+    arm, base, bar = test["arm"], test.get("baseline"), test.get("bar")
+    vals = {a: [r["value"] for r in test["rows"] if r["arm"] == a] for a in ((arm,) if bar is not None else (arm, base))}
     arms = {}
     for a, v in vals.items():
         try:
@@ -95,6 +95,23 @@ def stats(test: Optional[dict]) -> Optional[dict]:
         except (statistics.StatisticsError, OverflowError, ValueError):
             arms[a] = {"n": len(v), "mean": None, "sd": None}
     out = {"arms": arms, "diff": None, "t": None, "df": None, "ci": None}
+    if bar is not None:                              # a fixed bar: the arm's mean minus the bar, a one-sample t and its interval
+        out["bar"] = bar
+        if arms[arm]["mean"] is None:
+            return out
+        diff = arms[arm]["mean"] - bar
+        out["diff"] = diff if math.isfinite(diff) else None
+        w = one_sample(vals[arm], bar)
+        if w and not w.get("flat") and out["diff"] is not None:
+            out["t"], out["df"] = w["t"], w["df"]
+            try:
+                se = arms[arm]["sd"] / math.sqrt(arms[arm]["n"])
+                k = _t_crit(w["df"])
+                if k is not None and math.isfinite(se):
+                    out["ci"] = [diff - k * se, diff + k * se]
+            except (TypeError, ValueError, OverflowError, ZeroDivisionError):
+                pass
+        return out
     if arms[arm]["mean"] is None or arms[base]["mean"] is None:
         return out
     diff = arms[arm]["mean"] - arms[base]["mean"]
@@ -602,7 +619,11 @@ def _metric(rows: list, test: Optional[dict]) -> Optional[str]:
     def mean(name, arm=None):
         v = [val for (n, a, _), val in first.items() if n == name and (arm is None or a == arm)]
         return sum(v) / len(v) if v else None
-    if test and test.get("metric"):
+    if test and test.get("metric") and test.get("bar") is not None:     # a fixed bar: the arm's mean against the bar
+        a = mean(test["metric"], test["arm"])
+        if a is not None:
+            return f"Δ {signed(a - test['bar'])}"
+    elif test and test.get("metric"):
         a, b = mean(test["metric"], test["arm"]), mean(test["metric"], test["baseline"])
         if a is not None and b is not None:
             return f"Δ {signed(a - b)}"
