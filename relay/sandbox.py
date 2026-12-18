@@ -856,7 +856,7 @@ class Cloud:
         older commit, or only part of, is cleared and copied in again. `cell`: how many cells the box ran before this
         one, kept with each file and each clearing, so Run again does the same at the same point. Returns the files
         that went in; state["short"] names the models that didn't, or not all of them."""
-        from .datasources import model_folder, safe_path
+        from .datasources import code_names_model, model_folder, safe_path
         dc = getattr(self.hub, "datachecks", None)
         state["short"] = []
         if not dc or not code or not lab:
@@ -867,7 +867,7 @@ class Cloud:
         out = []
         for repo, mdl in models.items():
             folder = model_folder(repo)
-            if not (folder in code or repo in code):
+            if not code_names_model(code, repo):
                 continue
             have = held.get(folder)
             if have and have["commit"] == mdl["commit"] and have["complete"]:

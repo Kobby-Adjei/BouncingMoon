@@ -924,3 +924,27 @@ def test_a_run_that_asks_for_the_internet_only_for_a_model_gets_the_model_and_ru
         lab = cx.execute("SELECT * FROM labs WHERE id=?", (labx["id"],)).fetchone()
         assert ex.loads_lab_model(cx, lab, {"code": 'from_pretrained("data/models/acme--tiny-clap")'})
         assert not ex.loads_lab_model(cx, lab, {"code": "# models go in data/models/<id>\n"})
+
+
+def test_a_model_named_in_pieces_still_goes_in_and_one_not_named_is_said_at_proposal(board, net):
+    """The lab's GPT-2 runs: code built the folder as 'data/models/stanford-crfm--' + name, the hub didn't see the model
+    named, and three runs failed at loading. Owner and name both in the code now count; and a run that loads models but
+    doesn't name one of the lab's hears it when it is proposed, not from a failed run."""
+    from relay.datasources import code_names_model
+    assert code_names_model("P = 'data/models/stanford-crfm--' + v\nNAMES = ['alias-gpt2-small-x21']", "stanford-crfm/alias-gpt2-small-x21")
+    assert code_names_model("from_pretrained('data/models/acme--tiny-clap')", "acme/tiny-clap")
+    assert not code_names_model("print('acme rules')", "acme/tiny-clap")
+    assert not code_names_model("x = 'acme--' + 'gpt'", "acme/gpt")                 # a short name alone is too loose
+    c, app, kobby, labx = board
+    net.routes = model_routes()
+    cloud(c, kobby, labx)
+    n = give(app, labx["id"], "claude", "Get CLAP.")
+    app.state.hosted.call("claude", row(labx), "fetch_model", {"id": "acme/tiny-clap"}, n)
+    r = run(app, labx, n, "import os\nNAME = 'tiny-clap'\nd = 'data/models/acme--' + NAME\nprint(sorted(os.listdir(d)))")
+    assert "config.json" in r and "model.safetensors" in r, r
+    said = app.state.hosted.call("claude", row(labx), "run_experiment", {"lab": labx["id"], "title": "Load it", "code":
+                                 "import os\nprint(os.listdir('data/models'))"}, n)
+    assert "doesn't name acme--tiny-clap" in said and "data/models/acme--tiny-clap" in said, said
+    said = app.state.hosted.call("claude", row(labx), "run_experiment", {"lab": labx["id"], "title": "Load it by name", "code":
+                                 "import os\nprint(os.listdir('data/models/acme--tiny-clap'))"}, n)
+    assert "Careful" not in said, said
