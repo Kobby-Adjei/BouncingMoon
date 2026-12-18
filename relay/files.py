@@ -1,6 +1,7 @@
 """Files: what a lab keeps. The documents people add, what agents write, the datasets they bring in, what runs produce.
 
-A file's bytes are stored once, by their sha256, beside the hub's other blobs. The hub reads each file once, when
+A file's bytes are stored once, by their sha256: on this disk, or in R2 when it's set up (blobstore.py, the one place
+that reads, writes and deletes them). The hub reads each file once, when
 it arrives, so no agent has to:
   document  a PDF, a Word or PowerPoint file, text, a table, code: its text is pulled out, so agents read it
             (lab_files, read_file) and the lab's search finds it
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+from contextlib import contextmanager
 import hmac
 import html
 import json
@@ -31,10 +33,10 @@ import uuid
 from contextlib import contextmanager
 from typing import Callable, Optional
 
-from fastapi import Depends, HTTPException
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import Depends, HTTPException, Request
+from fastapi.responses import FileResponse, Response, StreamingResponse
 
-from . import remote
+from . import blobstore, remote
 
 LINK_SECONDS = 7 * 86400          # a signed link to a file's bytes works this long (a runner fetching a run's inputs)
 PREVIEW_PX = 1568                 # the longest side of an image an agent looks at
@@ -56,6 +58,10 @@ CREATE INDEX IF NOT EXISTS media_queue ON media(status, created);
 
 class FileError(Exception):
     """Something the person or agent can act on, in plain words."""
+
+
+class StoreDown(FileError, blobstore.StoreDown):
+    """The file store (R2) didn't answer: try again later."""
 
 
 def size_text(n: int) -> str:
@@ -289,6 +295,7 @@ def excerpt(text: str, n: int = 300) -> str:
 
 
 KEEP_FREE = float(os.environ.get("RELAY_KEEP_FREE", 0.15))     # new files stop when less than this share is free
+SPOOL_FREE = float(os.environ.get("RELAY_SPOOL_FREE", 0.05))   # with R2: files only pass through this disk, down to this
 
 
 def disk(path: str) -> tuple:
@@ -312,8 +319,13 @@ def _sha256_of(path: str) -> str:
 
 class Files:
     def __init__(self, store, secret: str, threads: bool = True, public_url: Optional[str] = None,
-                 now: Callable[[], float] = time.time, log=print, idle_seconds: float = 300):
+                 now: Callable[[], float] = time.time, log=print, idle_seconds: float = 300,
+                 blobs: Optional[blobstore.BlobStore] = None):
         self.store, self.threads = store, threads
+        self.coming, self._coming_mu = 0, threading.Lock()      # upload bytes promised, not yet on disk
+        # where the bytes live (this disk, or R2 when it's set up): every read, write and delete of them goes through it
+        self.blobs = blobs or blobstore.BlobStore.from_env(store, room=lambda n, keep=None: room(store.dir, n, keep),
+                                                           spool_keep=SPOOL_FREE, log=log)
         self.key = hashlib.sha256(b"relay-media-links:" + secret.encode()).digest()
         self.old_keys: list = []
         self.now, self.log, self.idle = now, log, idle_seconds
@@ -397,10 +409,8 @@ class Files:
         someone else also has (an upload of theirs, another lab's import) never sees their name, maker or record.
         `meta`: what to keep with it (its sha256). (artifact id, size)."""
         aid = "imp_" + uuid.uuid4().hex
-        dest = self.store.blob_path(aid)
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        shutil.move(path, dest)
-        size = os.path.getsize(dest)
+        size = os.path.getsize(path)
+        self.keep_file(aid, path, (meta or {}).get("sha256"))
         self._import_row(aid, name, by, mime, size, meta or {})
         return aid, size
 
@@ -410,17 +420,10 @@ class Files:
         keep_import. The bytes aren't copied: the new file is a second name for them on disk (a hard link), so each
         import can be forgotten on its own and the bytes go only when the last does. None when they're gone.
         Also an upload of bytes someone else uploaded first (`kind`, `parent`: the upload's own)."""
-        src = self.blob(artifact)
-        if not src:
-            return None
         aid = "imp_" + uuid.uuid4().hex
-        dest = self.store.blob_path(aid)
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        try:
-            os.link(src, dest)
-        except OSError:                              # a disk without hard links: a copy
-            shutil.copyfile(src, dest)
-        self._import_row(aid, name, by, mime, os.path.getsize(dest), meta or {}, kind, parent)
+        if not artifact or not self.blobs.alias(aid, artifact):   # on disk a hard link; in R2 one more name for the object
+            return None
+        self._import_row(aid, name, by, mime, self.blobs.size(aid) or 0, meta or {}, kind, parent)
         return aid
 
     def keep_pointer(self, name: str, by: str, mime: str, ptr: dict) -> tuple:
@@ -432,6 +435,15 @@ class Files:
                          kind=remote.KIND)
         return aid, ptr["size"]
 
+    def keep_file(self, aid: str, path: str, sha: Optional[str] = None) -> None:
+        """The bytes at `path` (a work file: gone afterwards) kept as `aid`'s, here or in R2 (blobstore.py)."""
+        try:
+            self.blobs.put_file(aid, path, sha)
+        except blobstore.Mismatch as e:
+            raise FileError(str(e)) from None
+        except blobstore.StoreDown as e:
+            raise StoreDown(str(e)) from None
+
     def _store(self, path: str, name: str, by: str, parent: Optional[str], kind: str, mime: str) -> tuple:
         h, size = hashlib.sha256(), 0
         with open(path, "rb") as f:
@@ -439,12 +451,7 @@ class Files:
                 h.update(chunk)
                 size += len(chunk)
         aid = h.hexdigest()
-        dest = self.store.blob_path(aid)
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        if os.path.exists(dest):
-            os.remove(path)
-        else:
-            shutil.move(path, dest)
+        self.keep_file(aid, path, aid)
         with self.store.tx() as c:
             c.execute("INSERT OR IGNORE INTO artifacts(id,name,mime,size,created_by,created,meta,parent,kind)"
                       " VALUES (?,?,?,?,?,?,?,?,?)", (aid, safe_name(name), mime, size, by, self.now(), "{}", parent, kind))
@@ -536,10 +543,12 @@ class Files:
             raise FileError("Only the one who added it can remove it.")
 
     def blob(self, artifact: Optional[str]) -> Optional[str]:
-        if not artifact:
-            return None
-        p = self.store.blob_path(artifact)
-        return p if os.path.exists(p) else None
+        """A path on this disk with a stored file's bytes (for one kept in R2: a checked copy), or None. StoreDown when
+        R2 keeps them but doesn't answer."""
+        try:
+            return self.blobs.local(artifact)
+        except blobstore.StoreDown as e:
+            raise StoreDown(str(e)) from None
 
     def pointer(self, artifact: Optional[str]) -> Optional[dict]:
         """Where a stored file's bytes are when they aren't on this disk (a model's weights on Hugging Face), or None."""
@@ -678,10 +687,36 @@ class Files:
         p = self.blob((self.get(mid)["digest"] or {}).get("text"))
         return open(p, encoding="utf-8", errors="replace").read() if p else ""
 
+    def has_room(self, nbytes: int) -> bool:
+        """Whether new files of `nbytes` fit without leaving the disk under KEEP_FREE free: the database lives on the
+        same disk, and a full one stops everything. With R2 the bytes only pass through here, so down to SPOOL_FREE."""
+        return room(self.store.dir, nbytes + self.coming, SPOOL_FREE if self.blobs.bucket else None)
+
+    @contextmanager
+    def arriving(self, nbytes: int):
+        """Bytes an upload says it will send, held against the room until they've been written (see has_room), so
+        uploads at the same time can't each pass the check and fill the disk together. `.got(n)` as they land."""
+        with self._coming_mu:
+            if not room(self.store.dir, nbytes + self.coming, SPOOL_FREE if self.blobs.bucket else None):
+                raise FileError("The hub is nearly full. Ask its owner to make room, then try again.")
+            self.coming += nbytes
+        left = [nbytes]
+
+        class _Got:
+            def got(_, n: int) -> None:
+                take = min(n, left[0])
+                if take:
+                    with self._coming_mu:
+                        self.coming -= take
+                    left[0] -= take
+        try:
+            yield _Got()
+        finally:
+            with self._coming_mu:
+                self.coming -= left[0]
+
     def room_for(self, nbytes: int) -> None:
-        """Refuse new files that would leave the disk under KEEP_FREE free: the database lives on the same
-        disk, and a full one stops everything."""
-        if not room(self.store.dir, nbytes):
+        if not self.has_room(nbytes):
             raise FileError("The hub is nearly full. Ask its owner to make room, then try again.")
 
     # ------------------------------------------------------------ forgetting
@@ -712,13 +747,7 @@ class Files:
         """Delete stored bytes nothing refers to any more (the same bytes may be shared: they're stored once)."""
         with self.store.ro() as c:
             gone = [a for a in set(aids) if a and not self._in_use(c, a)]
-        n = 0
-        for a in gone:
-            p = self.store.blob_path(a)
-            if os.path.exists(p):
-                os.remove(p)
-                n += 1
-        return n
+        return sum(1 for a in gone if self.blobs.delete(a))
 
     def erase(self, handles: list) -> int:
         """Everything these handles added, gone: each file keeps only a 'removed' stub (no name, no text, no
@@ -739,6 +768,10 @@ class Files:
     def tidy(self, older_than: float = 2 * 86400) -> int:
         """Housekeeping: work files left behind by a restart. Never touches anything someone added."""
         n, cutoff = 0, self.now() - older_than
+        try:
+            n += self.blobs.trim()                 # copies of R2 files not used lately
+        except OSError:
+            pass
         for name in os.listdir(self.tmp) if os.path.isdir(self.tmp) else []:
             p = os.path.join(self.tmp, name)
             if name.startswith("work_") and os.path.getmtime(p) < cutoff:
@@ -850,7 +883,9 @@ class Files:
             self._set(mid, status="ready", stage=None, kind="file", mime=(a and a["mime"]) or "application/octet-stream",
                       size=ptr["size"], digest=json.dumps({"note": "kept as a download"}))
             return
-        src = self.store.blob_path(artifact)
+        src = self.blob(artifact)
+        if not src:
+            raise FileError("This file has no content on the hub.")
         self._set(mid, stage="checking")
         info = sniff(src)
         self._set(mid, kind=info["kind"], mime=info["mime"], size=os.path.getsize(src))
@@ -892,7 +927,7 @@ class Files:
             clean_id = self._keep(clean, clean_name, by, None, "image", clean_mime)
         d = {"width": w, "height": h, "stripped": True, "exact_pixels": exact is not None}
         self._set(mid, status="ready", stage=None, digest=json.dumps(d), artifact=clean_id,
-                  mime="image/png" if png else "image/jpeg", size=os.path.getsize(self.store.blob_path(clean_id)),
+                  mime="image/png" if png else "image/jpeg", size=self.blobs.size(clean_id),
                   preview=self._keep(prev, "preview.jpg", by, clean_id, "preview", "image/jpeg"))
         if clean_id != artifact:
             self._forget_original(artifact)
@@ -905,10 +940,7 @@ class Files:
             if not a or a["kind"] != "upload" or used:
                 return
             c.execute("DELETE FROM artifacts WHERE id=?", (artifact,))
-        try:
-            os.remove(self.store.blob_path(artifact))
-        except OSError:
-            pass
+        self.blobs.delete(artifact)
 
     def _other(self, mid, by, src, work, artifact) -> None:
         self._set(mid, stage="reading")
@@ -934,15 +966,67 @@ HEADERS = {"Content-Security-Policy": "default-src 'none'; frame-ancestors 'none
            "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "no-referrer", "Cache-Control": "private, max-age=3600"}
 
 
-def send(files: Files, r, inline: bool = False, busy: int = 503):
+def _range(header: Optional[str], size: int):
+    """(start, end) inclusive from a Range header asking for one range; None for the whole file; 'bad' when it can't
+    be met. Several ranges at once get the whole file, as HTTP allows."""
+    m = re.fullmatch(r"\s*bytes\s*=\s*(\d*)\s*-\s*(\d*)\s*", header or "")
+    if not m or (not m.group(1) and not m.group(2)):
+        return None
+    if not m.group(1):                                  # the last n bytes
+        n = int(m.group(2))
+        return (max(0, size - n), size - 1) if n and size else "bad"
+    start = int(m.group(1))
+    end = min(int(m.group(2)), size - 1) if m.group(2) else size - 1
+    return (start, end) if start <= end and start < size else "bad"
+
+
+def serve_blob(files: Files, aid: Optional[str], request: Optional[Request], media_type: str,
+               filename: Optional[str] = None, disposition: str = "attachment", headers: Optional[dict] = None):
+    """A stored file's bytes as an answer: from this disk as it always was, or streamed from R2 in bounded chunks with
+    the same headers (and Range, as a file here gets). 404 when there are none; 503 in plain words when R2 doesn't answer."""
+    if not aid:
+        raise HTTPException(404, "not found")
+    where = files.blobs.where(aid)
+    if where == "disk":
+        return FileResponse(files.blobs.path(aid), media_type=media_type, filename=filename,
+                            content_disposition_type=disposition, headers=headers)
+    if where is None:
+        raise HTTPException(404, "not found")
+    copy = files.blobs.cached(aid)                   # kept in R2, with a copy here from a moment ago: no trip to R2
+    if copy:
+        return FileResponse(copy, media_type=media_type, filename=filename, content_disposition_type=disposition,
+                            headers=headers)
+    size = files.blobs.size(aid) or 0
+    h = {**(headers or {}), "Accept-Ranges": "bytes"}
+    if filename is not None:
+        q = urllib.parse.quote(filename)
+        h["Content-Disposition"] = (f"{disposition}; filename*=utf-8''{q}" if q != filename
+                                    else f'{disposition}; filename="{filename}"')
+    want = _range(request.headers.get("range") if request is not None else None, size)
+    if want == "bad":
+        return Response(status_code=416, headers={**h, "Content-Range": f"bytes */{size}"})
+    start, end = want or (None, None)
+    try:
+        chunks = files.blobs.reader(aid, start, end)
+    except blobstore.StoreDown as e:
+        raise HTTPException(503, str(e)) from None
+    if chunks is None:
+        raise HTTPException(404, "not found")
+    if want:
+        h.update({"Content-Range": f"bytes {start}-{end}/{size}", "Content-Length": str(end - start + 1)})
+        return StreamingResponse(chunks, status_code=206, media_type=media_type, headers=h)
+    h["Content-Length"] = str(size)
+    return StreamingResponse(chunks, media_type=media_type, headers=h)
+
+
+def send(files: Files, r, inline: bool = False, request: Optional[Request] = None, busy: int = 503):
     """A file's own bytes (a photo: the copy without location data). Pictures carry their real type; anything
     else is a plain download, never shown inline: a file could be a web page. A file kept at its source (a model's
     weights on Hugging Face) is streamed from there and checked on the way (send_remote); `busy`: the status when its
     source doesn't answer (a runner waits and asks again on 409)."""
     if r["status"] not in ("ready", "failed") and r["kind"] in (None, "image"):
         raise HTTPException(409, "Still being read. Try again in a moment.")
-    path = files.blob(r["artifact"])
-    if not path:
+    if not files.blobs.exists(r["artifact"]):
         ptr = files.pointer(r["artifact"])
         if ptr:
             return send_remote(ptr, r["name"] or "file", busy)
@@ -951,9 +1035,9 @@ def send(files: Files, r, inline: bool = False, busy: int = 503):
         a = c.execute("SELECT mime, meta FROM artifacts WHERE id=?", (r["artifact"],)).fetchone()
     mime = (a and a["mime"]) or r["mime"] or ""
     shown = inline and mime in EXACT_TYPES
-    return FileResponse(path, media_type=mime if mime in EXACT_TYPES else "application/octet-stream",
-                        filename=r["name"] or "file", content_disposition_type="inline" if shown else "attachment",
-                        headers={**HEADERS, **digest_header(r["artifact"], a["meta"] if a else None)})
+    return serve_blob(files, r["artifact"], request, mime if mime in EXACT_TYPES else "application/octet-stream",
+                      filename=r["name"] or "file", disposition="inline" if shown else "attachment",
+                      headers={**HEADERS, **digest_header(r["artifact"], a["meta"] if a else None)})
 
 
 def send_remote(ptr: dict, name: str, busy: int = 503) -> StreamingResponse:
@@ -1006,19 +1090,17 @@ def mount(app, hub, files: Files) -> None:
         return m
 
     @app.get("/files/{mid}/original")
-    def get_original(mid: str, inline: bool = False, me: dict = Depends(auth)):
+    def get_original(mid: str, request: Request, inline: bool = False, me: dict = Depends(auth)):
         guard(files.check_access, member(me), mid)
-        return send(files, files.row(mid), inline)
+        return send(files, files.row(mid), inline, request)
 
     @app.get("/files/{mid}/preview")
     def get_preview(mid: str, me: dict = Depends(auth)):
         """The picture an agent looks at, for a person: an image scaled down, or a document's first page."""
         guard(files.check_access, member(me), mid)
         r = files.row(mid)
-        path = files.blob(r["preview"] or r["poster"]) if r["status"] == "ready" else None
-        if not path:
-            raise HTTPException(404, "not found")
-        return FileResponse(path, media_type="image/jpeg", headers=headers)
+        return serve_blob(files, (r["preview"] or r["poster"]) if r["status"] == "ready" else None, None, "image/jpeg",
+                          headers=headers)
 
     @app.delete("/files/{mid}")
     def remove_file(mid: str, me: dict = Depends(auth)):
@@ -1027,7 +1109,7 @@ def mount(app, hub, files: Files) -> None:
 
     @app.get("/m/{token}/original", include_in_schema=False)
     @app.get("/m/{token}/original/{filename}", include_in_schema=False)
-    def signed_original(token: str, filename: Optional[str] = None):
+    def signed_original(token: str, request: Request, filename: Optional[str] = None):
         """A file's bytes by a signed link, no key: how a runner on someone's own machine fetches a run's inputs."""
         try:
             r = files.open_link(token)
@@ -1035,4 +1117,4 @@ def mount(app, hub, files: Files) -> None:
             raise HTTPException(404, "not found") from None
         except TimeoutError:
             raise HTTPException(410, "This link has expired.") from None
-        return send(files, r, busy=409)               # a runner waits and asks again on 409 (cli.py)
+        return send(files, r, request=request, busy=409)   # a runner waits and asks again on 409 (cli.py)

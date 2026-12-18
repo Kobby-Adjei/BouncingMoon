@@ -22,6 +22,9 @@ def quiet_background(monkeypatch):
     monkeypatch.setenv("RELAY_NEEDS", "0")      # "needs you" notifications: tests read a lab with needs.flush()
     monkeypatch.setenv("RELAY_QUICK", "0")      # quick answers call a model: tests/test_quick.py turns them on, with a fake one
     monkeypatch.setenv("RELAY_SHARE_CACHE", "0")  # a shared page drawn fresh each time (tests/test_shared_notebook.py turns it on)
+    for k in ("R2_ENDPOINT", "R2_BUCKET", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"):
+        monkeypatch.delenv(k, raising=False)    # files stay on the test's disk; tests/test_files_r2.py sets a fake bucket
+    monkeypatch.setenv("RELAY_R2_CHECK", "0")   # the start-up check of R2: tests/test_files_r2.py calls it directly
 
 
 def pytest_configure(config):

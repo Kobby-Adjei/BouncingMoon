@@ -569,7 +569,10 @@ class DataChecks:
             if not is_table(t["original"] or ""):
                 continue
             try:
-                path = self.hub.files.blob(self.hub.files.row(t["file"])["artifact"])
+                aid = self.hub.files.row(t["file"])["artifact"]
+                if (self.hub.files.blobs.size(aid) or 0) > SIZE_MAX:   # never fetched from R2 only to be skipped
+                    continue
+                path = self.hub.files.blob(aid)
                 if not path or os.path.getsize(path) > SIZE_MAX:
                     continue
                 with open(path, "rb") as f:
@@ -657,12 +660,15 @@ class DataChecks:
                 raise DataCheckError(f"{mid} isn't one of this lab's files. Its files are listed by lab_files.")
             name = f["name"] or mid
             art = hub.files.row(mid)["artifact"]
-            path = hub.files.blob(art)
-            ptr = None if path else hub.files.pointer(art)       # a model file kept on Hugging Face
-            if not path and not ptr:
+            size = hub.files.blobs.size(art) if art else None   # known before any copy is fetched from R2
+            ptr = hub.files.pointer(art) if size is None else None   # a model file kept on Hugging Face
+            if ptr:
+                size = ptr["size"]
+            path = hub.files.blob(art) if not ptr and size is not None and size <= SIZE_MAX else None
+            if size is None or (not ptr and size <= SIZE_MAX and not path):
                 out.append(f"{name}: it has no content BouncingMoon can read.")
                 continue
-            if (os.path.getsize(path) if path else ptr["size"]) > SIZE_MAX:
+            if size > SIZE_MAX:
                 out.append(f"{name}: it's over {SIZE_MAX // 2 ** 20} MB, more than inspect_data opens. Measure it with run_code.")
                 continue
             with contextlib.ExitStack() as held:

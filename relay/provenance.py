@@ -196,6 +196,17 @@ class Provenance:
         except Exception:
             return None
         aid = hashlib.sha256(data).hexdigest()
+        files = getattr(self.hub, "files", None)
+        if files is not None:                         # the hub's file store: this disk, or R2 when it's set up
+            if not files.blobs.exists(aid):
+                fd, tmp = tempfile.mkstemp(dir=store.tmp, suffix=".part")
+                with os.fdopen(fd, "wb") as f:
+                    f.write(data)
+                try:
+                    files.keep_file(aid, tmp, aid)
+                except Exception:
+                    return None                       # the text is still kept
+            return aid
         dest = store.blob_path(aid)
         if not os.path.exists(dest):
             os.makedirs(os.path.dirname(dest), exist_ok=True)
@@ -230,6 +241,9 @@ class Provenance:
         ev = c.execute("SELECT id, lab, ref, title, original FROM evidence WHERE id=?", (eid,)).fetchone()
         if not ev or not ev["original"]:
             return ev, None
+        files = getattr(self.hub, "files", None)
+        if files is not None:                         # a copy here when R2 keeps it
+            return ev, files.blob(ev["original"])
         p = self.hub.store.blob_path(ev["original"])
         return ev, (p if os.path.exists(p) else None)
 

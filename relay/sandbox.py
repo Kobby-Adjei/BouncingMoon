@@ -34,6 +34,7 @@ from typing import Optional
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from . import files as files_mod
 from . import hfjobs, lambdacloud
 from .autopilot import runs_code
 from .remote import RemoteError
@@ -802,9 +803,17 @@ class Cloud:
                 row = hub.files.row(mid)
                 if row["revoked"]:                         # removed since it was listed
                     continue
-                path = hub.files.blob(row["artifact"])
-                size = os.path.getsize(path) if path else (hub.files.pointer(row["artifact"]) or {}).get("size")
+                size = hub.files.blobs.size(row["artifact"]) if row["artifact"] else None
+                if size is None:                       # a file kept on Hugging Face: its size from its pointer
+                    size = (hub.files.pointer(row["artifact"]) or {}).get("size")
+                big = size is not None and (size > STAGE_FILE_MAX or total + size > STAGE_MAX)
+                try:
+                    path = None if big else hub.files.blob(row["artifact"])   # never fetched from R2 only to be left out
+                except files_mod.StoreDown:            # R2 didn't answer: said among the files left out, not dropped
+                    left.append(row["name"] or mid)
+                    continue
             except Exception:
+                left.append(name)                          # couldn't be read: named among those left out, never dropped silently
                 continue
             if size is None or size > STAGE_FILE_MAX or total + size > STAGE_MAX:
                 left.append(name)

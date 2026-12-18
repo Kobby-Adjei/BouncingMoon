@@ -19,9 +19,7 @@ and restore backup.zip as backup.py says (relay.db, hub_secret and push_key.pem 
 """
 from __future__ import annotations
 
-import datetime
 import hashlib
-import hmac
 import json
 import os
 import re
@@ -36,11 +34,12 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
+from .s3 import _q, sign  # noqa: F401  (also offsite.sign, as before)
+
 KEEP = 7
 MAGIC = b"RELAYBAK1"
 STATUS = "offsite.json"
 TIMEOUT = 60
-EMPTY = hashlib.sha256(b"").hexdigest()
 
 
 # ------------------------------------------------------------------ the lock on each copy
@@ -60,33 +59,7 @@ def unseal(blob: bytes, admin_token: str) -> bytes:
     return AESGCM(_key(admin_token)).decrypt(blob[n:n + 12], blob[n + 12:], MAGIC)
 
 
-# ------------------------------------------------------------------ S3, signed (AWS Signature Version 4)
-def _q(s: str, safe: str = "-_.~") -> str:
-    return urllib.parse.quote(s, safe=safe)
-
-
-def sign(method: str, url: str, key_id: str, secret: str, region: str, payload_hash: str = EMPTY,
-         headers: Optional[dict] = None, now: Optional[datetime.datetime] = None) -> dict:
-    """The headers that make a request to S3 (or R2, B2) authentic: SigV4, as AWS documents it."""
-    u = urllib.parse.urlsplit(url)
-    now = now or datetime.datetime.now(datetime.timezone.utc)
-    stamp = now.strftime("%Y%m%dT%H%M%SZ")
-    day = stamp[:8]
-    hs = {k.lower(): str(v).strip() for k, v in (headers or {}).items()}
-    hs.update({"host": u.netloc, "x-amz-date": stamp, "x-amz-content-sha256": payload_hash})
-    names = sorted(hs)
-    query = "&".join(f"{_q(k)}={_q(v)}" for k, v in sorted(urllib.parse.parse_qsl(u.query, keep_blank_values=True)))
-    request = "\n".join([method, _q(urllib.parse.unquote(u.path or "/"), "/-_.~"), query,
-                         "".join(f"{k}:{hs[k]}\n" for k in names), ";".join(names), payload_hash])
-    scope = f"{day}/{region}/s3/aws4_request"
-    to_sign = "\n".join(["AWS4-HMAC-SHA256", stamp, scope, hashlib.sha256(request.encode()).hexdigest()])
-    k = ("AWS4" + secret).encode()
-    for part in (day, region, "s3", "aws4_request"):
-        k = hmac.new(k, part.encode(), hashlib.sha256).digest()
-    sig = hmac.new(k, to_sign.encode(), hashlib.sha256).hexdigest()
-    out = {k_: v for k_, v in hs.items() if k_ != "host"}
-    out["Authorization"] = f"AWS4-HMAC-SHA256 Credential={key_id}/{scope}, SignedHeaders={';'.join(names)}, Signature={sig}"
-    return out
+# ------------------------------------------------------------------ S3, signed: s3.py (shared with the file store)
 
 
 class Offsite:

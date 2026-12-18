@@ -26,7 +26,8 @@ def fake_hub(tmp_path, n, big=(), names=None):
     return types.SimpleNamespace(
         asked=asked, rows=rows,
         labs=types.SimpleNamespace(files=lambda who, lid: asked.append(who) or {"files": newest_first}),
-        files=types.SimpleNamespace(row=lambda mid: rows[mid], blob=lambda a: blobs[a],
+        files=types.SimpleNamespace(row=lambda mid: rows[mid], blob=lambda a: blobs[a], pointer=lambda a: None,
+                                    blobs=types.SimpleNamespace(size=lambda a: os.path.getsize(blobs[a])),
                                     get=lambda mid: {"revoked": False, "name": f"clip{mid[1:]}.wav"}),
     )
 

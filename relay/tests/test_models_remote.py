@@ -455,3 +455,33 @@ def test_a_stored_file_being_read_survives_an_eviction_meanwhile(board, net, sma
         assert p != path
         os.remove(path)                                                               # evicted while the run copies it
         assert open(p, "rb").read() == want
+
+
+@pytest.fixture
+def r2(monkeypatch):
+    """Files kept in R2 (test_files_r2.FakeR2), set before the hub starts."""
+    from relay.tests.test_files_r2 import FakeR2, r2_env
+    fake = FakeR2()
+    r2_env(monkeypatch, fake)
+    return fake
+
+
+def test_with_r2_the_small_files_go_to_the_bucket_and_the_weights_stay_on_hugging_face(r2, board, net, small):
+    c, app, kobby, labx = board
+    assert app.state.files.blobs.bucket                                              # R2 is on for this hub
+    net.routes = model_routes()
+    fetch(app, labx, give(app, labx["id"], "claude", "Get CLAP."))
+    wait_files(app)
+    files = lab_files(c, kobby, labx)
+    weights, config = files[NAME], files["acme--tiny-clap--config.json"]
+    assert app.state.files.blobs.where(artifact_of(app, config["id"])) == "r2"        # a small file: in the bucket
+    assert app.state.files.pointer(artifact_of(app, weights["id"]))                   # the weights: a pointer
+    assert all(v != WEIGHTS for v in r2.objects.values()) and not stored_anywhere(app, WEIGHTS)
+    r = c.get(f"/files/{weights['id']}/original", headers=H(kobby))                   # streamed from Hugging Face
+    assert r.status_code == 200 and r.content == WEIGHTS
+    r = c.get(f"/artifacts/{artifact_of(app, weights['id'])}", headers=H(kobby))
+    assert r.status_code == 200 and r.content == WEIGHTS
+    link = app.state.files.link(weights["id"]).split("/m/", 1)[1]
+    assert c.get(f"/m/{link}/original").content == WEIGHTS
+    r = c.get(f"/files/{config['id']}/original", headers=H(kobby))                    # streamed from R2
+    assert r.status_code == 200 and len(r.content) == config["size"] and r.content in r2.objects.values()
