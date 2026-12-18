@@ -70,6 +70,7 @@ ALIVE_EVERY = 60              # a connected agent's tool calls mark its working 
 THEN_MAX = 3                  # tasks an agent may hand on in one finish_task
 STUCK_CHECKS_MAX = 2          # checks of one task that got stuck: after these, an agent doesn't check it again
 RESULT_MAX = 32_000           # a task's full result, kept whole: a checker reads every citation in it
+REPORT_MAX = 1500             # a handed-on task's answer, as the note its giver is woken with
 ASK_MAX, ANSWER_MAX = 200, 48  # a stuck task's one question for the person, and each answer they can tap (2 or 3)
 STUCK_NEEDS = ("Stuck needs `ask`: the one question the person answers to unblock you, in plain words (\"Measure the other 27 "
                "clips?\"), and `options`: 2 or 3 short answers they can tap, your recommendation first ([\"Yes, measure them\", "
@@ -1690,6 +1691,29 @@ class Tasks:
                     self._ended(c, k["id"])
                     self.hub.labs.event(c, lab, "task", f"Task {k['id']} taken back: task {r['id']}, a newer check of the same work, "
                                                         "gave its verdict.", ref=k["id"])
+        self._report_back(c, r)
+
+    def _report_back(self, c, r) -> None:
+        """Work an agent handed on from its own open task (from_task) ended: the answer goes back on that task as a note,
+        and its agent is woken to read it. A lead that asked for a review and stopped would otherwise wait for a "go" the
+        review never sends (a review saying "fix first" left a lab still for 25 minutes)."""
+        if r["status"] not in ("done", "stuck") or "from_task" not in r.keys() or not r["from_task"]:
+            return
+        lead = c.execute("SELECT * FROM lab_tasks WHERE id=?", (r["from_task"],)).fetchone()
+        if (not lead or lead["owner"] != r["giver"] or lead["owner"] == r["owner"] or lead["status"] not in ("waiting", "working")
+                or not c.execute("SELECT 1 FROM agents WHERE handle=? AND role='agent'", (lead["owner"],)).fetchone()
+                or not c.execute("SELECT 1 FROM sqlite_master WHERE name='task_notes'").fetchone()):
+            return
+        from .talk import RETURNED_EFFECT
+        self.taint(c, lead["id"], r["owner"])         # words from another's agent: the lead's task runs locked down from now on
+        chain = getattr(self.hub, "chain", None)
+        if not (chain and chain.helper_of(c, r["id"]) is not None):     # a part of a chain question has its note already
+            how = "got stuck" if r["status"] == "stuck" else "answered"
+            text = f"Task {r['id']} you gave {r['owner']} {how}: {(r['result'] or r['summary'] or '').strip()[:REPORT_MAX]}"
+            c.execute("INSERT INTO task_notes(task,lab,by,kind,text,at,effect) VALUES (?,?,?,?,?,?,?)",
+                      (lead["id"], r["lab"], r["owner"], "note", text, self.hub.now(), f"{RETURNED_EFFECT}{r['id']}"))
+        c.execute("UPDATE lab_tasks SET turn=?, seen=NULL, touched=? WHERE id=?", (self._turn(c), self.hub.now(), lead["id"]))
+        self._woke(lead["owner"], lead["id"])
 
     def digests(self, files: list) -> list:
         """What a task's files say, for whoever checks it: each file's name and the start of its text."""
