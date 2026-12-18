@@ -160,7 +160,7 @@ def test_the_app_is_one_screen_a_notebook():
     # asking an agent is the box at the bottom, not a toolbar button and a draft cell; the step the notebook is on is a
     # small button under the question (it opens the plan), never a control in the toolbar
     assert '"+ Ask"' not in js and "ask(d, preset)" not in js and '"data-k": "steps"' not in js and 'class: "stepbtn", type: "button", "data-k": "plan"' in js
-    assert 'placeholder: "Ask or tell…"' in js and 'stand(drawn("ask", askBar))' in js and ".askbar { position: sticky; bottom: 0;" in html
+    assert 'const ASK_REST = "Ask or tell the team… · @name picks who";' in js and "placeholder: ASK_REST," in js and 'stand(drawn("ask", askBar))' in js and ".askbar { position: sticky; bottom: 0;" in html
     assert 'h("div", { class: "rail" }, tab("toc", "Table of contents", ICON.toc), tab("files", "Files", ICON.files), tab("find", "Search", ICON.find));' in js
     assert 'api("GET", `/labs/${enc(id)}/notebook` + (ui.showHidden ? "?hidden=1" : ""))' in js and "function runtimeButton()" in js
     # it opens on the notebook last open, else the newest, else a blank one with a question box
@@ -665,7 +665,7 @@ def test_now_says_what_each_agent_is_doing_and_the_next_step_is_one_button():
     assert "function nowPanel()" not in js and "function nowStrip()" not in js and ".nowstrip" not in html and ".nowrow" not in html
     assert '"data-k": "now-" + p.handle, title: "Go to it", onclick: () => { closeSheets(); jump(n.at); }' in js
     # a big notebook draws its newest cells, with a line above them for the earlier work (relay/tests/test_big_notebook.py)
-    assert ('const kids = [archived, waiting, papersOnly, stand(drawn("title", titleCell)), stand(drawn("brief", briefCell)), drawn("where", wherePanel), drawn("next", () => needsBar(pick)), hiddenNote(),\n'
+    assert ('const kids = [archived, waiting, papersOnly, stand(drawn("title", titleCell)), drawn("where", wherePanel), drawn("next", () => needsBar(pick)), hiddenNote(),\n'
             '    traced ? traceBar(traced) : null, from > 0 ? earlierLine(from) : null, ...cells, reportCell()];') in js and '"Nothing needs you"' in js
     for step in ('"Add an idea"', '"Lock its test"', '"Test it"', '"Get a second opinion"', '"Search prior work"', '"Run overnight"', '"Write it up"'):
         assert step in js, step
@@ -680,7 +680,8 @@ def test_where_each_run_came_from():
     tab with an indented text tree (no graph canvas), two runs compared in the viewer (a line diff, one table, one plot),
     the runs a verdict counted, and an idea that refines another."""
     js, html = app_files()
-    assert "function fromLine(c)" in js and "...codeBox(c.code, c.by, c.id, fromLine(c), done_ ? 6 : 40)" in js and "const head = [fromLine(c)," in js
+    assert "function fromLine(c)" in js and "const head = [fromLine(c)," in js
+    assert "...runResult(c, { out: o.rest, err: c.stderr, code: c.code, ok: !failed, word: \"Ended\", failed })," in js     # a run shows its result; code a press away
     assert 'kw("from:")' in js and 'kw("check:")' in js and '"variant of "' in js and '"builds on "' in js and "`v${c.version} of `" in js
     assert "function jumpRun(ref)" in js and "ui.ver[chainKey(b)] = v.id" in js
     # versions stay Edit; a variant is a branch with its own draft and cell
@@ -969,10 +970,11 @@ console.log(JSON.stringify([w({}), w({ busy: true, quiet: 5000 }), w({ busy: tru
     assert "lastNews = Date.now();" in js
 
 
-def test_the_ask_box_answers_only_a_recent_question_on_screen_or_one_you_chose():
-    """An old question nobody remembers is never where "what's next?" lands: the box answers a waiting task only when its
-    question is recent (two hours) and on screen, or Reply/Answer was pressed on it; a status question always goes to the
-    lead as a new ask; an @ to someone else is a new ask to them."""
+def test_the_ask_box_answers_only_a_question_you_chose():
+    """The box answers a waiting task only when Reply or Answer was pressed on it (Dec 18: a stuck task, recent and on
+    screen, put the box in "Replying to claudebob" by itself and kept it there). A recent question on screen is offered
+    ("Answer claudebob"), never taken; an old one isn't even offered; a status question always goes to the lead as a new
+    ask; an @ to someone else is a new ask to them."""
     got = _node(_route_js() + r"""
 const now = 1000000, H = 3600;
 const old = { key: "q1", c: { id: "t7", by: "claude-code-pc" }, at: now - 3 * 86400 };
@@ -1001,7 +1003,7 @@ console.log(JSON.stringify({
 }));
 """)
     assert got["old_on_screen"] == {"answer": None, "status": False, "why": None, "skipped": None}     # 3 days old: a new ask
-    assert got["fresh_on_screen"]["answer"] == "t11" and got["fresh_on_screen"]["why"] == "recent"
+    assert got["fresh_on_screen"]["answer"] is None and got["fresh_on_screen"]["skipped"] == "t11"      # offered, never taken by itself
     assert got["fresh_off_screen"]["answer"] is None and got["fresh_off_screen"]["skipped"] == "t11"   # offered, never the default
     assert got["whats_next_fresh_on_screen"] == {"answer": None, "status": True, "why": None, "skipped": None}
     assert got["whats_next_old"]["status"] and got["whats_next_old"]["answer"] is None
@@ -1012,8 +1014,8 @@ console.log(JSON.stringify({
     assert got["edge"]["answer"] is None
     # after asking the lead, another agent's question coming on screen doesn't take the follow-up: it's offered instead
     assert got["kept"] == {"answer": None, "status": False, "why": None, "skipped": "t11", "thread": "lead-a"}
-    assert got["kept_own_question"]["answer"] == "t12"                                                  # the lead's own question is the thread
-    assert got["kept_ended"]["answer"] == "t11" and got["kept_status"]["status"]
+    assert got["kept_own_question"]["answer"] is None and got["kept_own_question"]["skipped"] == "t12"  # the lead's own question: offered first
+    assert got["kept_ended"]["answer"] is None and got["kept_ended"]["skipped"] == "t11" and got["kept_status"]["status"]
     assert all(got["status"]) and not any(got["not_status"])
 
 
@@ -1077,9 +1079,9 @@ def test_chat_works_on_a_phone_and_jump_to_now():
     assert ".nb { padding-bottom: calc(var(--askh, 120px) + 32px); }" in html and ".jumpnow {" in html
     assert 'visualViewport.addEventListener("resize", keyboardLift)' in js and 'root.classList.toggle("kbopen", on)' in js
     assert 'else if (k === "g" || k === "G") { e.preventDefault(); jumpNow(); }' in js and '["G", "Go to the newest' in js
-    assert '"New below"' in js and "function countNew()" in js and "function nowTarget()" not in js and '"Now"' not in js[js.index("function placeNow()"):js.index("function coversSomething(el)")]
+    assert '`${incoming.unseen} new below ↓`' in js and "function countNew()" in js and "function nowTarget()" not in js and '"Now"' not in js[js.index("function placeNow()"):js.index("function coversSomething(el)")]
     assert "scrollIntoView" not in js[js.index("function countNew()"):js.index("function placeNow()")]       # counted, never scrolled to
-    assert 'h("b", { text: nm(w.c.by) }), ` · ${short(String(full || "").replace(/^Needs from you:\\s*/i, ""), 40)}`' in js
+    assert 'h("b", { text: nm(w.c.by) }), " on ",' in js and 'num ? `cell [${num}]` : "its cell"' in js      # "Replying to claudebob on cell [44] · Cancel"
     assert "function openReply(c, ask, text) {\n  if (!askNode || askLab !== LAB) return;" in js and '"A new ask instead"' in js     # Reply sets the one box at the bottom
     assert '"Replying below"' in js and 'h("textarea"' not in js[js.index("function talkBlock(c)"):js.index("function talkBlock(c)") + 2000]   # no second box in the cell
     assert '"With the Next step"' in js and "showSent(cid)" in js
@@ -1180,7 +1182,8 @@ def test_the_ask_box_is_plain_and_says_where_it_goes_in_one_line():
     box = js[a:b]
     for gone in ("(Enter sends)", "A yes goes ahead", "as a new task instead", "Send as a new ask instead", "(@ to choose)", "Enter sends · Shift+Enter, a new line\" }"):
         assert gone not in box, gone
-    assert 'ta.placeholder = w ? (matchMedia("(max-width: 760px), (max-height: 500px)").matches ? `Reply to ${nm(w.c.by)}…` : waits(w) ? "Your answer…" : "Reply…") : "Ask or tell…";' in box
+    assert 'ta.placeholder = w ? (matchMedia("(max-width: 760px), (max-height: 500px)").matches ? `Reply to ${nm(w.c.by)}…` : waits(w) ? "Your answer…" : "Your reply…") : ASK_REST;' in box
+    assert 'if (!m.what) { ta.focus(); return; }' in box and "Write what to ask or tell." not in js        # nothing typed: no red, the cursor goes in
     assert 'h("div", { class: "askhead" }, lines, h("div", { class: "askfoot" }, toLine)), ideaLine, h("div", { class: "askrow" }, whoSlot, at, ta, send)' in box          # the line sits above the box, face chip on the row's left
     foot = html[html.index("\n.askfoot {"):html.index("\n", html.index("\n.askfoot {") + 1)]
     assert "flex-wrap: nowrap" in foot and "white-space: nowrap" in foot and "overflow: hidden" in foot             # one line, never more
@@ -1194,7 +1197,7 @@ def test_first_time_and_setup_fixes_stay():
     assert "const PAPERISH" in js and '`/labs/${enc(lab.id)}/begin`' in js and 'paperErr.textContent = bad.join(" ")' in js
     assert "& ([scriptblock]::Create((irm ${ORIGIN}/install.ps1))) -Code ${code} -App ${kind}" in js and '"Mac or Linux"' in js
     assert "runner --no-container" in js and "Make sure Python 3 is installed and Docker is running" in js
-    assert "const closeBrief" in js and "const shown = sheet({ title: \"Agents\"" in js and "const done = " not in js.replace("const done = judged", "")
+    assert "function rulesSheet()" in js and "const shown = sheet({ title: \"Agents\"" in js and "const done = " not in js.replace("const done = judged", "")
     assert '"Give its open work to the notebook\'s lead"' in js and '"data-k": "inline-key-save"' in js
     assert "function teamPicker(mine)" in js and '"data-k": "team-cost"' in js
     assert 'placeholder: "Paste a key or server address"' in js and "touchOnly() ? null : { label: \"Keyboard shortcuts\"" in js
@@ -1216,7 +1219,7 @@ def test_narration_comes_first_and_the_work_folds_under_it():
                    'class: "fixline", role: "status", "data-lift": ""', 'const facts = waiting ? h("div", { class: "checks", "data-lift": "" },',
                    'h("div", { class: "talk", "data-lift": lift }'):
         assert lifted in js, lifted
-    assert "function dcGroups()" in js and "`Show the ${g.length} checks`" in js
+    assert "function dcGroups()" in js and '"Show every file"' in js and '"Raw check output"' in js
     assert '`${a.by === "relay" ? "Autopilot" : nmYou(a.by)} ${yes ? "approved" : "answered"}: `' in js
     assert '`${nmYou(x.chosen_by)} chose: `' in js
     # the plan card went: the contents carry the steps and the current step's work; Catch me up is in Agents
@@ -1274,7 +1277,7 @@ def test_the_ask_box_turns_blue_and_says_whom_it_answers_not_the_question_again(
     js, html = app_files()
     assert '.askform.waiting { border: 2px solid var(--blue); background: var(--wash); }' in html
     assert 'form.classList.toggle("waiting", waits(w));' in js                # blue while what's typed answers them
-    assert '...(waits(w) ? ["Answering ", h("b", { text: nm(w.c.by) })]' in js
+    assert 'waits(w) ? "Answering " : "Replying to ", h("b", { text: nm(w.c.by) }), " on "' in js
     # who else waits is the need line above the box, with its own button: the old "X is waiting on you · Answer" is gone
     assert " is waiting on you" not in js and "askwait" not in js and ".askwait" not in html and '"ask-answer-it"' not in js
     assert "is waiting on you: ${" not in js                                  # never the question a second time
@@ -1362,7 +1365,8 @@ def test_the_notebook_reads_oldest_first_with_the_steps_as_dividers_and_follows_
     assert "follow = live && atEnd();" in js and "if (follow) toEnd();" in js
     assert 'if (LAB === id && NB && !ui.target && !ui.viewer) requestAnimationFrame(() => {   // it opens where the work is' in js
     assert 'if (el) el.scrollIntoView({ block: "center", behavior: "instant" }); else scrollTo({ top: 0, behavior: "instant" });' in js
-    assert 'const word = incoming.unseen ? "New below" : ui.spot.word;' in js
+    assert 'const word = incoming.unseen ? `${incoming.unseen} new below ↓` : ui.spot.word' in js
+    assert "const anchor = live && !follow ? readingAnchor() : null;" in js and "holdAnchor(anchor);" in js      # what you read stays put
 
 
 def test_the_notebook_opens_where_the_work_is_and_one_button_goes_back_there():
@@ -1452,9 +1456,8 @@ def test_needs_you_is_one_row_per_decision_and_the_question_says_where_its_idea_
     for icon in ("quote", "data", "eye", "pin"):
         assert f"  {icon}: " in cut("const IC = {", "\n};"), icon
     assert ".cmark.pass { color: var(--green); } .cmark.fail { color: var(--red); }" in html and ".title h1 { font: 400 32px/1.2 var(--serif);" in html
-    # the brief: a pin and its writer's face; its step line moved under the question
-    brief = cut("function briefCell() {", "function editBrief() {")
-    assert "IC.pin()), avatar(lab.head, \"sm\")" in brief and '"data-k": "edit-brief", title: "Edit the brief"' in brief and "See the steps" not in js
+    # the rules aren't pinned over the notebook: they live in Agents › Rules
+    assert "function briefCell()" not in js and '{ label: "Rules…", off: !NB, title: "What every agent reads before it works", run: rulesSheet }' in js and "See the steps" not in js
     # one notebook read per tap, and what needs you is read when the hub says something changed
     assert 'if (r.state !== nbState) refresh(false, r.state);' in js and 'r.headers.get("X-Relay-State")' in js
     assert "if (force) showViewer(); loadNeeds(force);" not in js and "if (!document.hidden && !changesOk) loadNeeds(true);" in js

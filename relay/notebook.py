@@ -35,6 +35,7 @@ import gzip
 import hashlib
 import json
 import math
+import re
 import statistics
 import time
 from typing import Optional
@@ -57,6 +58,19 @@ SETTLED = {"run": None, "datacheck": None, "experiment": ("done", "failed", "tim
 def _clip(s: Optional[str], n: int = TEXT_MAX) -> str:
     s = s or ""
     return s if len(s) <= n else s[:n] + "\n…"
+
+
+RESULT_LINE = re.compile(r"^[^\S\n]*(?:METRIC|SUMMARY|RESULT)\b.*$", re.M | re.I)
+
+
+def _kept(s: Optional[str], n: int = TEXT_MAX) -> Optional[str]:
+    """A long printout's own result lines (METRIC, SUMMARY, RESULT), when the tail the cell carries would lose some: the
+    app shows a run's numbers from these, never from what it printed besides."""
+    s = s or ""
+    if len(s) <= n:
+        return None
+    lines = RESULT_LINE.findall(s[:-n])
+    return "\n".join(lines)[:n] if lines else None
 
 
 def _tail(s: Optional[str], n: int = TEXT_MAX) -> str:
@@ -418,6 +432,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                               "task": x["task"], "idea": counts, "check": bool(t and t["kind"] == "check"),
                               "pilot": bool(not counts and measures(x["stdout"]) and not (t and t["kind"] == "check")),
                               **code_of(x["code"]), "stdout": output(x["stdout"]), "stderr": output(x["stderr"], 3000),
+                              **({"kept": k} if not whole_output and (k := _kept(x["stdout"])) else {}),
                               "exit_code": x["exit_code"], "seconds": x["seconds"], "rerun": dict(last) if last else None,
                               "can_rerun": bool(x["can_rerun"]),
                               **({"packages": manifest.get("packages", []),
@@ -442,6 +457,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                 cells.append({"kind": "experiment", "id": e["id"], "ref": e["id"], "time": e["created"], "by": e["proposed_by"], "title": e["title"],
                               "pilot": bool(not counts and (e.get("pilot") or measures(e["code"]) or measures(e["log"]))),
                               "why": e["why"], **code_of(e["code"]), "log": output(e["log"]), "status": e["status"], "minutes": e["minutes"],
+                              **({"kept": k} if not whole_output and (k := _kept(e["log"])) else {}),
                               "seconds": e["seconds"], "runner": e["runner"], "error": e["error"], "exit_code": e["exit_code"],
                               "approved_by": e["approved_by"], "network": e["network"], "gpu": e["gpu"],
                               "task": e["task"], "idea": counts,
