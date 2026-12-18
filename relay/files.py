@@ -471,10 +471,11 @@ class Files:
         return m
 
     # ------------------------------------------------------------ signed links to a file's bytes (stateless)
-    def link(self, mid: str, seconds: float = LINK_SECONDS, scope: Optional[str] = None) -> str:
+    def link(self, mid: str, seconds: float = LINK_SECONDS, scope: Optional[str] = None, until: Optional[int] = None) -> str:
         """A signed link to a file's bytes. With `scope` (a shared page's: share.scope_of), the link works only while
-        that page is still shared: turning the sharing off, or making a new link, stops it at once."""
-        exp = int(self.now() + seconds)
+        that page is still shared: turning the sharing off, or making a new link, stops it at once. `until`: the moment it
+        stops, instead of `seconds` from now (a link that stays the same across reads)."""
+        exp = int(until) if until is not None else int(self.now() + seconds)
         body = f"{mid}.{exp}" + (f".{scope}" if scope else "")
         mac = base64.urlsafe_b64encode(hmac.new(self.key, body.encode(), hashlib.sha256).digest()[:18]).decode()
         return (self.public_url or "") + f"/m/{mid[2:]}.{exp}.{mac}" + (f".{scope}" if scope else "")

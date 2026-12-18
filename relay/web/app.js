@@ -2634,7 +2634,7 @@ function patch(parent, kids, apply, doomed) {
 function inUse(doomed) {
   if (!doomed.length) return false;
   const sel = getSelection(), held = sel && sel.rangeCount && !sel.isCollapsed ? [sel.anchorNode, sel.focusNode] : [];
-  const act = document.activeElement, typing = act && act !== document.body && (act.isContentEditable || /^(INPUT|TEXTAREA)$/.test(act.tagName)) ? act : null;
+  const act = document.activeElement, typing = act && act !== document.body && (act.isContentEditable || /^(INPUT|TEXTAREA)$/.test(act.tagName) || act.tagName === "IFRAME") ? act : null;     // an iframe: a drawing in use
   const menuFrom = openMenu && openMenu.btn;
   return doomed.some((o) => held.some((x) => x && o.contains(x)) || (typing && o.contains(typing)) || (menuFrom && o.contains(menuFrom)));
 }
@@ -5562,6 +5562,7 @@ function showBlock(c, x, b, i) {
   }
   if (b.type === "chart") return h("div", { class: "sb sb-chartbox" }, showChart(b));
   if (b.type === "picture") return showPicture(b);
+  if (b.type === "drawing") return showDrawing(b, x);
   if (b.type === "heatmap") return showHeatmap(b);
   if (b.type === "scatter") return showScatter(b, `${x.id}:${i}`);
   if (b.type === "callout") return h("div", { class: "sb sb-callout " + b.tone, role: b.tone === "warning" ? "note" : null },
@@ -5686,6 +5687,71 @@ function showPicture(b) {
   return h("div", { class: "sb sb-fig sb-wide sb-picture" }, sbHead(b.title, h("span", { class: "sb-acts" }, open, down)), frame,
     b.caption ? h("p", { class: "sb-cap sb-say", text: b.caption }) : null,
     h("p", { class: "sb-cap" }, ...from, when ? ` · ${when}` : null));
+}
+// a drawing an agent wrote (HTML, SVG and JS), sealed: the hub serves it from a signed link with a policy that lets
+// nothing in or out and an origin of its own (show.py, drawing.py), and the frame is sandboxed without same-origin, so it
+// can't reach this page, the key or the network. It says how tall it is with a number (postMessage), held to a range.
+// The frame's address stays the same across draws (and its height is remembered), so a redraw keeps it running.
+const DRAW_H = [120, 1200], drawH = new Map();
+// every time its own page loads, a drawing says so (the number -1, from the page the hub wraps it in). The frame counts
+// its loads and those words: a load with no word to match means the frame is on another page now (it tried to leave;
+// this page's frame-src stopped it). Counting, not timing, so a slow machine or a late message can't fool it either way.
+// The frame goes, a line says why (the same node a redraw makes, so the cell isn't drawn anew), and it isn't loaded again
+const drawCount = new WeakMap(), drawGone = new Set(), DRAW_QUIET = 6000;
+const STOPPED = "This drawing tried to open another page, so it was stopped.";
+const drawStopped = () => h("p", { class: "sb-stopped", role: "status", text: STOPPED });
+const drawTally = (f) => { let t = drawCount.get(f); if (!t) drawCount.set(f, t = { loads: 0, hellos: 0 }); return t; };
+function drawStop(f) {
+  drawGone.add(f.dataset.key.replace(/:full$/, ""));
+  f.setAttribute("src", "about:blank");
+  f.replaceWith(drawStopped());
+}
+const themeNow = () => document.documentElement.getAttribute("data-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+addEventListener("message", (e) => {
+  if (typeof e.data !== "number" || !Number.isFinite(e.data) || !e.source) return;
+  for (const f of document.querySelectorAll("iframe.sb-draw")) {
+    if (f.contentWindow !== e.source) continue;
+    if (e.data === -1) { drawTally(f).hellos++; continue; }               // its own page, loaded
+    if (f.dataset.full || e.data < 0) continue;
+    const px = Math.round(Math.max(DRAW_H[0], Math.min(DRAW_H[1], e.data)));
+    drawH.set(f.dataset.key, px); f.setAttribute("style", `height:${px}px`);      // as drawFrame writes it: a redraw finds the same node
+  }
+});
+function drawFrame(b, src, key, px) {
+  const f = h("iframe", { class: "sb-draw", src, sandbox: "allow-scripts", referrerpolicy: "no-referrer", loading: "lazy", "data-key": key,
+    title: b.title, style: `height:${px}px` });
+  f.addEventListener("load", () => {        // where it may go: this page's frame-src 'self' stops it opening any other address
+    const t = drawTally(f), n = ++t.loads;
+    setTimeout(() => { if (f.isConnected && t.loads >= n && t.hellos < n) drawStop(f); }, DRAW_QUIET);
+  });
+  return f;
+}
+function showDrawing(b, x) {
+  const kb = Math.max(1, Math.round((b.size || 0) / 1000));
+  if (!b.src) return h("div", { class: "sb sb-fig sb-wide sb-drawing" }, sbHead(b.title), h("p", { class: "dim", text: `${b.name}, in the notebook's files.` }));
+  const src = `${b.src}?theme=${themeNow()}`, key = b.file;
+  const frame = drawGone.has(key) ? drawStopped() : drawFrame(b, src, key, drawH.get(key) || b.height || 420);
+  const full = (e) => { e.preventDefault(); if (drawGone.has(key)) return;
+    const big = drawFrame(b, src, key + ":full", 0); big.dataset.full = "1"; big.style.height = "calc(100svh - 170px)";
+    sheet({ title: b.title, full: true, body: h("div", { class: "sb-drawfull" }, big, b.caption ? h("p", { class: "sb-cap sb-say", text: b.caption }) : null), yes: null, no: "Close" }); };
+  const code = (e) => { e.preventDefault();
+    const pre = h("pre", { class: "sb-code", tabindex: "0", "aria-label": `The code of ${b.title}`, text: "Loading…" });
+    fetch(`${b.src}?view=code`, { cache: "no-store" }).then((r) => r.ok ? r.text() : Promise.reject(r.status))
+      .then((t) => { pre.textContent = t; }).catch(() => { pre.textContent = "Couldn't load its code. Open the notebook again and retry."; });
+    sheet({ title: `The code of “${short(b.title, 60)}”`, wide: true, body: h("div", { class: "stack" },
+      h("p", { class: "hint", text: `${b.name} · ${kb} KB · what ${nm(x.by)} wrote. It runs sealed: read-only here.` }), pre), yes: null, no: "Close" }); };
+  const acts = h("span", { class: "sb-acts" },
+    h("a", { href: src, onclick: full, "data-k": "draw-full-" + key }, "Open full size"),
+    h("a", { href: `${b.src}?view=code`, onclick: code, "data-k": "draw-code-" + key }, "See its code"),
+    h("a", { href: `${b.src}?view=file`, download: b.name || "drawing.html", "data-k": "draw-file-" + key }, "Download"));
+  const rc = b.run && NB && (NB.cells || []).find((k) => k.id === b.run && k.title), rl = rc ? rc.title : NB && NB.labels && NB.labels[b.run];
+  const whence = b.sketch || !b.run ? ["a sketch: no run's numbers in it"] : ["numbers from the run ", runLink(b.run, rl ? `“${rl}”` : undefined)];
+  return h("div", { class: "sb sb-fig sb-wide sb-drawing", role: "figure", "aria-label": `${nm(x.by)}'s drawing: ${b.title}${b.caption ? ". " + b.caption : ""}` },
+    sbHead(b.title, acts), h("div", { class: "sb-drawbox" }, frame),
+    b.caption ? h("p", { class: "sb-cap sb-say", text: b.caption }) : null,
+    h("p", { class: "sb-cap" }, h("span", { class: "sb-seal" }, pic(12, 12, s("rect", { x: 2.5, y: 5.5, width: 7, height: 5.5, rx: 1, style: "fill:none;stroke:currentColor", "stroke-width": "1.2" }),
+      s("path", { d: "M4 5.5V4a2 2 0 0 1 4 0v1.5", style: "fill:none;stroke:currentColor", "stroke-width": "1.2" })), "Sealed: it can't see your notebook, your keys or the internet"),
+      " · ", ...whence, ` · ${kb} KB`));
 }
 // quiet to strong: --heat-lo to --heat-hi (#F3F4F6 to the ink #1F2328 on paper; in the dark, the ink is light)
 const heatFill = (t) => `fill:color-mix(in srgb,var(--heat-hi) ${Math.round(Math.max(0, Math.min(1, t)) * 100)}%,var(--heat-lo))`;

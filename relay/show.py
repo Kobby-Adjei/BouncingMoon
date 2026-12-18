@@ -26,8 +26,10 @@ import re
 from typing import Optional
 from urllib.parse import urlsplit
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel, Field
+
+from . import drawing as DRAWING
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS task_shows(
@@ -35,9 +37,10 @@ CREATE TABLE IF NOT EXISTS task_shows(
   blocks TEXT NOT NULL, ask INTEGER, chosen INTEGER, chosen_by TEXT);
 CREATE INDEX IF NOT EXISTS task_shows_by_task ON task_shows(task, id);
 CREATE INDEX IF NOT EXISTS task_shows_by_lab ON task_shows(lab);
+CREATE TABLE IF NOT EXISTS show_drawings(file TEXT PRIMARY KEY, lab TEXT NOT NULL, task INTEGER NOT NULL, by TEXT NOT NULL, at REAL NOT NULL);
 """
 PICTURE_MAX = 8_000_000
-TYPES = ("choices", "checklist", "table", "compare", "metric", "chart", "callout", "link", "picture", "heatmap", "scatter")
+TYPES = ("choices", "checklist", "table", "compare", "metric", "chart", "callout", "link", "picture", "heatmap", "scatter", "drawing")
 INTERACTIVE = ("choices",)               # what the shared page leaves out
 ACTIONS = ("approve_run", "lock_idea", "run_overnight", "open_cell")
 ACTION_WORDS = {"approve_run": "approves the run", "lock_idea": "locks the idea", "run_overnight": "opens Run overnight",
@@ -74,8 +77,9 @@ DESCRIPTION = (
     "pair?: {name, values}, caption?} (up to 64x64; pair draws a second grid of the same shape beside it); "
     "{type: scatter, title?, x_label?, y_label?, name?, name2?, points: [{label?, x, y, x2?, y2?}], "
     "before?: {label?, points}, after_label?, caption?} (x2, y2: the same point in a second set, joined by a line; "
-    "before: the points before a change, behind a Before/After switch). "
-    "Plain text only, no HTML. With choices, blocking true stops you until they press one, like ask_person.")
+    "before: the points before a change, behind a Before/After switch); "
+    + DRAWING.LINE + "; "
+    "Text fields are plain text, no HTML (a drawing's html is the one exception). With choices, blocking true stops you until they press one, like ask_person.")
 ARGS = {"type": "object", "properties": {
     "task": {"type": "integer", "description": "Your open task this is on"},
     "blocks": {"type": "array", "minItems": 1, "maxItems": 6,
@@ -287,6 +291,31 @@ def scatter(b: dict, where: str) -> dict:
             "caption": _text(b.get("caption"), f"{where}.caption", TEXT_MAX, required=False)}
 
 
+def drawing(b: dict, where: str) -> dict:
+    """An agent's own HTML, SVG and JS, run sealed (drawing.py). Stored as a lab file when shown; until then `html` rides along."""
+    if b.get("html") is None:                     # asking how: the guide and its starter, paid for only by who draws
+        raise ShowError(DRAWING.GUIDE)
+    _keys(b, where, {"type", "title", "html", "caption", "run", "sketch", "height"}, {"title", "html"})
+    try:
+        code = DRAWING.check(b["html"], f"{where}.html")
+        tall = DRAWING.height(b.get("height"), f"{where}.height")
+    except DRAWING.DrawingError as e:
+        raise ShowError(str(e)) from None
+    run = str(b.get("run") or "").strip() or None
+    if run and not RUN_ID.match(run):
+        raise ShowError(f"{where}.run: the run its numbers come from, ex_… or code_run:N.")
+    sketch = bool(b.get("sketch"))
+    if not run and not sketch:
+        raise ShowError(f"{where}.run: name the run its numbers come from (ex_… or code_run:N), so the person can check them. "
+                        "Run the numbers first if there is no run yet. A drawing with no measured numbers in it (how a method "
+                        "works, step by step) says sketch: true instead.")
+    if run and sketch:
+        raise ShowError(f"{where}: run or sketch: true, not both (a sketch has no run's numbers in it).")
+    return {"type": "drawing", "title": _text(b["title"], f"{where}.title", TITLE_MAX),
+            "caption": _text(b.get("caption"), f"{where}.caption", TEXT_MAX, required=False), "run": run, "sketch": sketch,
+            "height": tall, "html": code}
+
+
 def block(b, i: int) -> dict:
     where = f"blocks[{i}]"
     if not isinstance(b, dict) or b.get("type") not in TYPES:
@@ -394,6 +423,8 @@ def block(b, i: int) -> dict:
             raise ShowError(f"{where}.file: one of the lab's files, by its id (m_…) or its name (layer6.png); never a URL.")
         return {"type": t, "file": f, "title": _text(b["title"], f"{where}.title", TITLE_MAX),
                 "caption": _text(b.get("caption"), f"{where}.caption", TEXT_MAX, required=False)}
+    if t == "drawing":
+        return drawing(b, where)
     if t == "heatmap":
         return heatmap(b, where)
     if t == "scatter":
@@ -424,7 +455,9 @@ def validate(blocks) -> list:
         if len(options) != 2 or not options[0].get("primary"):
             raise ShowError("blocks: a warning needs a choices block with exactly two options. Put the recommendation "
                             "first (primary: true) and the alternative second. Use a note if the person has nothing to do.")
-    if len(json.dumps(out).encode()) > JSON_MAX:
+    if sum(b["type"] == "drawing" for b in out) > 1:
+        raise ShowError("blocks: one drawing per show. Show again for another, or put both in one drawing.")
+    if len(json.dumps([{k: v for k, v in b.items() if k != "html"} for b in out]).encode()) > JSON_MAX:     # a drawing's html is a file
         raise ShowError(f"blocks: too big ({JSON_MAX // 1000} KB at most). Show less, or put the rest in a file.")
     return out
 
@@ -472,6 +505,12 @@ class Show:
             for b in out:                        # a picture is one of this lab's own files, and an image
                 if b["type"] == "picture":
                     b.update(self.picture(c, lab, b["file"]))
+                if b["type"] == "drawing" and b["run"] and not self.run_here(c, lab, b["run"]):
+                    raise ShowError(f"drawing.run: no run {b['run']} in this notebook. Name the run whose numbers the drawing "
+                                    "shows (experiment_status lists a run's id).")
+        for b in out:                            # a drawing's code becomes a lab file: the block keeps a pointer
+            if b["type"] == "drawing":
+                b.update(self.keep_drawing(me, lab, int(n), b.pop("html"), b["title"]))
         ask, to, said = None, None, "Shown on your task's cell."
         choice = next((b for b in out if b["type"] == "choices"), None)
         if choice:
@@ -483,12 +522,49 @@ class Show:
             ask, to, said = x["ask"], x["to"], "Shown on your task's cell, with its buttons. " + x["said"]
             if choice and any(o.get("action") for o in choice["options"]):
                 said += " A button's action happens only when the person presses it."
+        drawn = next((b for b in out if b["type"] == "drawing"), None)
+        if drawn:
+            said += (f" Your drawing is the notebook's file {drawn['name']} ({max(1, round(drawn['size'] / 1000))} KB); the person "
+                     "sees it run, sealed.")
         with hub.store.tx() as c:
             sid = c.execute("INSERT INTO task_shows(task,lab,by,at,blocks,ask) VALUES (?,?,?,?,?,?)",
                             (int(n), lab["id"], me, hub.now(), json.dumps(out), ask)).lastrowid
             c.execute("UPDATE lab_tasks SET touched=? WHERE id=?", (hub.now(), int(n)))
             hub.lab_changed(c, lab["thread"])
         return {"show": sid, "ask": ask, "to": to, "blocking": bool(choice and x["blocking"]), "said": said}
+
+    @staticmethod
+    def run_here(c, lab, ref: str) -> bool:
+        if ref.startswith("ex_"):
+            return bool(c.execute("SELECT 1 FROM experiments WHERE id=? AND thread=?", (ref, lab["thread"])).fetchone())
+        return bool(c.execute("SELECT 1 FROM sqlite_master WHERE name='code_runs'").fetchone() and c.execute(
+            "SELECT 1 FROM code_runs WHERE id=? AND lab=?", (int(ref.split(":", 1)[1]), lab["id"])).fetchone())
+
+    def keep_drawing(self, me: str, lab, n: int, code: str, title: str) -> dict:
+        """The drawing's HTML as one of the lab's files (drawing-<title>.html: the same title again is its next version),
+        known to the hub as a drawing so its sealed page may be served."""
+        files = getattr(self.hub, "files", None)
+        if files is None:
+            raise ShowError("This hub can't keep drawings.")
+        try:
+            files.room_for(len(code.encode("utf-8")))
+            m = files.from_text(me, DRAWING.slug(title), code)
+        except Exception as e:
+            raise ShowError(f"drawing: the hub couldn't keep it ({str(e)[:200]}).") from None
+        with self.hub.store.tx() as c:
+            self.hub.labs.attach(c, lab["id"], me, [m["id"]], task=n)
+            c.execute("INSERT OR REPLACE INTO show_drawings(file,lab,task,by,at) VALUES (?,?,?,?,?)",
+                      (m["id"], lab["id"], n, me, self.hub.now()))
+        return {"file": m["id"], "name": m["name"], "size": len(code.encode("utf-8"))}
+
+    def drawing_src(self, mid: str, scope: Optional[str] = None) -> Optional[str]:
+        """Where a frame opens the drawing: a signed link to its sealed page. The same all day (it ends a week on, at a
+        day's turn), so the app's frame isn't loaded again on every read."""
+        files = getattr(self.hub, "files", None)
+        if files is None:
+            return None
+        until = (int(self.hub.now() // 86400) + 8) * 86400
+        return files.link(mid, scope=scope, until=until) + "/drawing"
 
     def picture(self, c, lab, ref: str) -> dict:
         """A picture block's file: one of this lab's files (by id, or the newest by that name), not removed, whose bytes
@@ -534,6 +610,10 @@ class Show:
                 blocks = public(blocks)
                 if not blocks:
                     continue
+            else:
+                for b in blocks:
+                    if b["type"] == "drawing":
+                        b["src"] = self.drawing_src(b["file"])
             out.setdefault(r["task"], []).append({
                 "id": r["id"], "at": r["at"], "by": r["by"], "blocks": blocks,
                 **({} if public_only else {"ask": r["ask"], "open": bool(r["ask"]) and r["ask_closed"] is None, "chosen": r["chosen"],
@@ -560,6 +640,9 @@ class Show:
                 lines.append(f"Chart ({b['kind']}): {b['title'] or ', '.join(s['name'] or 'series' for s in b['series'])}")
             elif t == "picture":
                 lines.append(f"Picture: {b['title']} (the lab's file {b.get('name') or b['file']})")
+            elif t == "drawing":
+                lines.append(f"Drawing: {b['title']} (sealed HTML, {max(1, round(b.get('size', 0) / 1000))} KB, the lab's file "
+                             f"{b.get('name') or b['file']}; " + ("a sketch, no run's numbers)" if b.get("sketch") else f"numbers from {b['run']})"))
             elif t == "heatmap":
                 lines.append(f"Heatmap: {b['title'] or 'grid'}, {len(b['rows'])} rows x {len(b['values'][0])} columns" + (" (two grids)" if b["pair"] else ""))
             elif t == "scatter":
@@ -619,6 +702,40 @@ class Show:
 
 def mount(app, hub, show: Show) -> None:
     auth = hub.auth
+    from fastapi import Response
+
+    @app.get("/m/{token}/drawing", include_in_schema=False)
+    def drawing_page(token: str, request: Request, theme: Optional[str] = None, view: Optional[str] = None):
+        """A drawing's sealed page, by a signed link (the frame can't send a key): its own origin, nothing in or out
+        (drawing.CSP). view=code: its code as plain text; view=file: the code as a download."""
+        files = getattr(show.hub, "files", None)
+        try:
+            r = files.open_link(token) if files else None
+        except (LookupError, ValueError):
+            r = None
+        except TimeoutError:
+            raise HTTPException(410, "This link has expired. Open the notebook again.") from None
+        with show.hub.store.ro() as c:
+            known = r is not None and c.execute("SELECT 1 FROM show_drawings WHERE file=?", (r["id"],)).fetchone()
+        path = files.blob(r["artifact"]) if known else None
+        if not path:
+            raise HTTPException(404, "not found")
+        with open(path, "rb") as f:
+            code = f.read(DRAWING.DRAWING_MAX + 1).decode("utf-8", "replace")
+        if view in ("code", "file"):
+            name = (r["name"] or "drawing.html").replace('"', "")
+            return Response(code, media_type="text/plain; charset=utf-8", headers={**DRAWING.HEADERS, "Content-Disposition":
+                            f'{"attachment" if view == "file" else "inline"}; filename="{name}"'})
+        if request.headers.get("sec-fetch-dest") == "document" or view == "full":
+            # opened on its own (a new tab, a copied link): framed by a page of the hub's, whose frame-src 'self' holds it
+            # where it is, as the app and the shared page do. Only a frame gets the drawing itself
+            with show.hub.store.ro() as c:
+                t = c.execute("SELECT blocks FROM task_shows WHERE task=(SELECT task FROM show_drawings WHERE file=?)"
+                              " ORDER BY id DESC", (r["id"],)).fetchall()
+            title = next((b.get("title") for x in t for b in json.loads(x["blocks"]) if b.get("file") == r["id"]), None)
+            src = f"/m/{token}/drawing" + (f"?theme={theme}" if theme in ("light", "dark") else "")
+            return Response(DRAWING.full_page(title or r["name"], src), media_type="text/html; charset=utf-8", headers=DRAWING.FULL_HEADERS)
+        return Response(DRAWING.page(code, theme), media_type="text/html; charset=utf-8", headers=DRAWING.HEADERS)
 
     @app.post("/shows/{sid}/choose")
     def choose(sid: int, body: ChooseIn, me: dict = Depends(auth)):

@@ -160,7 +160,9 @@ DECIDE_RULE = ("Decide and propose: when something is unclear, choose a sensible
                "action that unblocks it (e.g. \"Needs from you: add an OpenRouter key in Keys\").")
 SHOW_RULE = ("Show, don't narrate: use show for decisions (choices), plans (checklist) and results (metric, table, chart), "
              "instead of long prose. Asked to show how something looks: a run's picture (picture), a grid of numbers "
-             "(heatmap) or points on a plane (scatter).")
+             "(heatmap) or points on a plane (scatter). When it moves, goes a step at a time or needs a slider (a reordering "
+             "lining two models up, training over time), write a drawing: your own HTML, SVG and JS, run sealed, with the "
+             "run's numbers in it and that run named.")
 # what an agent can't do here, said plainly: the line agents kept getting wrong
 REACH_LINE = ("search_data finds public datasets, models and sound clips (size and licence first); fetch_dataset brings data "
               "into data/ and fetch_model brings model weights into data/models/ for runs; runs have no open internet; model "

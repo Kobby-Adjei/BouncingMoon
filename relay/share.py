@@ -37,7 +37,7 @@ log = logging.getLogger("relay.share")
 
 HEADERS = {
     "Content-Security-Policy": ("default-src 'none'; script-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
-                                "font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
+                                "font-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
     "X-Content-Type-Options": "nosniff", "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "no-referrer",
     "Cache-Control": "no-store",
 }

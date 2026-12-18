@@ -1152,6 +1152,15 @@ p.bbody.dim { border-left-color: var(--line); font-size: 15px; }
 .sb-acts { display: flex; gap: 16px; font-size: 13.5px; }
 .sb-acts a { color: var(--ink); text-decoration: underline; text-underline-offset: 2px; }
 .sb-acts a[aria-disabled] { color: var(--ink2); cursor: default; }
+.sb-drawbox { overflow-x: auto; }                                       /* like a scatter: never narrower than readable; a phone scrolls it */
+.sb-drawbox .sb-draw { min-width: 640px; }
+.sb-draw { display: block; width: 100%; border: 1px solid var(--line2); border-radius: 4px; background: var(--bg); color-scheme: normal; }
+.sb-drawfull .sb-draw { min-height: 320px; }
+.sb-stopped { margin: 0; padding: 12px 14px; border: 1px solid var(--line2); border-left: 3px solid var(--red); border-radius: 4px; font-size: 15px; }
+.sb-seal { display: inline-flex; align-items: center; gap: 5px; }
+.sb-seal svg { flex: none; }
+.sb-code { font: 13.5px/1.5 var(--mono); background: var(--code); border: 1px solid var(--line2); border-radius: 6px; padding: 10px 12px; margin: 0;
+  max-height: calc(100svh - 260px); overflow: auto; white-space: pre; tab-size: 2; }
 .sb-picframe { background: var(--code); border: 1px solid var(--line2); border-radius: 4px; padding: 12px; display: grid; place-items: center; min-height: 80px; }
 .sb-img { display: block; max-width: 100%; max-height: 560px; height: auto; }
 .sb-cap { margin: 8px 0 0; font-size: 13.5px; color: var(--ink2); line-height: 1.45; overflow-wrap: anywhere; }
