@@ -7110,7 +7110,7 @@ const statusQuestion = (text) => { const w = String(text || "").split(/\s+/).fil
 // A message's numbered points ("1. … 2. …", "1) …" lines, or inline), read the way ideas.py points() reads them: two or
 // more, numbered 1, 2, 3… in order; text before the first belongs to none; a blank line after the last ends it
 function splitPoints(text) {
-  const t = String(text || ""), rx = /(?:^|(?<=\s))(\d{1,2})[.)](?=\s)/g;
+  const t = String(text || ""), rx = /(?:^[ \t]*|(?<=[.:;!?)"\u201d] ))(\d{1,2})[.)](?=\s)/gm;   // starts a line or a sentence: "version 1." is no point
   let chain = [], m;
   while ((m = rx.exec(t))) {
     const k = Number(m[1]), at = { start: m.index, end: m.index + m[0].length };

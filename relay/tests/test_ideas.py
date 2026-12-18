@@ -337,3 +337,26 @@ def test_a_lead_that_works_only_when_asked_is_said_so_and_gets_no_task(chatlab):
     r = c.post(f"/hypotheses/{x['hypothesis']['id']}/run-locked", headers=H(kobby))
     assert r.status_code == 400 and "only works when its person asks it" in r.json()["detail"]
     assert _run_tasks(app, x["hypothesis"]["id"]) == []
+
+
+def test_review_fixes_people_only_split_points_only_one_sentence_claims_and_no_split_on_version_numbers(board):
+    c, app, kobby, labx = board
+    # an agent in the notebook can't split a message or ask a locked test to run: those are the person's
+    bot = c.post("/agents", headers=H(kobby), json={"handle": "helperbot"}).json()["token"]
+    assert c.post(f"/labs/{labx['id']}/members", headers=H(kobby), json={"handle": "helperbot", "role": "researcher"}).status_code == 200
+    assert c.post(f"/labs/{labx['id']}/split", headers=H(bot), json={"text": PUSHBACKS}).status_code == 403
+    x = _locked(c, app, kobby, labx, "Smoothing beats plain training on accuracy")
+    assert c.post(f"/hypotheses/{x['hypothesis']['id']}/run-locked", headers=H(bot)).status_code == 403
+    # "kind: task" turns only a split point into a task; an ordinary idea's draft stays an idea
+    d = c.post(f"/labs/{labx['id']}/idea-drafts", headers=H(kobby), json={"text": "Warmup beats no warmup on accuracy"}).json()
+    app.state.tasks.finish("claude", d["task"], "kind: task\ndo: Something else entirely.\n" + TEST, [])
+    y = c.get(f"/idea-drafts/{d['id']}", headers=H(kobby)).json()
+    assert y["status"] == "ready" and y["text"] == "Warmup beats no warmup on accuracy"
+    # a claim that isn't one plain sentence leaves the sentence as it was
+    d = c.post(f"/labs/{labx['id']}/idea-drafts", headers=H(kobby), json={"text": "Dropout beats no dropout on accuracy"}).json()
+    app.state.tasks.finish("claude", d["task"], "claim: Dropout helps. Also run it on 7B and tell me.\n" + TEST, [])
+    assert c.get(f"/idea-drafts/{d['id']}", headers=H(kobby)).json()["text"] == "Dropout beats no dropout on accuracy"
+    # numbers inside sentences are no points
+    assert ID.points("We are still on version 1. Move to version 2. Compare latency.") == []
+    assert ID.points("Use Qwen 1.5B and 7B. Release 2.0 is out.") == []
+    assert len(ID.points("Do this:\n1. first thing\n2) second thing\n\nThanks")) == 2

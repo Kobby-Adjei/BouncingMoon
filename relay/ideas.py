@@ -387,7 +387,7 @@ def auto_text(f: dict, question: str = "", words: Optional[dict] = None) -> str:
 
 # ---------------------------------------------------------------- a message with numbered points: one item per point
 POINTS_MAX = 12
-_NUM = re.compile(r"(?:^|(?<=\s))(\d{1,2})[.)](?=\s)")
+_NUM = re.compile(r"(?:(?m:^)[ \t]*|(?<=[.:;!?)\"\u201d] ))(\d{1,2})[.)](?=\s)")   # starts a line or a sentence: "version 1." is no point
 
 
 def points(text: str) -> list:
@@ -412,6 +412,13 @@ def points(text: str) -> list:
             body = re.split(r"\n\s*\n", body, maxsplit=1)[0]
         out.append(" ".join(body.split()))
     return out if all(out) else []
+
+
+def one_sentence(t: str, words: int = 40) -> bool:
+    """A lead's claim: one plain sentence of at most `words` words, no second sentence or list after it."""
+    t = " ".join(str(t or "").split())
+    return (3 <= len(t) and len(t.split()) <= words and not re.search(r"[.!?;]\s+\S", t)
+            and not re.search(r"(?:^|\s)(?:\d{1,2}[.)]|[-*•])\s", t))
 
 
 # ---------------------------------------------------------------- what a redraft changed
@@ -929,7 +936,8 @@ class Ideas:
             return
         who = t["owner"]
         extra = parse_extra(t["result"] or "") if t["status"] == "done" else {}
-        if extra.get("kind") == "task":                # it asks for work, not a test: the lead does it as a task
+        from_split = any(n.get("point") for n in json.loads(r["notes"] or "[]"))
+        if extra.get("kind") == "task" and from_split:  # a split point that asks for work, not a test: the lead does it as a task
             self._became_task(c, r, who, extra.get("do") or r["text"])
             return
         if t["status"] != "done":
@@ -946,6 +954,8 @@ class Ideas:
             was = guessed_of(r) if r["guessed"] is not None else [k for k in GUESSABLE if k not in found]
             guessed = [k for k in GUESSABLE if k in missing and k in was]
             claim = " ".join(str(extra.get("claim") or "").split()).strip("“”\"")[:300]
+            if not one_sentence(claim):                # not one plain sentence: the sentence stays as it was
+                claim = ""
             c.execute("UPDATE idea_drafts SET fields=?, status='ready', said=?, guessed=?, text=?, updated=? WHERE id=?",
                       (json.dumps(clean(f)), (f"{who} left out {', '.join(missing)}: the hub filled that in from your sentence." if missing else None),
                        json.dumps(guessed), claim if len(claim) >= 3 else r["text"], self.hub.now(), r["id"]))
@@ -1000,7 +1010,7 @@ class Ideas:
                 did = "id_" + uuid.uuid4().hex[:10]
                 at = now + i * 1e-3                   # in the message's order
                 c.execute("INSERT INTO idea_drafts(id,lab,by,text,status,fields,notes,created,updated) VALUES (?,?,?,?,?,?,?,?,?)",
-                          (did, lab["id"], me, p[:600], "drafting", "{}", json.dumps([{"by": me, "text": whole, "at": now, "asked": True}]), at, at))
+                          (did, lab["id"], me, p[:600], "drafting", "{}", json.dumps([{"by": me, "text": whole, "at": now, "asked": True, "point": i}]), at, at))
                 r = self.row(c, did)
                 if not (to and to != me and self._ask(c, me, r, lab, to, point=(i, len(pts), whole))):
                     self._by_hub(c, r)
@@ -1065,11 +1075,15 @@ def mount(app, hub, ideas: Ideas) -> None:
     @app.post("/labs/{lab_id}/split")
     def split(lab_id: str, body: SplitIn, me: dict = Depends(auth)):
         """Split into N: a message with numbered points becomes one item per point (ideas.py split)."""
+        if me.get("role") != "human":
+            raise HTTPException(403, "Only a person splits a message into points.")
         return guard(ideas.split, me["handle"], lab_id, body.text, body.to)
 
     @app.post("/hypotheses/{hid}/run-locked")
     def run_locked(hid: str, me: dict = Depends(auth)):
         """Ask the lead to run a locked test that has no run yet (ideas.py run_locked)."""
+        if me.get("role") != "human":
+            raise HTTPException(403, "Only a person asks for a locked test to run.")
         return guard(ideas.run_locked, me["handle"], hid)
 
     @app.get("/idea-drafts/{did}")
