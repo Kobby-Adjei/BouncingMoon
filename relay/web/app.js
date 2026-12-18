@@ -5693,22 +5693,26 @@ function showPicture(b) {
 // can't reach this page, the key or the network. It says how tall it is with a number (postMessage), held to a range.
 // The frame's address stays the same across draws (and its height is remembered), so a redraw keeps it running.
 const DRAW_H = [120, 1200], drawH = new Map();
-// every time its page loads, a drawing says its height. A load with no word from it means the frame is on another page now
-// (it tried to leave; this page's frame-src stopped it): the frame goes, a line says why, and it isn't loaded again
-const drawHeard = new WeakMap(), drawGone = new Set(), DRAW_QUIET = 4000;
+// every time its own page loads, a drawing says so (the number -1, from the page the hub wraps it in). The frame counts
+// its loads and those words: a load with no word to match means the frame is on another page now (it tried to leave;
+// this page's frame-src stopped it). Counting, not timing, so a slow machine or a late message can't fool it either way.
+// The frame goes, a line says why (the same node a redraw makes, so the cell isn't drawn anew), and it isn't loaded again
+const drawCount = new WeakMap(), drawGone = new Set(), DRAW_QUIET = 6000;
 const STOPPED = "This drawing tried to open another page, so it was stopped.";
+const drawStopped = () => h("p", { class: "sb-stopped", role: "status", text: STOPPED });
+const drawTally = (f) => { let t = drawCount.get(f); if (!t) drawCount.set(f, t = { loads: 0, hellos: 0 }); return t; };
 function drawStop(f) {
-  const key = f.dataset.key; drawGone.add(key.replace(/:full$/, ""));
+  drawGone.add(f.dataset.key.replace(/:full$/, ""));
   f.setAttribute("src", "about:blank");
-  f.replaceWith(h("p", { class: "sb-stopped", role: "status", "data-k": "draw-stopped-" + key, text: STOPPED }));
+  f.replaceWith(drawStopped());
 }
 const themeNow = () => document.documentElement.getAttribute("data-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
 addEventListener("message", (e) => {
   if (typeof e.data !== "number" || !Number.isFinite(e.data) || !e.source) return;
   for (const f of document.querySelectorAll("iframe.sb-draw")) {
     if (f.contentWindow !== e.source) continue;
-    drawHeard.set(f, performance.now());
-    if (f.dataset.full) continue;
+    if (e.data === -1) { drawTally(f).hellos++; continue; }               // its own page, loaded
+    if (f.dataset.full || e.data < 0) continue;
     const px = Math.round(Math.max(DRAW_H[0], Math.min(DRAW_H[1], e.data)));
     drawH.set(f.dataset.key, px); f.setAttribute("style", `height:${px}px`);      // as drawFrame writes it: a redraw finds the same node
   }
@@ -5717,9 +5721,8 @@ function drawFrame(b, src, key, px) {
   const f = h("iframe", { class: "sb-draw", src, sandbox: "allow-scripts", referrerpolicy: "no-referrer", loading: "lazy", "data-key": key,
     title: b.title, style: `height:${px}px` });
   f.addEventListener("load", () => {        // where it may go: this page's frame-src 'self' stops it opening any other address
-    const at = performance.now();
-    // its own page speaks as it loads (a moment either side of this event); silence for a while after it means another page
-    setTimeout(() => { if (f.isConnected && (drawHeard.get(f) || -1e9) < at - 300) drawStop(f); }, DRAW_QUIET);
+    const t = drawTally(f), n = ++t.loads;
+    setTimeout(() => { if (f.isConnected && t.loads >= n && t.hellos < n) drawStop(f); }, DRAW_QUIET);
   });
   return f;
 }
@@ -5727,7 +5730,7 @@ function showDrawing(b, x) {
   const kb = Math.max(1, Math.round((b.size || 0) / 1000));
   if (!b.src) return h("div", { class: "sb sb-fig sb-wide sb-drawing" }, sbHead(b.title), h("p", { class: "dim", text: `${b.name}, in the notebook's files.` }));
   const src = `${b.src}?theme=${themeNow()}`, key = b.file;
-  const frame = drawGone.has(key) ? h("p", { class: "sb-stopped", role: "status", text: STOPPED }) : drawFrame(b, src, key, drawH.get(key) || b.height || 420);
+  const frame = drawGone.has(key) ? drawStopped() : drawFrame(b, src, key, drawH.get(key) || b.height || 420);
   const full = (e) => { e.preventDefault(); if (drawGone.has(key)) return;
     const big = drawFrame(b, src, key + ":full", 0); big.dataset.full = "1"; big.style.height = "calc(100svh - 170px)";
     sheet({ title: b.title, full: true, body: h("div", { class: "sb-drawfull" }, big, b.caption ? h("p", { class: "sb-cap sb-say", text: b.caption }) : null), yes: null, no: "Close" }); };

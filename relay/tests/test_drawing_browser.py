@@ -127,7 +127,17 @@ def test_a_drawing_plays_in_its_cell_and_cant_reach_the_page_the_key_or_the_netw
             # it draws: 16 squares a row, the words from the run's numbers
             assert fr.locator("svg rect").count() == 32
             assert fr.locator("#say").text_content() == "Before: model B's parts in their own order. Match 0.05"
-            # and plays: Play moves the slider and the squares, to the end
+            # and plays: Play moves the slider and the squares, to the end. The notebook opens at its newest work, below
+            # this cell, so bring the drawing up first and let the page settle (the frames under it size themselves as they
+            # load): a click on a button still moving can land beside it
+            box.scroll_into_view_if_needed()
+            last = None
+            for _ in range(50):
+                now = (pg.evaluate("scrollY"), fr.locator("#play").bounding_box()["y"])
+                if now == last:
+                    break
+                last = now
+                pg.wait_for_timeout(150)
             fr.locator("#play").click()
             pg.wait_for_timeout(1000)
             mid = fr.locator("#say").text_content()

@@ -77,7 +77,7 @@ PAGE_HEAD = (
     "play:function(s,draw,ms){ms=ms||2400;var t0=null;function go(n){if(t0===null)t0=n;"
     "var p=Math.min(1,(n-t0)/ms);if(s)s.value=(+(s.min||0))+p*((+(s.max||100))-(+(s.min||0)));draw(p);if(p<1)requestAnimationFrame(go)}"
     "requestAnimationFrame(go)}};"
-    "addEventListener('load',function(){last=-9;size();if(window.ResizeObserver)new ResizeObserver(size).observe(document.body)});"
+    "addEventListener('load',function(){parent.postMessage(-1,'*');last=-9;size();if(window.ResizeObserver)new ResizeObserver(size).observe(document.body)});"
     "addEventListener('resize',size)})()</script></head><body>")
 
 
