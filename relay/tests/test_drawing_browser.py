@@ -1,0 +1,171 @@
+"""An agent asked "show me how the reordering lines up the two models; animate it" writes a drawing. In Chrome, against a
+hub served here: the drawing draws and plays in its cell, sized to its content, and it is sealed. From inside the frame a
+fetch to the hub fails, there are no cookies or storage, the page around it can't be reached, and nothing it tries
+(a picture, a fetch, moving itself or the page) reaches another address."""
+import http.server
+import socketserver
+import threading
+
+import pytest
+
+sync_api = pytest.importorskip("playwright.sync_api")
+pytest.importorskip("uvicorn")
+
+from relay import drawing as D
+from relay.tests.test_drawing import LINE_UP
+from relay.tests.test_show_pictures_browser import serve
+
+import tempfile
+
+from fastapi.testclient import TestClient
+
+from relay.experiments import ExperimentIn
+from relay.hub import create_app
+
+H = lambda t: {"Authorization": f"Bearer {t}"}
+
+
+def build():
+    """A notebook whose agent drew the reordering on its task. -> app, the person's key, lab, task."""
+    app = create_app(data_dir=tempfile.mkdtemp(), admin_token="adm", hosted_workers=False, file_threads=False)
+    c = TestClient(app)
+    kob = c.post("/owner", headers=H("adm"), json={"handle": "kobby"}).json()["token"]
+    c.post("/agents", headers=H(kob), json={"handle": "claudebob"})
+    lab = c.post("/labs", headers=H(kob), json={"name": "Shared inner structure", "question": "Do two models trained apart store words the same way?",
+                                               "members": [{"handle": "claudebob", "role": "lead"}]}).json()["id"]
+    n = c.post(f"/labs/{lab}/tasks", headers=H(kob), json={"to": "claudebob", "what": "Show me how the reordering lines up the two models. Animate it."}).json()["task"]["id"]
+    app.state.tasks.start("claudebob", n)
+    run = app.state.experiments.propose("claudebob", ExperimentIn(lab=lab, title="Line up layer 6", code="print(1)", minutes=5, task=n))["id"]
+    app.state.show.show("claudebob", n, [{"type": "drawing", "title": "Lining up layer 6: model B's parts slide into model A's order",
+                                          "html": LINE_UP, "run": run,
+                                          "caption": "Each square is one part of layer 6, shaded by what it reacts to. Model B's parts are the same set "
+                                                     "in a different order. Reordering slides each under its twin, and the match goes from 0.05 to 0.88."}])
+    return app, kob, lab, n
+
+
+class Catch(socketserver.ThreadingMixIn, socketserver.TCPServer):
+    """Another address: every request that reaches it is written down."""
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self):
+        self.hits = []
+        hits = self.hits
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                hits.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(b"reached")
+
+            def log_message(self, *a):
+                pass
+
+        super().__init__(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+
+def chrome(p):
+    try:
+        return p.chromium.launch(channel="chrome")
+    except Exception as e:
+        if "is not found" not in str(e):
+            raise
+        pytest.skip(f"no Chrome: {e}")
+
+
+def drawing_frame(pg):
+    pg.locator("iframe.sb-draw").first.wait_for(state="attached", timeout=60000)      # a busy machine (the suite at -n 6) is slow
+    for _ in range(200):
+        fr = next((f for f in pg.frames if f.url.endswith("/drawing?theme=light") or "/drawing?" in f.url), None)
+        if fr and fr.locator("#play").count():
+            return fr
+        pg.wait_for_timeout(100)
+    raise AssertionError("the drawing's frame never loaded")
+
+
+def test_a_drawing_plays_in_its_cell_and_cant_reach_the_page_the_key_or_the_network(monkeypatch):
+    app, kob, lab, n = build()
+    other = Catch()
+    away = f"http://127.0.0.1:{other.server_address[1]}"
+    # a drawing that tries every way out (the hub's checks would refuse it: here they're skipped, so the frame alone holds)
+    monkeypatch.setattr(D, "check", lambda v, where: v)
+    escape = ("<p id=out>trying</p><script>const o=document.getElementById('out'), said=[];"
+              f"new Image().src='{away}/img'; fetch('{away}/fetch').then(()=>said.push('fetched'),()=>said.push('no fetch'));"
+              f"try{{top.location='{away}/top'}}catch(e){{said.push('no top')}}"
+              f"setTimeout(()=>{{o.textContent=said.join(', ')}},500);setTimeout(()=>{{location.href='{away}/self'}},1500)</script>")
+    app.state.show.show("claudebob", n, [{"type": "drawing", "title": "Trying the way out", "html": escape, "sketch": True}])
+    server, port = serve(app)
+    try:
+        with sync_api.sync_playwright() as p:
+            b = chrome(p)
+            pg = b.new_page(viewport={"width": 1440, "height": 1000})
+            pg.set_default_timeout(20000)
+            errors = []
+            pg.on("pageerror", lambda e: errors.append(str(e)))
+            pg.goto(f"http://127.0.0.1:{port}/app")
+            pg.evaluate("k => { localStorage.setItem('relay_key', k); document.cookie = 'bm_probe=secret; path=/'; }", kob)
+            pg.goto(f"http://127.0.0.1:{port}/app#n/{lab}")
+            pg.reload(wait_until="load")
+            box = pg.locator(".sb-drawing").first
+            frame_el = box.locator("iframe.sb-draw")
+            frame_el.wait_for(state="attached", timeout=60000)
+            assert frame_el.get_attribute("sandbox") == "allow-scripts"
+            fr = drawing_frame(pg)
+            # it draws: 16 squares a row, the words from the run's numbers
+            assert fr.locator("svg rect").count() == 32
+            assert fr.locator("#say").text_content() == "Before: model B's parts in their own order. Match 0.05"
+            # and plays: Play moves the slider and the squares, to the end
+            fr.locator("#play").click()
+            pg.wait_for_timeout(1000)
+            mid = fr.locator("#say").text_content()
+            assert mid.startswith("Sliding into place… match ") or mid.startswith("After:"), mid
+            pg.wait_for_timeout(2000)
+            assert fr.locator("#say").text_content() == "After: each part sits under its twin. Match 0.88"
+            assert fr.locator("#t").input_value() == "100"
+            # sized to its content: the frame took the height the drawing said (a number), not the 420 it started at
+            inner = fr.evaluate("Math.ceil(document.body.getBoundingClientRect().height)")
+            outer = frame_el.evaluate("f => f.getBoundingClientRect().height")
+            assert abs(outer - 2 - inner) <= 3 and int(outer) != 422, (inner, outer)
+            # the words under it
+            cap = box.locator(".sb-cap").last.text_content()
+            assert cap.startswith("Sealed: it can't see your notebook, your keys or the internet · numbers from the run “Line up layer 6” · "), cap
+            assert box.locator("a", has_text="Download").get_attribute("download").startswith("drawing-lining-up-layer-6")
+            # sealed: an origin of its own; no way to the hub, the cookie, storage or the page around it
+            assert fr.evaluate("self.origin") == "null"
+            got = fr.evaluate(f"""async () => {{
+                const r = {{}};
+                try {{ await fetch('http://127.0.0.1:{port}/health'); r.fetch = 'reached'; }} catch (e) {{ r.fetch = 'failed'; }}
+                try {{ await fetch('/labs'); r.fetch2 = 'reached'; }} catch (e) {{ r.fetch2 = 'failed'; }}
+                try {{ r.cookie = document.cookie === '' ? 'empty' : 'read: ' + document.cookie; }} catch (e) {{ r.cookie = 'threw ' + e.name; }}
+                try {{ localStorage.getItem('relay_key'); r.storage = 'reached'; }} catch (e) {{ r.storage = 'threw ' + e.name; }}
+                try {{ r.parent = 'reached ' + parent.document.title; }} catch (e) {{ r.parent = 'threw ' + e.name; }}
+                try {{ r.key = 'reached ' + parent.localStorage.getItem('relay_key'); }} catch (e) {{ r.key = 'threw ' + e.name; }}
+                return r; }}""")
+            assert got["fetch"] == "failed" and got["fetch2"] == "failed", got
+            assert got["cookie"] in ("empty", "threw SecurityError"), got
+            assert got["storage"] == "threw SecurityError" and got["parent"] == "threw SecurityError" and got["key"] == "threw SecurityError", got
+            # nothing it tried reached another address, and the page stayed where it was
+            pg.locator(".sb-drawing").nth(1).scroll_into_view_if_needed()       # its frame loads when it comes into view
+            pg.wait_for_timeout(3000)                 # its picture, fetch and top move at once; it moves itself 1.5 s on
+            assert other.hits == [], other.hits
+            assert pg.url == f"http://127.0.0.1:{port}/app#n/{lab}"
+            assert not any(f.url.startswith(away) for f in pg.frames), [f.url for f in pg.frames]     # the frame stayed (frame-src 'self')
+            assert any(f.url.startswith("chrome-error://") for f in pg.frames)       # it ran, tried to leave, and Chrome stopped it
+            # See its code: the code as the agent wrote it, read-only
+            box.locator("a", has_text="See its code").click()
+            pre = pg.locator("dialog.sheet pre.sb-code")
+            pre.wait_for()
+            for _ in range(50):
+                if "bm.play(t, draw, 2400)" in pre.text_content():
+                    break
+                pg.wait_for_timeout(100)
+            assert pre.text_content() == LINE_UP
+            assert not errors, errors
+            b.close()
+    finally:
+        server.should_exit = True
+        other.shutdown()

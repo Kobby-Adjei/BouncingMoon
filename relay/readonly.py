@@ -1382,6 +1382,29 @@ def show_picture(b: dict, page=None) -> str:
             + (f"<p class='sb-cap sb-say'>{esc(b['caption'])}</p>" if b.get("caption") else "") + f"<p class=sb-cap>{src}</p></div>")
 
 
+def show_drawing(b: dict, page=None) -> str:
+    """An agent's drawing, sealed as in the app: its own page from the hub (drawing.CSP), in a sandboxed frame. This page
+    runs no script, so the frame keeps the height the agent asked for, and follows the reader's light or dark setting."""
+    f = ((getattr(page, "nb", None) or {}).get("files") or {}).get(b["file"]) if page else None
+    src = f["page"][: -len("/original")] + "/drawing" if f and f["page"].endswith("/original") else None
+    name = b.get("name") or b["file"]
+    acts = (f"<span class=sb-acts><a href='{esc(src)}' target=_blank rel=noopener>Open full size</a>"
+            f"<a href='{esc(src)}?view=code' target=_blank rel=noopener>See its code</a>"
+            f"<a href='{esc(src)}?view=file' download='{esc(name)}'>Download</a></span>") if src else ""
+    frame = (f"<iframe class=sb-draw sandbox=allow-scripts referrerpolicy=no-referrer loading=lazy src='{esc(src)}' "
+             f"style='height:{int(b.get('height') or 420)}px' title='{esc(b['title'])}'></iframe>" if src
+             else f"<p class=dim>{esc(name)}, in the notebook's files.</p>")
+    run = b.get("run")
+    said = page and run and (next((k.get("title") for k in (page.nb.get("cells") or []) if k.get("id") == run and k.get("title")), None)
+                             or page.labels.get(run))
+    whence = ("a sketch: no run's numbers in it" if b.get("sketch") or not run
+              else f"numbers from the run {page.to(run, '“' + said + '”') if said else esc(run)}" if page else f"numbers from the run {esc(run)}")
+    kb = max(1, round((b.get("size") or 0) / 1000))
+    return (f"<div class='sb sb-fig sb-wide sb-drawing'>{fig_head(b['title'], acts)}<div class=sb-drawbox>{frame}</div>"
+            + (f"<p class='sb-cap sb-say'>{esc(b['caption'])}</p>" if b.get("caption") else "")
+            + f"<p class=sb-cap>Sealed: it can't see the notebook, keys or the internet · {whence} · {kb} KB</p></div>")
+
+
 def show_heatmap(b: dict) -> str:
     grids = [(b.get("name"), b["values"])] + ([(b["pair"].get("name"), b["pair"]["values"])] if b.get("pair") else [])
     vals = [v for _, g in grids for r in g for v in r if v is not None]
@@ -1515,6 +1538,8 @@ def show_block(b: dict, page=None) -> str:
         return f"<div class='sb sb-chartbox'>{show_chart(b)}</div>"
     if t == "picture":
         return show_picture(b, page)
+    if t == "drawing":
+        return show_drawing(b, page)
     if t == "heatmap":
         return show_heatmap(b)
     if t == "scatter":

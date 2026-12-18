@@ -943,7 +943,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     page_headers = {
         "Content-Security-Policy": ("default-src 'none'; script-src 'self'; connect-src 'self'; worker-src 'self'; "
                                     "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self'; "
-                                    "manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
+                                    "manifest-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
         "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "no-referrer",
         "Cache-Control": "no-store",

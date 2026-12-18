@@ -56,7 +56,7 @@ INSTRUCTIONS = (
     "the end of tool results (\"Note from …\"), so follow them. When only the person can decide, pick a sensible default "
     "and propose it with an Approve button (`ask_person` with options, or `show` with choices); use `show` for plans and "
     "results too (checklist, metric, table, chart), and to show how something looks (a run's picture, a heatmap, a "
-    "scatter). Find public data with `search_data` (datasets, models, sound clips; "
+    "scatter, or a drawing you write when it moves or needs a slider). Find public data with `search_data` (datasets, models, sound clips; "
     "each with its size and licence), then `fetch_dataset` brings data and `fetch_model` brings model weights into the lab "
     "for runs; runs have no open internet; model calls go through bm.model. Dig with code: probe data and models "
     "with short exploring scripts (run_code, else run_experiment) and turn what you find into the next questions "
