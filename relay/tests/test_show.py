@@ -236,6 +236,7 @@ def test_heatmap_and_scatter_shapes_are_numbers_only_with_size_limits():
     assert "heatmap" in S.DESCRIPTION and "scatter" in S.DESCRIPTION and "picture" in S.DESCRIPTION
     assert {"picture", "heatmap", "scatter"} <= set(S.ARGS["properties"]["blocks"]["items"]["properties"]["type"]["enum"])
     bad = [
+        ([{"type": "scatter", "points": [{"x": -1e308, "y": 0}, {"x": 1e308, "y": 1}]}], "at most 1e15"),
         ([{"type": "heatmap", "rows": ["a", "b"], "values": [[1, 2], [3]]}], "every row as long"),
         ([{"type": "heatmap", "rows": ["a"], "values": [[1, 2]], "pair": {"values": [[1]]}}], "the same shape as values"),
         ([{"type": "heatmap", "rows": ["a", "b"], "values": [[1]]}], "one list per row label"),
@@ -295,6 +296,13 @@ def test_a_picture_is_one_of_the_labs_own_image_files(hub):
         db.execute("UPDATE media SET revoked=1 WHERE id=?", (gone,))
     text, bad = mcp(c, t["codex"], "show", {"task": n, "blocks": [{"type": "picture", "file": gone, "title": "x"}]})
     assert bad and "no file" in text
+    big = lab_file(c, t, lab["id"], "big.png", png(3, 3))     # every viewer downloads it: over 8 MB is refused
+    S.PICTURE_MAX, keep = 50, S.PICTURE_MAX
+    try:
+        text, bad = mcp(c, t["codex"], "show", {"task": n, "blocks": [{"type": "picture", "file": big, "title": "x"}]})
+    finally:
+        S.PICTURE_MAX = keep
+    assert bad and "Save a smaller figure" in text, text
     # the shared page draws all three, from numbers and a link scoped to the page; nothing an agent wrote is markup
     from relay import notebook, readonly
     nb = notebook.build(notebook.parts(app), {"handle": "kobby", "role": "human"}, lab["id"], public=True)

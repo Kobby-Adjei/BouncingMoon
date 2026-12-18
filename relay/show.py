@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 from typing import Optional
 from urllib.parse import urlsplit
@@ -35,6 +36,7 @@ CREATE TABLE IF NOT EXISTS task_shows(
 CREATE INDEX IF NOT EXISTS task_shows_by_task ON task_shows(task, id);
 CREATE INDEX IF NOT EXISTS task_shows_by_lab ON task_shows(lab);
 """
+PICTURE_MAX = 8_000_000
 TYPES = ("choices", "checklist", "table", "compare", "metric", "chart", "callout", "link", "picture", "heatmap", "scatter")
 INTERACTIVE = ("choices",)               # what the shared page leaves out
 ACTIONS = ("approve_run", "lock_idea", "run_overnight", "open_cell")
@@ -122,9 +124,14 @@ def _text(v, where: str, n: int, required: bool = True) -> Optional[str]:
     return v or None
 
 
+NUM_MAX = 1e15                                   # past this a chart's span overflows (scale it, or show its log)
+
+
 def _num(v, where: str) -> float:
     if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
         raise ShowError(f"{where}: a number.")
+    if abs(v) > NUM_MAX:
+        raise ShowError(f"{where}: at most 1e15 either way. Scale the numbers, or show their log.")
     return v
 
 
@@ -502,6 +509,9 @@ class Show:
             raise ShowError(f"picture: the hub couldn't read {r['name'] or r['file']}. Save it as PNG or JPEG.")
         path = self.hub.files.blob(r["artifact"]) if getattr(self.hub, "files", None) else None
         mime = sniff(path)["mime"] if path else None
+        if path and os.path.getsize(path) > PICTURE_MAX:          # every viewer downloads it: a figure, not a raw image
+            raise ShowError(f"picture: {r['name'] or r['file']} is over {PICTURE_MAX // 1_000_000} MB. Save a smaller "
+                            "figure (matplotlib: savefig('out/name.png', dpi=100)).")
         if mime not in PICTURE_TYPES:
             raise ShowError(f"picture: {r['name'] or r['file']} isn't a picture the app can draw (PNG, JPEG, GIF or WebP). "
                             "Save the figure as PNG (matplotlib: savefig('out/name.png')).")
