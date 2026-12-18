@@ -29,6 +29,7 @@ from pydantic import BaseModel, Field
 
 from . import openrouter as OR
 from .research import NAMES as RESEARCH_NAMES, TOOLS as RESEARCH_TOOLS
+from .talk import RETURNED
 
 from . import show as SHOW
 from .labs import PLAN_SHAPE, WRITING        # how agents write for the person; a plan's four parts (labs.py)
@@ -1574,8 +1575,9 @@ class Hosted:
             chooser = getattr(hub, "chooser", None)
             choosing = bool(chooser and chooser.wants(c, t))
             talk = getattr(hub, "talk", None)
-            if talk and talk.blocked(c, n):           # it stopped for a person's answer: the answer starts it again
-                return
+            q = talk.blocked(c, n) if talk else None
+            if q and not talk.answered_back(c, n, q):  # it stopped for a person's answer: the answer starts it again,
+                return                                # and so does work it handed on coming back after it asked
             from .loop import waits
             if waits(c, t):                           # held for the head's OK, or the notebook is paused: not started, not charged
                 return
@@ -1691,7 +1693,7 @@ class Hosted:
             if not paused_now():
                 hub.tasks._woke(me, n)
 
-        finished, waits = False, None
+        finished, waits, held = False, None, None   # held: still waiting on its question after reading what came back
         for _ in range(TURNS_MAX):
             if stopping():
                 return self._stuck(n, "Stopped before it finished.")
@@ -1835,7 +1837,7 @@ class Hosted:
                     name == "finish_task" for _, name, _ in turn.calls):
                 return self._stuck(n, f"Stopped: it made the same call {REPEATS_MAX} times in a row "
                                       f"({', '.join(sorted({name for _, name, _ in turn.calls}))}) without getting further.")
-            outs, pics, waits = [], {}, None
+            outs, pics, waits, held = [], {}, held, None
             for cid, name, args in turn.calls:
                 err = valid(name, args)
                 if err:
@@ -1902,6 +1904,10 @@ class Hosted:
                     outs.append((cid, got, False))
                 except Exception as e:
                     outs.append((cid, str(e)[:500], True))
+            returned = False                          # work it handed on came back (tasks._report_back): read it in a turn
+            if getattr(hub, "talk", None) and outs and not finished and waits:
+                with hub.store.ro() as c:
+                    returned = any(RETURNED(r) for r in hub.talk.pending(c, me, n))
             heard = hub.talk.take(me, n) if getattr(hub, "talk", None) and outs and not finished else ""
             if heard:                                 # a person wrote to it while it worked: it reads it in this turn
                 cid, text, bad = outs[-1]
@@ -1910,8 +1916,9 @@ class Hosted:
             if finished:
                 break
             self._log_work(n, turn.calls, outs)          # what it looked at and found: a hand-off passes it on (tasks.handover)
-            if waits:                                 # it asked and waits: it stops here, and the answer starts it again
+            if waits and not returned:                # it asked and waits: it stops here, and the answer starts it again
                 break
+            held = waits                              # one more turn to read what came back, then it waits again
             if len(refused) >= REPEATS_MAX and len(set(refused[-REPEATS_MAX:])) == 1:   # finishing refused for the same
                 return self._stuck(n, f"Stopped: its finish was refused {REPEATS_MAX} times for the same reason. "  # reason: it
                                       f"{refused[-1].splitlines()[0][:240]}")             # can't get further on its own

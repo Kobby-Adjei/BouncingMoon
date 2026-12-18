@@ -517,7 +517,9 @@ class Chain:
         how = {"done": "found", "stuck": "got stuck", "stopped": "was stopped"}[t["status"]]
         text = f"Part (task {t['id']}, {t['owner']}) {how}: {clean(t['summary'] or t['result'] or t['what'], 300)}"
         by = self.hub.SYSTEM if t["owner"] == lead["owner"] else t["owner"]
-        c.execute("INSERT INTO task_notes(task,lab,by,kind,text,at) VALUES (?,?,?,?,?,?)", (lead["id"], t["lab"], by, "note", text, self.hub.now()))
+        from .talk import RETURNED_EFFECT              # marked as work come back: a lead waiting on a question still reads it
+        c.execute("INSERT INTO task_notes(task,lab,by,kind,text,at,effect) VALUES (?,?,?,?,?,?,?)",
+                  (lead["id"], t["lab"], by, "note", text, self.hub.now(), f"{RETURNED_EFFECT}{t['id']}"))
 
     def sync(self, c, lab_id: str) -> None:
         """Questions follow their tasks, by whatever path the task changed: taken back and given on (it follows the new

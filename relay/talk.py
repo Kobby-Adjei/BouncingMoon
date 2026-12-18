@@ -123,6 +123,8 @@ PROPOSED = re.compile(r"\b(?:want me to|shall i|should i|tell me (?:if|when|whet
 CLOSING = re.compile(r"(?:^|[.!?\n]\s*)((?:tell me|let me know|shall i|should i|want me to|do you want|needs from you:|say (?:go|yes)|"
                      r"approve|reply (?:go|yes))[^\n]{3,300})\s*$", re.I)
 GO_EFFECT = "go ahead: submit the run"
+RETURNED_EFFECT = "answer from task "   # a note that is work its task handed on, come back (tasks._report_back)
+RETURNED = lambda r: (r["effect"] or "").startswith(RETURNED_EFFECT)
 SUBMIT = "Submit the run you proposed now with run_experiment (lab: the lab's id, task: this task), instead of describing it again."
 
 
@@ -261,6 +263,13 @@ class Talk:
         r = c.execute("SELECT * FROM task_notes WHERE task=? AND kind='ask' AND (blocking=1 OR proposal IS NULL) AND closed IS NULL"
                       " AND went_ahead IS NULL ORDER BY id DESC LIMIT 1", (n,)).fetchone()
         return dict(r) if r else None
+
+    @staticmethod
+    def answered_back(c, n: int, q) -> bool:
+        """Work task n's agent handed on came back after question q (tasks._report_back), not yet read: that answer
+        may change what it asked, so the agent runs to read it."""
+        return bool(c.execute("SELECT 1 FROM task_notes WHERE task=? AND kind='note' AND delivered IS NULL AND id>? "
+                              f"AND effect LIKE '{RETURNED_EFFECT}%'", (n, q["id"])).fetchone())
 
     def thread(self, c, n: int) -> list:
         """Everything said on a task, oldest first, as the notebook shows it under the cell."""
