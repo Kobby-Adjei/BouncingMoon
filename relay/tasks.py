@@ -917,7 +917,7 @@ class Tasks:
             c.execute("UPDATE lab_tasks SET status=?, verdict=?, result=?, summary=?, finished=?, touched=?, stuck_ask=? WHERE id=?",
                       (status, verdict, result[:RESULT_MAX] or None, first_line(result) or None, now, now,
                        json.dumps(need) if need else None, n))
-            self._ended(c, n)
+            self._ended(c, n, done=not stuck)
             self.hub.labs.attach(c, lab["id"], me, media, task=n)          # what it wrote and what its code saved: the lab's files now
             head = (f"Task {n} stuck: " if stuck else f"Check of task {r['checks']}: {VERDICT_WORDS[verdict]}. " if r["kind"] == "check"
                     else f"Task {n} done: ")
@@ -1013,14 +1013,17 @@ class Tasks:
         note = " ".join(note.split())
         self.taint(c, n, me)
         said = (f"{me} asked it to try again" if retry else f"{me} sent it back")
-        c.execute("UPDATE lab_tasks SET status='waiting', verdict=NULL, touched=?, turn=?, seen=NULL, note=? WHERE id=?",
-                  (self.hub.now(), self._turn(c), said + ("." if retry else f": {note}" if note else "."), n))
+        from .loop import hold_for                     # one rule for what waits for the head (loop.py), as when it was given:
+        held = hold_for(c, lab, me, r["owner"], self.hub.SYSTEM)   # a person sending it back is their OK; what it held before
+        c.execute("UPDATE lab_tasks SET status='waiting', verdict=NULL, touched=?, turn=?, seen=NULL, note=?, held=? WHERE id=?",
+                  (self.hub.now(), self._turn(c), said + ("." if retry else f": {note}" if note else "."), held, n))
         if "stop_requested" in r.keys():               # an agent BouncingMoon runs starts clean: not stopped, nothing half-written
             c.execute("UPDATE lab_tasks SET stop_requested=0, progress=NULL, doing=NULL WHERE id=?", (n,))
         hy = getattr(self.hub, "hypotheses", None)
         if hy:
             hy.on_finished(c, self.row(c, n))          # what it decided is open again
-        self._woke(r["owner"], n)
+        if not held:                                   # held: the head's OK wakes it (loop.py)
+            self._woke(r["owner"], n)
         bare = (note or "").strip().rstrip(".!").lower() in ("", "try again")     # the button's own words: no note of theirs
         self.hub.labs.event(c, lab, "task", (f"{me} asked {r['owner']} to try task {n} again" if retry else f"Task {n} sent back to {r['owner']}")
                             + (f": {note}" if note and not (retry and bare) else "."), by=me, ref=n)
@@ -1484,11 +1487,12 @@ class Tasks:
                 done.append(r["id"])
             return done
 
-    def _ended(self, c, n: int) -> None:
-        """A task is over (finished, stuck or taken back): a question it asked needs no answer now."""
+    def _ended(self, c, n: int, done: bool = False) -> None:
+        """A task is over (stuck or taken back): a question it asked needs no answer now. done: finished with a result,
+        its questions to the person stay answerable (talk.close_asks)."""
         talk = getattr(self.hub, "talk", None)
         if talk:
-            talk.close_asks(c, n)
+            talk.close_asks(c, n, done=done)
 
     def _finished(self, c, r) -> None:
         """A task is over: the lab's lead may need to pull the step together (see hosted.py)."""

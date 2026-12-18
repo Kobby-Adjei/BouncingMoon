@@ -2720,7 +2720,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                               "ask": True, "subject": f"{t['name']} is waiting for you"})
             for q in c.execute("SELECT n.task, n.by, n.text, l.id AS lab, l.name FROM task_notes n JOIN lab_tasks t ON t.id=n.task"
                                " JOIN labs l ON l.id=n.lab WHERE n.kind='ask' AND n.closed IS NULL AND n.ask_for=?"
-                               " AND t.status IN ('waiting','working') ORDER BY n.id LIMIT 5", (h,)):     # an agent's question (talk.py)
+                               " AND t.status IN ('waiting','working','done') ORDER BY n.id LIMIT 5", (h,)):     # an agent's question (talk.py)
                 lines.append({"text": f"{q['name']}: {q['by']} asks you: {' '.join(q['text'].split())[:160]}",
                               "url": f"/app#labs/{q['lab']}/c/t{q['task']}", "ask": True, "subject": f"{q['name']}: an agent asks you something"})
             for x in c.execute("SELECT x.id, x.title, x.proposed_by, l.id AS lab, l.name FROM experiments x JOIN labs l ON l.thread=x.thread"

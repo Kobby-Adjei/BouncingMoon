@@ -127,8 +127,10 @@ ACT_TOOLS = [
                     "words. Its answer goes back to the agent as the person's.",
      "inputSchema": _task_arg({"answer": {"type": "string", "description": "One of its options, or a short answer"}}, ("task", "answer"))},
     {"name": "sign_off", "title": "Sign off a step",
-     "description": "Give the head's OK on a step that waits for it, so the notebook moves on to the next step, as OK, go does.",
-     "inputSchema": _lab_arg()},
+     "description": "Give the head's OK on a step that waits for it, so the notebook moves on to the next step, as OK, go does. "
+                    "When an idea's locked test is older than the plan, it says so and signs off only with confirm.",
+     "inputSchema": {**_lab_arg(), "properties": {**_lab_arg()["properties"], "confirm": {
+         "type": "boolean", "description": "Sign off even though an idea's locked test was made before the last plan change"}}}},
     {"name": "ask_notebook", "title": "Ask a notebook's agents",
      "description": "Ask or tell a notebook's agents something new, as the box at the bottom of the notebook does: it becomes a "
                     "task for the lead agent, or for the agent named in to. Use it to start work, such as a search for prior papers.",
@@ -648,6 +650,12 @@ def mount(app, hub) -> None:
         steps = labs.get(me["handle"], lab["id"])["steps"]
         if s["step"] + 1 >= len(steps):
             raise Refused(f"{steps[s['step']]['name']} is the last step: there's no next step to move on to.")
+        if not args.get("confirm"):                  # as the app's OK, go: the person confirms first (hypotheses.relock)
+            from .hypotheses import relock
+            with store.ro() as c:
+                stale = sorted(set(relock(c, c.execute("SELECT * FROM labs WHERE id=?", (lab["id"],)).fetchone()).values()))
+            if stale:
+                raise Refused(" ".join(stale) + " To sign off anyway, call sign_off again with confirm: true.")
         x = press("POST", "/labs/{lab_id}/step", me, lab_id=lab["id"], body=body(MoveIn, to=s["step"] + 1))
         return f"Signed off. {lab['name']} is now on step {s['step'] + 2}: {steps[s['step'] + 1]['name']}.", x
 

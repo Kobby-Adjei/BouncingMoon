@@ -755,6 +755,57 @@ def novelty(c, r) -> dict:
     return {"state": state, "says": says, "answers": answers}
 
 
+RELOCK = "The locked test was made before your last plan change. Ask {lead} to re-lock it so it matches."
+
+
+def relock(c, lab) -> dict:
+    """Ideas whose locked test is older than the plan, {idea id: words for the person}. Read only: it flags, and the gates
+    still judge the test as it was locked. An idea is flagged when, in the step the lab is on now,
+    - its test was locked during this step, and nothing has counted toward it yet (no run, no number since the lock);
+    - and the lead's work in this step changed after the lock: a task of the lead's (or one starting or wrapping up the
+      step) finished after it, and was given after it or got a person's word after it (a reply that sent it back);
+    - and no idea of the lab was locked after that change (a re-lock clears the flag for all)."""
+    has = lambda name: c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
+    if not (has("hypotheses") and has("lab_tasks")):
+        return {}
+    since = c.execute("SELECT MAX(at) FROM lab_events WHERE lab=? AND kind='step'", (lab["id"],)).fetchone()[0] if has("lab_events") else None
+    since = since if since is not None else (lab["created"] or 0)
+    ideas = c.execute("SELECT * FROM hypotheses WHERE lab=? AND declared_at IS NOT NULL AND declared_at>=? AND metric IS NOT NULL"
+                      " AND status IN ('untested','testing','inconclusive') AND decided_by IS NULL", (lab["id"], since)).fetchall()
+    if not ideas:
+        return {}
+    leads = [m["handle"] for m in c.execute("SELECT handle FROM lab_members WHERE lab=? AND role='lead' ORDER BY joined, rowid", (lab["id"],))]
+    plan = c.execute("SELECT * FROM lab_tasks WHERE lab=? AND step=? AND status='done' AND kind='work' AND finished IS NOT NULL AND (purpose IN "
+                     f"('kickoff','wrapup'){' OR owner IN (' + ','.join('?' * len(leads)) + ')' if leads else ''}) ORDER BY finished",
+                     (lab["id"], lab["step"], *leads)).fetchall()
+    shows = has("task_shows")
+
+    def people(t, after) -> bool:                    # a person's word on it since: a reply, a send-back, an answer
+        if not has("task_notes"):
+            return False
+        for n in c.execute("SELECT n.* FROM task_notes n JOIN agents a ON a.handle=n.by WHERE n.task=? AND n.at>? AND a.role='human'"
+                           " AND n.kind IN ('note','answer')", (t["id"], after)):
+            if n["kind"] == "answer" and shows and c.execute(        # the press that locked the idea isn't a change to the plan
+                    "SELECT 1 FROM task_shows WHERE ask=? AND blocks LIKE '%lock_idea%'", (n["answers"],)).fetchone():
+                continue
+            return True
+        return False
+    newest = max(x["declared_at"] for x in c.execute("SELECT declared_at FROM hypotheses WHERE lab=? AND declared_at IS NOT NULL", (lab["id"],)))
+    out = {}
+    for r in ideas:
+        at = r["declared_at"]
+        changed = [t for t in plan if t["finished"] > at and (t["created"] > at or people(t, at))]
+        if not changed or newest > changed[-1]["finished"]:
+            continue
+        if has("hypothesis_runs") and c.execute("SELECT 1 FROM hypothesis_runs WHERE hypothesis=?", (r["id"],)).fetchone():
+            continue                                 # something counts toward it already: the test it ran under stands
+        if has("metrics") and c.execute("SELECT 1 FROM metrics m JOIN lab_tasks t ON t.id=m.task WHERE t.hypothesis=? AND m.created>? LIMIT 1",
+                                        (r["id"], at)).fetchone():
+            continue
+        out[r["id"]] = RELOCK.format(lead=changed[-1]["owner"] if changed[-1]["owner"] in leads else (leads[0] if leads else changed[-1]["owner"]))
+    return out
+
+
 class Hypotheses:
     def __init__(self, hub):
         """hub: store, now, SYSTEM, labs, tasks, provenance, person_of, lab_changed, and papers (set once it exists:

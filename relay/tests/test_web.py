@@ -1169,14 +1169,19 @@ const cells = [
     thread: [{ id: 7, kind: "ask", open: true, to: "kobby", at: 10, text: "Use the 4 good clips?", options: ["Yes, use the 4", "Find replacements first"], blocking: false }] },
   { id: "t3", kind: "task", task: 3, by: "codex-res", status: "waiting", shows: [{ id: 4, ask: 9, open: true, blocks: [{ type: "choices", prompt: "Approve the plan?", options: [{ label: "Approve", primary: true }, { label: "Change it" }] }] }],
     thread: [{ id: 9, kind: "ask", open: true, to: "kobby", at: 20, text: "Approve the plan?", options: [] }] },
-  { id: "t4", kind: "task", task: 4, by: "codex-res", status: "done", thread: [{ id: 11, kind: "ask", open: true, to: "kobby", at: 30, text: "Old", options: [] }] },
+  { id: "t4", kind: "task", task: 4, by: "codex-res", status: "dropped", thread: [{ id: 11, kind: "ask", open: true, to: "kobby", at: 30, text: "Old", options: [] }] },
   { id: "t5", kind: "task", task: 5, by: "codex-res", status: "working", thread: [{ id: 12, kind: "ask", open: true, to: "ama", at: 40, text: "Not yours", options: [] }] },
   { id: "t6", kind: "task", task: 6, by: "claude-lead", status: "done", thread: [{ id: 3, kind: "ask", open: false, to: "kobby", at: 5, text: "Use the 4 good clips", answer: 4 },
                                                                             { id: 4, kind: "answer", by: "kobby", at: 6, text: "Yes, use the 4" }] },
 ];
 console.log(JSON.stringify(asksFor(cells, "kobby")));
 """)
-    assert [x["cell"] for x in got] == ["t3", "t2"]                        # newest first; a closed task's or someone else's ask isn't yours
+    done = _node(js[a:b] + r"""
+console.log(JSON.stringify(asksFor([{ id: "t8", kind: "task", task: 8, by: "codex-res", status: "done",
+  thread: [{ id: 13, kind: "ask", open: true, to: "kobby", at: 50, text: "Which pass level?", options: ["80%", "90%"] }] }], "kobby").map((x) => x.cell)));
+""")
+    assert done == ["t8"]                       # a question its task finished with stays yours to answer (relay/talk.py ASKABLE)
+    assert [x["cell"] for x in got] == ["t3", "t2"]                        # newest first; a taken-back task's or someone else's ask isn't yours
     assert got[1]["text"] == "Use the 4 good clips?" and [o["label"] for o in got[1]["options"]] == ["Yes, use the 4", "Find replacements first"]
     assert got[1]["again"] == {"text": "Yes, use the 4", "at": 6} and got[0]["again"] is None     # asked before, by the same agent: what you said
     assert got[0]["options"] == [{"label": "Approve", "show": 4, "i": 0, "primary": True}, {"label": "Change it", "show": 4, "i": 1, "primary": False}]

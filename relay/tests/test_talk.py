@@ -211,15 +211,16 @@ def test_an_agent_asks_and_the_answer_comes_back_into_its_task(hub):
     text, _ = mcp(c, t["codex"], "my_tasks", {})
     assert "kobby answered “Which benchmark?”: CIFAR-10-C" in text and "You asked kobby: Which benchmark?" in text
     assert c.get("/me/needs", headers=H(t["kobby"])).json()["count"] == 0
-    # a question it doesn't wait for: answered with the next tool result; one left open ends with the task
+    # a question it doesn't wait for: answered with the next tool result; one left open outlives the task (its answer
+    # sends the task back: test_persons_word.py)
     mcp(c, t["codex"], "ask_person", {"task": n, "question": "Should I include preprints?"})
     assert reply(c, t, n, "Yes.").json()["did"] == "answered"                                   # a typed reply answers it
     text, _ = mcp(c, t["codex"], "search_lab", {"lab": lab["id"], "query": "x"})
     assert "kobby answered your question on task" in text and "(“Should I include preprints?”): Yes." in text
     mcp(c, t["codex"], "ask_person", {"task": n, "question": "Plot or table?"})
     mcp(c, t["codex"], "finish_task", {"task": n, "result": "Done."})
-    assert c.get("/me/needs", headers=H(t["kobby"])).json()["count"] == 0
-    assert [x["open"] for x in cell(c, t, lab, n)["thread"] if x["kind"] == "ask"] == [False, False, False]
+    assert c.get("/me/needs", headers=H(t["kobby"])).json()["count"] == 1
+    assert [x["open"] for x in cell(c, t, lab, n)["thread"] if x["kind"] == "ask"] == [False, False, True]
     # only on its own open task, and a few short options
     k = give(c, t, lab, to="gemini")
     assert mcp(c, t["codex"], "ask_person", {"task": k, "question": "Mine?"})[1]
