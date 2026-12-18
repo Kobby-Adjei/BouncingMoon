@@ -1266,6 +1266,63 @@ p.bbody.dim { border-left-color: var(--line); font-size: 15px; }
 .sb-drawbox .sb-draw { min-width: 640px; }
 .sb-draw { display: block; width: 100%; border: 1px solid var(--line2); border-radius: 4px; background: var(--bg); color-scheme: normal; }
 .sb-drawfull .sb-draw { min-height: 320px; }
+/* A blind vote (vote.py): two pages side by side, names hidden; then the names, and once your pairs are done, the ranking.
+   It takes the cell's whole width: two pages to play need the room. */
+.cbody:has(.sb-vote), .shows:has(.sb-vote) { max-width: none; }
+.sb-vote { display: grid; gap: 4px; }
+.vt-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 13.5px; }
+.vt-head > b { font-weight: 600; }
+.vt-prog { display: inline-flex; gap: 4px; align-items: center; margin-left: 4px; }
+.vt-prog i { display: block; width: 22px; height: 4px; border-radius: 2px; background: var(--line); }
+.vt-prog i.on { background: var(--ink); }
+.vt-more { width: 28px; height: 28px; }
+.vt-q { margin: 4px 0 8px; font: 400 24px/1.35 var(--serif); color: var(--ink); overflow-wrap: anywhere; }
+.vt-duel { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+@media (max-width: 900px) { .vt-duel { grid-template-columns: 1fr; } }
+.vt-side { min-width: 0; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--bg); }
+.vt-side.picked { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
+.vt-bar { display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 4px 8px 4px 12px; border-bottom: 1px solid var(--line2); font-size: 13.5px; }
+.vt-tag { width: 16px; font-size: 15px; font-weight: 600; }
+.vt-who { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 600; }
+.vt-bar > span, .vt-bar > button { white-space: nowrap; }
+.vt-tool { display: inline-flex; align-items: center; gap: 4px; padding: 3px 6px; border: 0; border-radius: 4px; background: none; color: var(--ink2); font-size: 13.5px; white-space: nowrap; }
+.vt-tool:hover { background: var(--hover); color: var(--ink); }
+.vt-tool .i { width: 13px; height: 13px; }
+.vt-frame { background: var(--code); }
+.vt-page { display: block; width: 100%; height: 360px; border: 0; background: #fff; color-scheme: normal; }
+.vt-foot { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 8px 12px; border-top: 1px solid var(--line2); margin-top: auto; }
+.vt-checks { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; padding: 0; list-style: none; font-size: 13.5px; color: var(--ink2); }
+.vt-checks li { display: inline-flex; gap: 5px; align-items: baseline; }
+.vt-checks b { font-weight: 600; }
+.vt-under { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 20px; margin-top: 14px; font-size: 13.5px; }
+.vt-under.start { justify-content: flex-start; gap: 8px 16px; }
+.vt-link { color: var(--ink); font-size: 13.5px; }
+.vt-link:hover { color: var(--ink); }
+.vt-skip { padding: 0; border: 0; background: none; color: var(--ink2); font-size: 13.5px; }
+.vt-skip:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 2px; }
+.vt-big .vt-page { min-height: 320px; border: 1px solid var(--line2); border-radius: 4px; }
+/* the ranking: a row per model, a dot on a track and the range the votes allow, the rating */
+.vt-rank { width: 100%; border-collapse: collapse; margin-top: 4px; }
+.vt-rank th, .vt-rank td { padding: 9px 10px 9px 0; border-bottom: 1px solid var(--line2); vertical-align: middle; text-align: left; font-size: 15px; font-weight: 400; }
+.vt-rank th { width: 32%; }
+.vt-rank th small { display: block; color: var(--ink2); font-size: 13.5px; }
+.vt-rank .vt-num { width: 64px; text-align: right; font-variant-numeric: tabular-nums; color: var(--ink2); font-size: 13.5px; }
+.vt-track { position: relative; height: 22px; margin: 0 8px; }
+.vt-track i { position: absolute; display: block; }
+.vt-axis { left: 0; right: 0; top: 10px; height: 1px; background: var(--line); }
+.vt-range { top: 7px; height: 8px; border-radius: 4px; background: var(--line); }
+.vt-dot { top: 4px; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%; background: var(--ink); border: 2px solid var(--bg); box-shadow: 0 0 0 1px var(--ink); }
+.vt-rank tr.vt-scale th, .vt-rank tr.vt-scale td { border-bottom: 0; padding-top: 4px; font-size: 13.5px; color: var(--ink2); }
+.vt-scale td:nth-child(2) { display: flex; justify-content: space-between; padding: 4px 18px 0 8px; }
+/* Ask people to vote: the link, who can vote, the tally */
+.vt-share { display: grid; gap: 12px; }
+.vt-linkbox { display: flex; align-items: center; gap: 8px; padding: 5px 6px 5px 10px; border: 1px solid var(--edge); border-radius: 6px; }
+.vt-linkbox .mono { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink2); }
+.vt-linkbox.off .mono { opacity: .6; }
+.vt-tally { display: flex; gap: 26px; padding-top: 12px; border-top: 1px solid var(--line2); font-size: 13.5px; color: var(--ink2); }
+.vt-tally b { display: block; font: 400 24px/1.2 var(--serif); color: var(--ink); }
+.vt-note { display: flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--ink2); }
+.vt-grey { width: 8px; height: 8px; border-radius: 50%; background: var(--ink2); flex: none; }
 .sb-stopped { margin: 0; padding: 12px 14px; border: 1px solid var(--line2); border-left: 3px solid var(--red); border-radius: 4px; font-size: 15px; }
 .sb-seal { display: inline-flex; align-items: center; gap: 5px; }
 .sb-seal svg { flex: none; }

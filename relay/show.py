@@ -30,6 +30,7 @@ from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from . import drawing as DRAWING
+from . import vote as VOTE
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS task_shows(
@@ -40,8 +41,8 @@ CREATE INDEX IF NOT EXISTS task_shows_by_lab ON task_shows(lab);
 CREATE TABLE IF NOT EXISTS show_drawings(file TEXT PRIMARY KEY, lab TEXT NOT NULL, task INTEGER NOT NULL, by TEXT NOT NULL, at REAL NOT NULL);
 """
 PICTURE_MAX = 8_000_000
-TYPES = ("choices", "checklist", "table", "compare", "metric", "chart", "callout", "link", "picture", "heatmap", "scatter", "drawing")
-INTERACTIVE = ("choices",)               # what the shared page leaves out
+TYPES = ("choices", "checklist", "table", "compare", "metric", "chart", "callout", "link", "picture", "heatmap", "scatter", "drawing", "vote")
+INTERACTIVE = ("choices", "vote")       # what the shared page leaves out
 ACTIONS = ("approve_run", "lock_idea", "run_overnight", "open_cell")
 ACTION_WORDS = {"approve_run": "approves the run", "lock_idea": "locks the idea", "run_overnight": "opens Run overnight",
                 "open_cell": "opens the cell"}
@@ -78,7 +79,7 @@ DESCRIPTION = (
     "{type: scatter, title?, x_label?, y_label?, name?, name2?, points: [{label?, x, y, x2?, y2?}], "
     "before?: {label?, points}, after_label?, caption?} (x2, y2: the same point in a second set, joined by a line; "
     "before: the points before a change, behind a Before/After switch); "
-    + DRAWING.LINE + "; "
+    + DRAWING.LINE + "; " + VOTE.LINE + "; "
     "Text fields are plain text, no HTML (a drawing's html is the one exception). Choices are a question to the person, like ask_person: your task stops until they press one.")
 ARGS = {"type": "object", "properties": {
     "task": {"type": "integer", "description": "Your open task this is on"},
@@ -316,6 +317,31 @@ def drawing(b: dict, where: str) -> dict:
             "height": tall, "html": code}
 
 
+def vote(b: dict, where: str) -> dict:
+    """Several models' answers to one question, as HTML lab files: people compare two at a time, names hidden (vote.py)."""
+    _keys(b, where, {"type", "question", "items"}, {"question", "items"})
+    items = []
+    for j, it in enumerate(_list(b["items"], f"{where}.items", *VOTE.ITEMS)):
+        w = f"{where}.items[{j}]"
+        if not isinstance(it, dict):
+            raise ShowError(f"{w}: {{file, name, role?, checks?}}.")
+        _keys(it, w, {"file", "name", "role", "checks"}, {"file", "name"})
+        f = it["file"].strip() if isinstance(it["file"], str) else ""
+        if not (FILE_ID.match(f) or (FILE_NAME.match(f) and not f.startswith("/") and ".." not in f.split("/"))):
+            raise ShowError(f"{w}.file: one of the lab's HTML files, by its id (m_…) or its name (snake-3.html); never a URL.")
+        checks = []
+        for k, x in enumerate(_list(it.get("checks") if it.get("checks") is not None else [], f"{w}.checks", 0, VOTE.CHECKS_MAX)):
+            if not isinstance(x, dict) or not isinstance(x.get("ok"), bool):
+                raise ShowError(f"{w}.checks[{k}]: {{name, ok}} (ok true or false; name what was checked, like loads or keys move it).")
+            _keys(x, f"{w}.checks[{k}]", {"name", "ok"}, {"name", "ok"})
+            checks.append({"name": _text(x["name"], f"{w}.checks[{k}].name", 40), "ok": x["ok"]})
+        items.append({"file": f, "name": _text(it["name"], f"{w}.name", LABEL_MAX),
+                      "role": _text(it.get("role"), f"{w}.role", LABEL_MAX, required=False), "checks": checks})
+    if len(VOTE.models(items)) < 2:
+        raise ShowError(f"{where}.items: pages from at least two models (different names); a model's samples share its name.")
+    return {"type": "vote", "question": _text(b["question"], f"{where}.question", TEXT_MAX), "items": items}
+
+
 def block(b, i: int) -> dict:
     where = f"blocks[{i}]"
     if not isinstance(b, dict) or b.get("type") not in TYPES:
@@ -427,6 +453,8 @@ def block(b, i: int) -> dict:
         return drawing(b, where)
     if t == "heatmap":
         return heatmap(b, where)
+    if t == "vote":
+        return vote(b, where)
     if t == "scatter":
         return scatter(b, where)
     if t == "callout":
@@ -455,6 +483,8 @@ def validate(blocks) -> list:
         if len(options) != 2 or not options[0].get("primary"):
             raise ShowError("blocks: a warning needs a choices block with exactly two options. Put the recommendation "
                             "first (primary: true) and the alternative second. Use a note if the person has nothing to do.")
+    if sum(b["type"] == "vote" for b in out) > 1:
+        raise ShowError("blocks: one vote per show. Show again for another question.")
     if sum(b["type"] == "drawing" for b in out) > 1:
         raise ShowError("blocks: one drawing per show. Show again for another, or put both in one drawing.")
     if len(json.dumps([{k: v for k, v in b.items() if k != "html"} for b in out]).encode()) > JSON_MAX:     # a drawing's html is a file
@@ -505,12 +535,28 @@ class Show:
             for b in out:                        # a picture is one of this lab's own files, and an image
                 if b["type"] == "picture":
                     b.update(self.picture(c, lab, b["file"]))
+                if b["type"] == "vote":
+                    votes = getattr(hub, "votes", None)
+                    if votes is None:
+                        raise ShowError("This hub can't hold votes.")
+                    try:
+                        for it in b["items"]:
+                            it.update(votes.page_file(c, lab, it["file"]))
+                    except VOTE.VoteError as e:
+                        raise ShowError(str(e)) from None
                 if b["type"] == "drawing" and b["run"] and not self.run_here(c, lab, b["run"]):
                     raise ShowError(f"drawing.run: no run {b['run']} in this notebook. Name the run whose numbers the drawing "
                                     "shows (experiment_status lists a run's id).")
         for b in out:                            # a drawing's code becomes a lab file: the block keeps a pointer
             if b["type"] == "drawing":
                 b.update(self.keep_drawing(me, lab, int(n), b.pop("html"), b["title"]))
+        named = []                               # a vote keeps its names on the hub: the block holds a pointer
+        for k, b in enumerate(out):
+            if b["type"] == "vote":
+                flat = lambda x: re.sub(r"[^a-z0-9]", "", x.casefold())
+                named = [it["file_name"] for it in b["items"] if len(flat(it["name"])) >= 3 and flat(it["name"]) in flat(it["file_name"])]
+                out[k] = hub.votes.create(me, lab, int(n), b["question"],
+                                          [{kk: it[kk] for kk in ("file", "name", "role", "checks")} for it in b["items"]])
         ask, to, said = None, None, "Shown on your task's cell."
         choice = next((b for b in out if b["type"] == "choices"), None)
         if choice:
@@ -522,6 +568,13 @@ class Show:
             ask, to, said = x["ask"], x["to"], "Shown on your task's cell, with its buttons. " + x["said"]
             if choice and any(o.get("action") for o in choice["options"]):
                 said += " A button's action happens only when the person presses it."
+        voted = next((b for b in out if b["type"] == "vote"), None)
+        if voted:
+            said += (f" The notebook's people can now judge {voted['pairs']} pair{'' if voted['pairs'] == 1 else 's'} of your {voted['pages']} pages, names hidden; "
+                     "the cell ranks the models as votes come in.")
+            if named:
+                said += (f" Careful: {', '.join(named[:3])} name{'s' if len(named) == 1 else ''} the model, and anyone who opens the "
+                         "notebook's files sees it. Name the files neutrally next time (page-1.html).")
         drawn = next((b for b in out if b["type"] == "drawing"), None)
         if drawn:
             said += (f" Your drawing is the notebook's file {drawn['name']} ({max(1, round(drawn['size'] / 1000))} KB); the person "
@@ -643,6 +696,9 @@ class Show:
             elif t == "drawing":
                 lines.append(f"Drawing: {b['title']} (sealed HTML, {max(1, round(b.get('size', 0) / 1000))} KB, the lab's file "
                              f"{b.get('name') or b['file']}; " + ("a sketch, no run's numbers)" if b.get("sketch") else f"numbers from {b['run']})"))
+            elif t == "vote":
+                lines.append(f"Vote: {b['question']} ({b['pages']} pages from {b['models']} models, {b['pairs']} pairs; people pick "
+                             "the better of two in the cell, names hidden)")
             elif t == "heatmap":
                 lines.append(f"Heatmap: {b['title'] or 'grid'}, {len(b['rows'])} rows x {len(b['values'][0])} columns" + (" (two grids)" if b["pair"] else ""))
             elif t == "scatter":
