@@ -898,9 +898,10 @@ class Talk:
         t = n and c.execute("SELECT * FROM lab_tasks WHERE id=?", (n,)).fetchone()
         if not t or t["status"] not in ("waiting", "working", "done"):
             return 0
-        done = 0
+        done, pressed = 0, (r["decided"] if "decided" in r.keys() and r["decided"] else None) or self.hub.now()
         for q in self._run_asks(c, n):
-            if r["id"] not in q["refs"] or q["id"] == skip or q["proposal"] or (q["ask_for"] and q["ask_for"] != me):
+            if r["id"] not in q["refs"] or q["id"] == skip or q["proposal"] or (q["ask_for"] and q["ask_for"] != me) \
+                    or (q["at"] or 0) > pressed:         # asked after the press: the person hasn't answered it
                 continue
             self._answer_run(c, t, q, f"Approved: “{r['title']}” runs." if how == "approved" else f"Declined: “{r['title']}”.", me, wake)
             if how == "approved":

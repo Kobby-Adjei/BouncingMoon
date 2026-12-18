@@ -4503,8 +4503,9 @@ function runGone(o, cells) {
   if (!o.action || o.action.kind !== "approve_run") return null;
   const r = (cells || NB.cells).find((k) => k.kind === "experiment" && k.id === o.action.ref);
   if (!r || r.status === "proposed") return null;
-  return r.status === "declined" ? "That run was declined" : r.status === "stopped" ? "That run was stopped or replaced"
-    : ["approved", "running", "queued"].includes(r.status) ? "That run already started" : "That run already ran";
+  return r.status === "declined" ? "That run was declined" : ["stopped", "superseded"].includes(r.status) && !r.started ? "That run was replaced or stopped before it ran"
+    : r.status === "stopped" ? "That run was stopped" : r.status === "failed" ? "That run already ran, and failed"
+    : r.status === "done" ? "That run already ran" : "That run already started";
 }
 function asksFor(cells, me) {
   const out = [];

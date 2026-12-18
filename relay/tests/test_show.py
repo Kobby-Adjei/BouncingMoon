@@ -372,6 +372,13 @@ def test_a_start_button_is_answered_by_a_press_on_exactly_its_run(hub):
     b = run(n, "Score set B")
     assert c.post(f"/experiments/{b}/approve", headers=H(t["kobby"]), json={}).status_code == 200
     assert last(n)["open"] and cell(c, t, lab, n)["shows"][0]["open"]
+    # a question asked after the press isn't answered by it, even naming that run (at start, tidy looks again)
+    m, cid = asked("Score set C", "Start set C?")
+    with app.state.store.tx() as db:
+        db.execute("UPDATE task_notes SET at=at+100 WHERE task=? AND kind='ask'", (m,))
+    assert c.post(f"/experiments/{cid}/approve", headers=H(t["kobby"]), json={}).status_code == 200
+    app.state.talk.tidy_run_asks()
+    assert last(m)["open"]
     # A ended another way: the question stays for the person, and the agent may ask again
     with app.state.store.tx() as db:
         db.execute("UPDATE experiments SET status='failed' WHERE id=?", (a,))
