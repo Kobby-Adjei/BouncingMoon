@@ -935,6 +935,8 @@ def test_a_model_named_in_pieces_still_goes_in_and_one_not_named_is_said_at_prop
     assert code_names_model("from_pretrained('data/models/acme--tiny-clap')", "acme/tiny-clap")
     assert not code_names_model("print('acme rules')", "acme/tiny-clap")
     assert not code_names_model("x = 'acme--' + 'gpt'", "acme/gpt")                 # a short name alone is too loose
+    assert code_names_model("d = f'data/models/stanford-crfm--{v}'\nv = 'alias-gpt2-small-x21'", "stanford-crfm/alias-gpt2-small-x21")
+    assert not code_names_model("a = 'data/models/acme--model-alpha'\nb = 'data/models/other--model-beta'", "acme/model-beta")
     c, app, kobby, labx = board
     net.routes = model_routes()
     cloud(c, kobby, labx)
@@ -945,6 +947,9 @@ def test_a_model_named_in_pieces_still_goes_in_and_one_not_named_is_said_at_prop
     said = app.state.hosted.call("claude", row(labx), "run_experiment", {"lab": labx["id"], "title": "Load it", "code":
                                  "import os\nprint(os.listdir('data/models'))"}, n)
     assert "doesn't name acme--tiny-clap" in said and "data/models/acme--tiny-clap" in said, said
+    said = app.state.hosted.call("claude", row(labx), "run_experiment", {"lab": labx["id"], "title": "Fit it", "code":
+                                 "import statsmodels.api as sm\nprint(sm)"}, n)
+    assert "Careful" not in said, said                                              # no model loaded from data/models: nothing to say
     said = app.state.hosted.call("claude", row(labx), "run_experiment", {"lab": labx["id"], "title": "Load it by name", "code":
                                  "import os\nprint(os.listdir('data/models/acme--tiny-clap'))"}, n)
     assert "Careful" not in said, said

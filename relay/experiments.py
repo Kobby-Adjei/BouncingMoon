@@ -865,7 +865,7 @@ class Experiments:
         """Code that loads models from data/models/ but doesn't name some of the lab's models (sandbox.stage_models copies
         only the ones it names): their folders, so the agent hears it at proposal, not from a run that fails at loading."""
         dc = getattr(self.hub, "datachecks", None)
-        if not dc or not lab or not code or "models" not in code:
+        if not dc or not lab or not code or "data/models" not in code:
             return []
         from .datasources import code_names_model, model_folder
         try:
