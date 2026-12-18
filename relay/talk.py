@@ -407,7 +407,7 @@ class Talk:
             if to:                                           # to another member: the task goes to them, the note with it
                 if not boss:
                     raise TalkError("Only the lab's head or whoever gave the task can give it to someone else.")
-                if status in ("waiting", "working", "stuck"):
+                if status in ("waiting", "working", "stuck", "stopped"):
                     got = tasks.reassign_in(c, me, n, to)
                 elif status == "done":
                     col = lambda k: r[k] if k in r.keys() else None
@@ -460,6 +460,11 @@ class Talk:
                         f"{owner} reads it on its next step." if how in ("runs", "wakes") else
                         f"{owner} reads it the next time it checks BouncingMoon.")
                 return {"task": n, "note": note, "did": "note", "said": f"Sent to {owner}. {said}"}
+            if status == "stopped":                          # a reply on a stopped task: it carries on, with these words
+                tasks.resume_in(c, me, n, tell=False)
+                note = self._note(c, n, lab["id"], me, text, effect="resumed")
+                hub.lab_changed(c, lab["thread"])
+                return {"task": n, "note": note, "did": "resumed", "said": f"{owner} carries on from where it stopped, with your note."}
             q = None
             if status == "done":                             # what it asked before it finished is still answerable (close_asks)
                 if ask is not None:
@@ -881,7 +886,8 @@ class Talk:
             c.execute("UPDATE task_notes SET went_ahead=? WHERE task=? AND kind='ask' AND closed IS NULL AND proposal IS NULL",
                       (did[:400], n))
             return
-        why = ("its task got stuck" if t and t["status"] == "stuck" else "its task was taken back")
+        why = ("its task got stuck" if t and t["status"] == "stuck" else f"{t['stopped_by']} stopped its task"
+               if t and t["status"] == "stopped" and t["stopped_by"] else "its task was taken back")
         c.execute("UPDATE task_notes SET closed=?, effect=COALESCE(effect, ?) WHERE task=? AND kind='ask' AND closed IS NULL",
                   (now, f"closed without an answer: {why}", n))
 

@@ -243,6 +243,8 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                     "model_pick": None if public else o.get("model_pick"), "model_usual": o.get("model_usual"),
                     "shows": shows.get(t["id"], []), "chore": purpose in CHORES,
                     "hold": o.get("held") if t["status"] in OPEN else None,       # waits for the head's OK (loop.py)
+                    "stopped_by": col(t, "stopped_by") if t["status"] == "stopped" else None,   # a person's Stop (tasks.stop)
+                    "stopped_at": col(t, "stopped_at") if t["status"] == "stopped" else None,
                     "on_run": hub.tasks.on_run(c, t) if t["status"] == "stuck" else None,    # stuck only on its own run
                     "stuck_ask": json.loads(t["stuck_ask"]) if t["status"] == "stuck" and col(t, "stuck_ask") and not public else None}
             claims = []
@@ -418,6 +420,21 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
         said_lines = nr.of_lab(c, r["id"]) if nr else {}     # each step's intent and outcome lines (narrate.py)
         ch = getattr(hub, "chain", None)
         exploring = ch.task_set(c, r["id"]) if ch and has("questions") else set()
+        chain_out = None
+        if ch and has("questions") and not public:      # the chain's limits, a limit that stopped it, and the parts a lead split
+            from .chain import limit_reached
+            lim = ch.limits_ro(c, r["id"])
+            chain_out = {"budget": lim["budget"], "hours": lim["hours"],
+                         "limit": limit_reached(c, r, ch.hub.now()) if lab["head"] == name else None}
+            on_q = {q["task"]: q for q in c.execute("SELECT * FROM questions WHERE lab=? AND task IS NOT NULL", (r["id"],))}
+            for x in cells:
+                q = on_q.get(x.get("task")) if x["kind"] == "task" else None
+                if q is None:
+                    continue
+                x["question"] = {"label": q["label"], "text": q["text"]}
+                parts = [p for p in ch.helpers(c, x["task"]) if p["id"] not in hidden]
+                if parts:
+                    x["helpers"] = [{"task": p["id"], "by": p["owner"], "what": p["what"], "status": p["status"]} for p in parts]
 
     tick("rest")
     # ---- papers someone opened: the sentences worth a look (a source retracted, a source that doesn't say it, a mark)
@@ -495,7 +512,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                      and not (hidden and said_lines["where"]["by"] != viewer) else None),
            "me": {"handle": name, "head": lab["head"] == name, "member": any(m["handle"] == name for m in lab["members"]),
                   "person": me.get("role") == "human"},
-           "people": people, "ideas": ideas}
+           "people": people, "ideas": ideas, "chain": chain_out}
     fo = getattr(hub, "fetchok", None)
     if fo and not public:                            # an agent of yours asks to open a web page (fetchok.py): yours to answer
         with hub.store.ro() as c:

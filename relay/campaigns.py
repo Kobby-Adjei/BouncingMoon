@@ -441,7 +441,7 @@ class Campaigns:
             return False                          # a run it started will hand its result back as a task
         if h["status"] in FINAL or open_:         # parked: the round goes on, and the idea is settled when the answer comes
             return True
-        return bool(c.execute("SELECT 1 FROM lab_tasks WHERE hypothesis=? AND status IN ('done','stuck','dropped')", (hid,)).fetchone())
+        return bool(c.execute("SELECT 1 FROM lab_tasks WHERE hypothesis=? AND status IN ('done','stuck','dropped','stopped')", (hid,)).fetchone())
 
     def _next_round(self, c, k) -> None:
         n = k["round"] + 1

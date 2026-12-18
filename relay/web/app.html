@@ -409,7 +409,10 @@ table.t.cmpt td, table.t.cmpt th { padding-top: 3px; padding-bottom: 3px; }
 .runbtn { display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 1.5px solid var(--ink2); border-radius: 50%; background: var(--bg); color: var(--ink); }
 .runbtn:hover:not(:disabled) { background: var(--hover); }
 .runbtn.go { border-color: var(--blue); background: var(--blue); color: var(--bg); }
-.runbtn.stop { border-color: var(--blue); color: var(--blue); }
+/* Stop, under a working cell's number: a small ink square in a square button (colour is for state; this is an action) */
+.runbtn.stop { width: 26px; height: 26px; border: 1px solid var(--edge); border-radius: 6px; color: var(--ink); }
+.runbtn.stop svg.i rect { fill: currentColor; }
+.runbtn.stop svg.i { width: 11px; height: 11px; }
 .spin { color: var(--amber); animation: blink 1.2s steps(2, start) infinite; }
 .keepon { color: var(--ink2); font-size: 13.5px; }
 @keyframes blink { 50% { opacity: .35; } }
@@ -1005,6 +1008,18 @@ label.opt:has(input:focus-visible) { box-shadow: inset 0 0 0 2px var(--blue); }
 button.ntext:hover { text-decoration: underline; text-underline-offset: 2px; }
 .ntext .ic { flex: none; }
 .nacts { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.ntext:has(.nsub) { flex-direction: column; align-items: flex-start; gap: 1px; }
+.ntext .nlead { font-weight: 600; }
+.ntext .nsub { font-size: 13.5px; color: var(--ink2); }
+.nacts > .link { font-size: 13.5px; }
+/* a lead's question split into parts (relay/chain.py): one row each, its state a dot with its word */
+.helpers { margin-top: 10px; }
+.helpers .hrows { border: 1px solid var(--line); border-radius: 8px; }
+.helpers .hrow { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px 12px; font-size: 15px; }
+.helpers .hrow + .hrow { border-top: 1px solid var(--line2); }
+.helpers .hwhat .dim { color: var(--ink2); font-size: 13.5px; }
+.helpers .hstate { display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; white-space: nowrap; }
+.helpers .hsum { margin: 8px 0 0; font-size: 13.5px; color: var(--ink2); }
 .nacts .btn svg.i { width: 15px; height: 15px; }
 .nmore { width: 30px; height: 28px; }
 .nmore svg.i { width: 16px; height: 16px; }
@@ -1064,7 +1079,7 @@ button.ntext:hover { text-decoration: underline; text-underline-offset: 2px; }
 .say.other .sayby { color: var(--ink); font-weight: 600; white-space: nowrap; }
 .say.other .intent { color: var(--ink2); }
 .outcome { margin: 4px 0 0; padding-left: 30px; font: 400 18px/1.45 var(--serif); color: var(--ink); max-width: 72ch; }
-.outcome.s-need, .outcome.s-fail, .outcome.s-work, .outcome.s-paused, .outcome.held { display: flex; align-items: flex-start; gap: 6px; font: 400 15px/1.5 var(--sans); }
+.outcome.s-need, .outcome.s-fail, .outcome.s-work, .outcome.s-paused, .outcome.s-stopped, .outcome.held { display: flex; align-items: flex-start; gap: 6px; font: 400 15px/1.5 var(--sans); }
 .cell.broken .outcome { display: block; padding-left: 12px; }
 .outcome .sword { font-weight: 600; white-space: nowrap; }
 .outcome.s-need .sword { color: var(--blue); } .outcome.s-fail .sword { color: var(--red); } .outcome.s-paused .sword { color: var(--amber); }
@@ -1075,6 +1090,7 @@ button.ntext:hover { text-decoration: underline; text-underline-offset: 2px; }
 .answered b { font-weight: 600; color: var(--ink); }
 .smk { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 14px; font-size: 13px; margin-top: 4px; }
 .answered .smk { margin-top: 0; align-self: center; }
+.smk .chdot { margin-top: 3px; }
 .workrow { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 2px 0 0 40px; font-size: 13.5px; }
 .link.quiet { color: var(--ink2); }
 .link.quiet:hover { color: var(--ink); }
@@ -1375,7 +1391,8 @@ a.askans { color: var(--ink2); text-decoration: none; } a.askans:hover { color: 
   .pick, .spec .pick, .spec .field, .jumpnow.inbar, .seg button, label.srow { min-height: 44px; }
   /* the round run button keeps its 28px circle inside a 44px target: a clear border, the ring drawn inside it */
   .runbtn { width: 44px; height: 44px; border: 8px solid transparent !important; background-clip: padding-box; box-shadow: inset 0 0 0 1.5px var(--ink2); }
-  .runbtn.go, .runbtn.stop { box-shadow: inset 0 0 0 1.5px var(--blue); }
+  .runbtn.go { box-shadow: inset 0 0 0 1.5px var(--blue); }
+  .runbtn.stop { border-radius: 14px; box-shadow: inset 0 0 0 1px var(--edge); }
   .checks { row-gap: 0; }
 }
 .askidea { font: 13.5px/1.4 var(--mono); }

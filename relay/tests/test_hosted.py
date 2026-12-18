@@ -136,8 +136,9 @@ def test_stop_limits_and_a_model_that_never_calls_finish(lab):
     n = give(c, kobby, labx)["task"]["id"]
     until(lambda: c.get(f"/tasks/{n}", headers=H(kobby)).json()["status"] == "working")
     assert c.post(f"/tasks/{n}/stop", headers=H(kobby)).json()["stopping"]
-    t = until(lambda: (lambda x: x if x["status"] == "stuck" else None)(c.get(f"/tasks/{n}", headers=H(kobby)).json()))
-    assert "Stopped" in t["result"]
+    t = until(lambda: (lambda x: x if x["status"] == "stopped" else None)(c.get(f"/tasks/{n}", headers=H(kobby)).json()))
+    assert t["result"] is None                                 # stopped, not finished: nothing written as its result
+    until(lambda: n not in app.state.hosted.running)           # its turn ends at its next step
     # run it again: this time it just answers in text, which becomes the result
     SCRIPT["claude"] = [{"text": "Short answer: no evidence at 1B."}]
     assert c.post(f"/tasks/{n}/run", headers=H(kobby)).json()["running"]

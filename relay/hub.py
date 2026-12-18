@@ -2553,7 +2553,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     from . import keys as keys_mod                  # Keys: one place for a person's provider keys
     keys_mod.mount(app, SimpleNamespace(auth=auth), keys_mod.Keys(SimpleNamespace(
         store=store, vault=vault, person_of=person_of, hosted=hosted, cloud=cloud, chooser=chooser)))
-    hosted.hub.cloud = cloud
+    hosted.hub.cloud = tasks.hub.cloud = cloud      # a stopped task's cloud cell ends with it (tasks.stop)
     experiments.hub.cloud = cloud                # a run that names no machine goes to a free one of its lab's (experiments.place)
     cloud.hub.provenance = provenance            # a run's output is evidence a claim can cite
     cloud.hub.hypotheses = hypotheses            # and its METRIC lines are data the gates read
@@ -2629,7 +2629,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     from . import chain as chain_mod                  # the question chain: each answer raises the next questions (chain.py)
     chain = chain_mod.Chain(SimpleNamespace(store=store, now=_now, SYSTEM=SYSTEM, labs=labs, tasks=tasks, lab_changed=lab_changed,
                                             nights=nights))
-    app.state.chain = tasks.hub.chain = autopilot.hub.chain = labs.hub.chain = chain
+    app.state.chain = tasks.hub.chain = autopilot.hub.chain = labs.hub.chain = hosted.hub.chain = chain
     chain_mod.mount(app, auth, chain)
     from . import questions as questions_mod          # Your questions: what a person asked, and where each was answered
     questions = questions_mod.Questions(SimpleNamespace(store=store, now=_now, labs=labs, talk=talk))

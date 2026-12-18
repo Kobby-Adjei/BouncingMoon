@@ -126,6 +126,11 @@ DONT_RUN_HANDED = ("Don't run what you handed off: work given to another member 
                    "when they finish (you get a wrap-up then) instead of running the same job yourself.")
 
 
+def stop_words(r) -> str:
+    """What a stopped task's agent hears on its next call about it (and why its finish is refused)."""
+    return f"{r['stopped_by'] or 'Its person'} stopped task {r['id']}. Stop now; don't finish it."
+
+
 def handed_off(c, task: Optional[int], me: str) -> Optional[str]:
     """Why a run can't start from this task now, or None. A task that starts or wraps up a step (COORDINATING) hands the
     step's work out; while a piece it (or the step's other coordinating task) gave to another member is still open, a run
@@ -344,6 +349,12 @@ class Tasks:
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN worklog TEXT")
             if "blocked_by" not in cols:                                         # the hub rule that last refused it (papers.BLOCKS)
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN blocked_by TEXT")
+            if "stop_requested" not in cols:                                     # Stop pressed: an agent BouncingMoon runs ends its turn
+                c.execute("ALTER TABLE lab_tasks ADD COLUMN stop_requested INTEGER NOT NULL DEFAULT 0")
+            if "stopped_by" not in cols:                                         # who stopped it, when, and whether its agent heard
+                c.execute("ALTER TABLE lab_tasks ADD COLUMN stopped_by TEXT")
+                c.execute("ALTER TABLE lab_tasks ADD COLUMN stopped_at REAL")
+                c.execute("ALTER TABLE lab_tasks ADD COLUMN stop_told INTEGER NOT NULL DEFAULT 0")
             from .loop import ensure as loop_ensure                              # held for the head's OK; a paused notebook (loop.py)
             loop_ensure(c)
             # a person's own run is read in its cell: the hidden "read its output" tasks older hubs gave people are closed
@@ -529,7 +540,21 @@ class Tasks:
         owner = self._pick(c, lab, to, target["owner"] if target else None)
         if target and owner == target["owner"]:
             raise TaskError("Nobody checks their own task: give the check to someone else.")
-        if owner == me and kind != "signoff" and me != lab["head"] and not target:     # checking another's work isn't your own
+        agent_giver = me != self.hub.SYSTEM and c.execute("SELECT 1 FROM agents WHERE handle=? AND role='agent'", (me,)).fetchone()
+        if from_task is None and agent_giver:      # handed on while doing its only working task in this lab: from that one
+            doing = c.execute("SELECT id FROM lab_tasks WHERE lab=? AND owner=? AND status='working'", (lab["id"], me)).fetchall()
+            from_task = doing[0]["id"] if len(doing) == 1 else None
+        chain = getattr(self.hub, "chain", None)
+        lead = chain.of_task(c, int(from_task)) if chain and from_task is not None and agent_giver and kind == "work" and not target else None
+        if lead is not None and lead["state"] in ("working", "stuck"):   # a part of the chain question it works on (chain.py)
+            why = chain.split_ok(c, int(from_task))
+            if why:
+                raise TaskError(why)
+        else:
+            lead = None
+        if owner == me and lead is not None and self.reach(c, me)[0] == "runs":
+            raise TaskError("Give the parts to teammates: an agent BouncingMoon runs works on one task at a time.")
+        if owner == me and kind != "signoff" and me != lab["head"] and not target and lead is None:     # checking another's work isn't your own
             later = [run] if run else self.handed_runs(c, lab, what, me)      # your own next step that has to wait for a run: allowed
             if not any(c.execute("SELECT 1 FROM experiments WHERE id=? AND status IN ('approved','running')", (rid,)).fetchone() for rid in later):
                 raise TaskError("Give tasks to others. For your own work, just do it. (A step of your own that must wait for a run "
@@ -540,11 +565,10 @@ class Tasks:
         cur = c.execute("INSERT INTO lab_tasks(lab,step,kind,owner,giver,what,checks,status,created,touched,turn,held) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                         (lab["id"], lab["step"], kind, owner, me, what, target["id"] if target else None, "waiting", now, now, self._turn(c), held))
         n = cur.lastrowid
-        if from_task is None and me != self.hub.SYSTEM and c.execute("SELECT 1 FROM agents WHERE handle=? AND role='agent'", (me,)).fetchone():
-            doing = c.execute("SELECT id FROM lab_tasks WHERE lab=? AND owner=? AND status='working' AND id!=?", (lab["id"], me, n)).fetchall()
-            from_task = doing[0]["id"] if len(doing) == 1 else None
         if from_task is not None:
             c.execute("UPDATE lab_tasks SET from_task=? WHERE id=?", (int(from_task), n))
+        if lead is not None:
+            chain.helper_given(c, int(from_task), n)
         if not run and kind == "work" and me != self.hub.SYSTEM:
             waits = self.handed_runs(c, lab, what, owner)       # the runs it is about, even when the words left their ids out
             for rid in waits:
@@ -641,6 +665,8 @@ class Tasks:
         r = self.row(c, n)
         if r["owner"] != me:
             raise TaskError(f"Task {n} is {r['owner']}'s, not yours.")
+        if r["status"] == "stopped":
+            raise TaskError(stop_words(r))
         if r["status"] not in OPEN:
             raise TaskError(f"Task {n} is already {r['status']}.")
         return r
@@ -1117,7 +1143,7 @@ class Tasks:
                 raise TaskError("Only the lab's head or whoever gave the task can take it back.")
             if r["kind"] == "signoff":                  # the step waits on it: it is passed or sent back, never just gone
                 raise TaskError("A sign-off is passed or sent back from the step, not taken back.")
-            open_ = r["status"] in ("waiting", "working", "stuck")
+            open_ = r["status"] in ("waiting", "working", "stuck", "stopped")
             if r["status"] == "dropped":
                 raise TaskError(f"Task {n} was already taken back.")
             if not open_ and r["purpose"] in COORDINATING:  # the step already used it
@@ -1133,6 +1159,98 @@ class Tasks:
             self.hub.labs.event(c, lab, "task", f"Task {n} taken back from {r['owner']}: it's no longer needed.", by=me, ref=n)
             self.hub.lab_changed(c, lab["thread"])
             return self.out(c, self.row(c, n))
+
+    # ------------------------------------------------------------ Stop, and what comes after it
+    # A person's Stop on one task gives it its own status, `stopped`, rather than `stuck`: stuck means "it waits on you to
+    # answer something" (its card, moot and tidy act on it), while a stopped task waits for nothing until a person picks
+    # Resume, Give to someone else, Reply or Drop it. Like stuck it isn't open (OPEN), so the watchdog, the quiet-task
+    # reassign, overnight runs and the chain's picking never touch it, and its agent's finish is refused (_mine).
+    def may_stop(self, c, me: str, r, lab) -> bool:
+        return me in (lab["head"], r["giver"], self.hub.person_of(c, r["owner"]))
+
+    def stop(self, me: str, n: int) -> dict:
+        """Stop one task: a connected agent hears it on its next call and its finish is refused; an agent BouncingMoon runs
+        ends its turn; the task's runs stop on their machine and its cloud cell ends. What it wrote so far is kept."""
+        with self.hub.store.tx() as c:
+            r = self.row(c, n)
+            lab = self.hub.labs.row(c, r["lab"])
+            if not self.may_stop(c, me, r, lab):
+                raise TaskError("Only the lab's head, whoever gave the task, or the agent's person can stop it.")
+            if r["status"] == "stopped":
+                return {"task": n, "stopping": True, "status": "stopped", "said": f"Task {n} is already stopped."}
+            now = self.hub.now()
+            # one write decides a stop racing a finish: whichever commits first stands, the other is refused
+            if not c.execute("UPDATE lab_tasks SET status='stopped', stop_requested=1, stopped_by=?, stopped_at=?, stop_told=0, "
+                             "doing=NULL, touched=? WHERE id=? AND status IN ('waiting','working')", (me, now, now, n)).rowcount:
+                raise TaskError(f"Task {n} finished before the stop reached it." if r["status"] == "done" else f"Task {n} isn't running.")
+            self._ended(c, n)                               # a question it asked you closes, with why (talk.close_asks)
+            if c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
+                for x in c.execute("SELECT id, status FROM experiments WHERE task=? AND status IN ('proposed','approved','running')", (n,)).fetchall():
+                    if x["status"] == "running":            # its machine sees Stop and ends it, keeping what it printed
+                        c.execute("UPDATE experiments SET stop_requested=1, updated=? WHERE id=?", (now, x["id"]))
+                    else:                                   # not started: it never will
+                        c.execute("UPDATE experiments SET status='stopped', finished=?, updated=? WHERE id=?", (now, now, x["id"]))
+                        self.release_readers(c, x["id"])
+            hy = getattr(self.hub, "hypotheses", None)
+            if hy:
+                hy.on_finished(c, self.row(c, n))
+            self.hub.labs.event(c, lab, "task", f"{me} stopped task {n} ({r['owner']}). What it wrote so far is kept.", by=me, ref=n)
+            self._finished(c, self.row(c, n))               # the chain follows (its question waits on you)
+            self.hub.lab_changed(c, lab["thread"])
+        cloud = getattr(self.hub, "cloud", None)
+        if cloud:                                           # a code cell running in its cloud machine ends with it
+            try:
+                cloud.close(n)
+            except Exception:
+                logging.getLogger("relay.tasks").exception("closing task %s's cloud machine failed", n)
+        return {"task": n, "stopping": True, "status": "stopped", "said": f"Stopped task {n}. What it wrote so far is kept."}
+
+    def stop_notices(self, me: str) -> str:
+        """Stops `me` hasn't heard about yet, as words for the end of a tool result; marked heard."""
+        with self.hub.store.ro() as c:                  # read first: nearly every call has nothing to hear
+            if not c.execute("SELECT 1 FROM lab_tasks WHERE owner=? AND status='stopped' AND stop_told=0 LIMIT 1", (me,)).fetchone():
+                return ""
+        with self.hub.store.tx() as c:
+            rows = c.execute("SELECT * FROM lab_tasks WHERE owner=? AND status='stopped' AND stop_told=0 ORDER BY id", (me,)).fetchall()
+            ids = [r["id"] for r in rows]
+            if ids:
+                c.execute(f"UPDATE lab_tasks SET stop_told=1 WHERE id IN ({','.join('?' * len(ids))})", ids)
+        return "\n".join(stop_words(r) for r in rows)
+
+    def resume(self, me: str, n: int, note: str = "") -> dict:
+        with self.hub.store.tx() as c:
+            self.resume_in(c, me, n, note)
+            return {**self.out(c, self.row(c, n)), "said": f"Task {n} is {self.row(c, n)['owner']}'s again, from where it stopped."}
+
+    def resume_in(self, c, me: str, n: int, note: str = "", tell: bool = True) -> None:
+        """A stopped task goes back to the same owner, waiting, to carry on from what it wrote so far."""
+        r = self.row(c, n)
+        lab = self.hub.labs.row(c, r["lab"])
+        if not self.may_stop(c, me, r, lab):
+            raise TaskError("Only the lab's head, whoever gave the task, or the agent's person can resume it.")
+        if r["status"] != "stopped":
+            raise TaskError(f"Task {n} isn't stopped.")
+        if r["owner"] != lab["head"] and not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (lab["id"], r["owner"])).fetchone():
+            raise TaskError(f"{r['owner']} isn't in this notebook any more: give the task to someone who is.")
+        past = step_moved_on(c, r, lab["step"])
+        if past:
+            raise TaskError(past)
+        from .loop import hold_for
+        held = hold_for(c, lab, me, r["owner"], self.hub.SYSTEM)
+        words = f"{me} resumed it: carry on from what you had" + (f". {' '.join(note.split())}" if note.strip() else ".")
+        c.execute("UPDATE lab_tasks SET status='waiting', stop_requested=0, stopped_by=NULL, stopped_at=NULL, stop_told=0, doing=NULL, "
+                  "touched=?, turn=?, seen=NULL, note=?, held=? WHERE id=? AND status='stopped'",
+                  (self.hub.now(), self._turn(c), words, held, n))
+        hy = getattr(self.hub, "hypotheses", None)
+        if hy:
+            hy.on_finished(c, self.row(c, n))
+        if tell and c.execute("SELECT 1 FROM sqlite_master WHERE name='task_notes'").fetchone():   # heard on its next call
+            c.execute("INSERT INTO task_notes(task,lab,by,kind,text,at,effect) VALUES (?,?,?,?,?,?,?)",
+                      (n, r["lab"], me, "note", words, self.hub.now(), "resumed"))
+        if not held:
+            self._woke(r["owner"], n)
+        self.hub.labs.event(c, lab, "task", f"{me} resumed task {n} for {r['owner']}.", by=me, ref=n)
+        self.hub.lab_changed(c, lab["thread"])
 
     NET_NOTE = ("You may use the internet for one run. Propose it with run_experiment and network set to true: it downloads what "
                 "you need (say what in `why`) and saves it in out/, so it comes back as lab files. It starts without asking again. "
@@ -1198,7 +1316,7 @@ class Tasks:
         lab = self.hub.labs.find(c, me, r["lab"])
         if me not in (lab["head"], r["giver"]):
             raise TaskError("Only the lab's head or whoever gave the task can give it to another agent.")
-        if r["status"] not in ("waiting", "working", "stuck"):
+        if r["status"] not in ("waiting", "working", "stuck", "stopped"):
             raise TaskError(f"Task {n} is {r['status']}: there's nothing to give to anyone else.")
         if r["status"] == "stuck":
             self._waits_on_run(c, r)
@@ -1864,6 +1982,15 @@ def mount(app, hub, tasks: Tasks) -> None:
     @app.post("/tasks/{n}/drop")
     def drop(n: int, me: dict = Depends(auth)):
         return guard(tasks.drop, who(me)["handle"], n)
+
+    @app.post("/tasks/{n}/stop")
+    def stop(n: int, me: dict = Depends(auth)):
+        """Stop a task, whoever runs it: a connected agent hears it on its next call, its runs stop on their machine."""
+        return guard(tasks.stop, who(me)["handle"], n)
+
+    @app.post("/tasks/{n}/resume")
+    def resume(n: int, me: dict = Depends(auth)):
+        return guard(tasks.resume, who(me)["handle"], n)
 
     @app.post("/tasks/{n}/internet")
     def allow_internet(n: int, me: dict = Depends(auth)):
