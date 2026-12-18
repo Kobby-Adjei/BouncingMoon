@@ -1089,7 +1089,7 @@ function signOut(message, was = KEY) {
     const at = [...app.querySelectorAll(".nb section.cell[data-cell]")].find((el) => el.getBoundingClientRect().bottom > 80);
     try { localStorage.setItem("bm_resume", JSON.stringify({ lab: LAB, cell: at ? at.dataset.cell : null })); } catch {}
   }
-  KEY = null; ME = null; NB = null;
+  KEY = null; ME = null; NB = null; VOTES.clear();
   const saved = store.get(); if (!saved || !was || saved === was) { store.clear(); store.markOut(); }
   forgetKept(); stopLive(); clearInterval(timer); timer = null; clearInterval(needsTimer); needsTimer = null; clearTimeout(ui.needsLater); ui.needsLater = null; closeSheets();
   try { for (const k of Object.keys(localStorage)) if (k.startsWith("bm_ask_")) localStorage.removeItem(k); } catch {}
@@ -6778,6 +6778,7 @@ function showBlock(c, x, b, i) {
   if (b.type === "chart") return h("div", { class: "sb sb-chartbox" }, showChart(b));
   if (b.type === "picture") return showPicture(b);
   if (b.type === "drawing") return showDrawing(b, x);
+  if (b.type === "vote") return showVote(c, x, b);
   if (b.type === "heatmap") return showHeatmap(b);
   if (b.type === "scatter") return showScatter(b, `${x.id}:${i}`);
   if (b.type === "callout") return h("div", { class: "sb sb-callout " + b.tone, role: b.tone === "warning" ? "note" : null },
@@ -6967,6 +6968,178 @@ function showDrawing(b, x) {
     h("p", { class: "sb-cap" }, h("span", { class: "sb-seal" }, pic(12, 12, s("rect", { x: 2.5, y: 5.5, width: 7, height: 5.5, rx: 1, style: "fill:none;stroke:currentColor", "stroke-width": "1.2" }),
       s("path", { d: "M4 5.5V4a2 2 0 0 1 4 0v1.5", style: "fill:none;stroke:currentColor", "stroke-width": "1.2" })), "Sealed: it can't see your notebook, your keys or the internet"),
       " · ", ...whence, ` · ${kb} KB`));
+}
+// a blind vote (vote.py): an agent asked several models the same thing and kept each answer as an HTML page. Two pages
+// side by side, names hidden; the hub keeps which is which until this person has voted on the pair (a ticket stands for
+// it, and the frames open the pages by that ticket, sealed as a drawing is). Then the names, the agent's machine checks,
+// and on to the next pair. Once your pairs are done, the ranking. The cell's ⋯ holds the rest: who can vote, the link.
+const VOTES = new Map();               // vote id -> what this person has of it: { st, loading, err, skip, more, results, reveal, busy }
+const voteOf = (id) => { let v = VOTES.get(id); if (!v) VOTES.set(id, v = { st: null, loading: false, err: null, skip: [], more: false, results: false, reveal: null, busy: false }); return v; };
+async function voteLoad(id) {
+  const v = voteOf(id);
+  if (v.loading) return;
+  v.loading = true;
+  try {
+    const q = new URLSearchParams();
+    if (v.skip.length) q.set("skip", v.skip.join(","));
+    if (v.more) q.set("more", "true");
+    if (v.results) q.set("results", "true");
+    const was = v.st && v.st.next && v.st.next.ticket, who = ME && ME.handle;
+    const st = await api("GET", `/votes/${enc(id)}?${q}`);
+    if (!ME || ME.handle !== who) return;          // signed out (or someone else signed in) while it came: not theirs
+    v.st = st; v.err = null; v.say = null;
+    if (v.reveal && (!st.next || st.next.ticket !== was)) v.reveal = null;      // the names belong to the pair that was shown
+  } catch (e) { v.err = e.message || "Couldn't open this vote."; }
+  finally { v.loading = false; votePaint(id); }
+}
+// what changed in a vote is drawn into its cell in place: a frame already running stays (moving or replacing one would
+// load its page again and lose the game), and the rest becomes what showVote draws, so the notebook's next draw finds
+// the cell equal and keeps it as it is
+function votePaint(id) {
+  const v = voteOf(id), box = v.ctx && app.querySelector(`.sb-vote[data-k="vote-${CSS.escape(id)}"]`);
+  if (!box) { if (NB) draw(); return; }
+  voteMorph(box, showVote(...v.ctx));
+}
+function voteMorph(o, n) {
+  if (o.isEqualNode(n)) return;
+  const frame = o.nodeType === 1 && o.tagName === "IFRAME";
+  if (o.nodeType !== 1 || n.nodeType !== 1 || o.tagName !== n.tagName || (frame ? o.getAttribute("src") !== n.getAttribute("src") : !o.querySelector("iframe"))) { o.replaceWith(n); return; }
+  for (const a of [...o.attributes]) if (!n.hasAttribute(a.name)) o.removeAttribute(a.name);
+  for (const a of [...n.attributes]) if (o.getAttribute(a.name) !== a.value) o.setAttribute(a.name, a.value);
+  if (frame) return;
+  const ok = [...o.childNodes], nk = [...n.childNodes];
+  nk.forEach((k, i) => { if (i < ok.length) voteMorph(ok[i], k); else o.append(k); });
+  for (const k of ok.slice(nk.length)) k.remove();
+}
+async function voteCast(id, pick) {
+  const v = voteOf(id), t = v.st && v.st.next;
+  if (!t || v.busy) return;
+  v.busy = true; votePaint(id);
+  try {
+    const r = await api("POST", `/votes/${enc(id)}/ballot`, { ticket: t.ticket, pick });
+    v.reveal = { ...r, ticket: t.ticket }; v.st.mine = r.mine; v.st.tally = r.tally; v.more = false;     // the extra round has begun
+  } catch (e) { v.say = e.message || "That vote wasn't sent. Try again."; if (e.status === 409) { v.reveal = null; voteLoad(id); } }     // said in the cell, under the pair
+  finally { v.busy = false; votePaint(id); }
+}
+const voteNext = (id, change) => { const v = voteOf(id); v.reveal = null; Object.assign(v, change || {}); voteLoad(id); };
+// a page, sealed: the same address while the pair is on screen, so a redraw keeps it running (and its game where it was).
+// Lazy, so it is laid out before its page loads: a page that sizes itself on load sees its real width, not 0
+const voteFrame = (src, label, style) => h("iframe", { class: "vt-page", src, sandbox: "allow-scripts", referrerpolicy: "no-referrer", loading: "lazy",
+  title: `Page ${label}`, style: style || null });
+function voteBigger(src, label) {
+  sheet({ title: `Page ${label}`, full: true, body: h("div", { class: "vt-big" }, voteFrame(src, label, "height:calc(100svh - 170px)"),
+    h("p", { class: "sb-cap", text: "Click inside, then play. It runs sealed: it can't see your notebook, your keys or the internet." })), yes: null, no: "Close" });
+}
+function voteSide(b, v, k) {
+  const t = v.st.next, label = k.toUpperCase(), src = t[k].src, r = v.reveal, me = r && r[k], picked = r && r.pick === k;
+  const restart = (e) => { const f = e.currentTarget.closest(".vt-side").querySelector("iframe.vt-page"); if (f) f.setAttribute("src", f.getAttribute("src")); };
+  const checks = me && me.checks && me.checks.length ? h("ul", { class: "vt-checks", "aria-label": "The agent's checks" }, ...me.checks.map((x) =>
+    h("li", null, h("b", { class: x.ok ? "ok" : "no", "aria-hidden": "true", text: x.ok ? "✓" : "✗" }), h("span", { class: "vh", text: x.ok ? "Passed: " : "Failed: " }), h("span", { text: x.name })))) : null;
+  return h("div", { class: "vt-side" + (picked ? " picked" : ""), "data-k": `vote-${b.vote}-${k}` },
+    h("div", { class: "vt-bar" }, h("b", { class: "vt-tag", text: label }),
+      me ? h("span", { class: "vt-who", title: me.role ? `${me.name} · ${me.role}` : me.name, text: me.name })
+        : h("span", { class: "dim", text: "Click inside, then play" }),
+      h("span", { class: "grow" }),
+      picked ? h("span", { class: "dim", text: "your pick" }) : null,
+      h("button", { class: "vt-tool", type: "button", onclick: restart, title: `Load page ${label} again`, "data-k": `vote-restart-${k}` }, IC.again(), "Restart"),
+      h("button", { class: "vt-tool", type: "button", onclick: (e) => voteBigger(e.currentTarget.closest(".vt-side").querySelector("iframe.vt-page").getAttribute("src"), label), title: `Page ${label}, as big as the screen`, "data-k": `vote-bigger-${k}` },
+        i16(s("path", { d: "M9.5 2.5h4v4M13.5 2.5L9 7M6.5 13.5h-4v-4M2.5 13.5L7 9" })), "Bigger")),
+    h("div", { class: "vt-frame" }, voteFrame(src, label)),
+    r ? (checks ? h("div", { class: "vt-foot" }, checks) : null)
+      : h("div", { class: "vt-foot" }, h("span", { class: "grow" }),
+        h("button", { class: "btn", type: "button", disabled: v.busy || null, "data-k": `vote-pick-${k}`, onclick: () => voteCast(b.vote, k) }, `${label} is better`)));
+}
+function voteDuel(b, v) {
+  const st = v.st, r = v.reveal, m = st.mine;
+  const said = r && { tie: "You said both work equally well.", neither: "You said neither works." }[r.pick];
+  const under = r ? h("div", { class: "vt-under start" },
+    h("button", { class: "btn primary", type: "button", "data-k": "vote-next-" + b.vote, onclick: () => voteNext(b.vote) }, m.done >= m.goal ? "See the ranking" : "Next pair"),
+    h("span", { class: "dim", text: [said, `${m.done} of ${m.goal} · your vote counts once per pair`].filter(Boolean).join(" ") }))
+    : h("div", { class: "vt-under" },
+      h("button", { class: "link vt-link", type: "button", disabled: v.busy || null, "data-k": "vote-tie-" + b.vote, onclick: () => voteCast(b.vote, "tie") }, "Both work equally well"),
+      h("button", { class: "link vt-link", type: "button", disabled: v.busy || null, "data-k": "vote-neither-" + b.vote, onclick: () => voteCast(b.vote, "neither") }, "Neither works"),
+      h("button", { class: "vt-skip", type: "button", disabled: v.busy || null, "data-k": "vote-skip-" + b.vote, title: "Show another pair; this one comes back later",
+        onclick: () => { const now = voteOf(b.vote); if (now.st && now.st.next) voteNext(b.vote, { skip: [...now.skip, now.st.next.ticket].slice(-200) }); } }, "Skip"));
+  return h("div", null, h("div", { class: "vt-duel" }, voteSide(b, v, "a"), voteSide(b, v, "b")), under,
+    v.say ? h("p", { class: "err", role: "alert", text: v.say }) : null);
+}
+function voteResults(b, v) {
+  const st = v.st, res = st.results, m = st.mine;
+  if (!res) return h("p", { class: "dim", text: "Loading the ranking…" });
+  const rows = res.rows, ends = rows.flatMap((x) => [x.lo ?? x.rating, x.hi ?? x.rating]);
+  let lo = Math.min(...ends), hi = Math.max(...ends);
+  if (hi - lo < 100) { const mid = (hi + lo) / 2; lo = mid - 50; hi = mid + 50; }
+  const pad = (hi - lo) * 0.06; lo -= pad; hi += pad;
+  const at = (x) => `${((x - lo) / (hi - lo) * 100).toFixed(1)}%`;
+  const after = st.mode === "closed" ? "Voting has stopped." : st.next ? null
+    : m.left ? `You judged your ${m.done} pair${m.done === 1 ? "" : "s"}.` : m.done ? "You judged every pair." : null;
+  return h("div", { class: "vt-res" },
+    res.votes ? h("table", { class: "vt-rank" }, h("caption", { class: "vh", text: "The models, best first, by everyone's votes" }),
+      h("tbody", null, ...rows.map((x) => h("tr", null,
+        h("th", { scope: "row" }, h("span", { text: x.name }), x.role ? h("small", { text: x.role }) : null),
+        h("td", { class: "vt-trackcell" }, h("div", { class: "vt-track", title: x.lo != null ? `${Math.round(x.lo)} to ${Math.round(x.hi)}, the range the votes allow` : null },
+          h("i", { class: "vt-axis" }), x.lo != null ? h("i", { class: "vt-range", style: `left:${at(x.lo)};width:calc(${at(x.hi)} - ${at(x.lo)})` }) : null,
+          h("i", { class: "vt-dot", style: `left:${at(x.rating)}` }))),
+        h("td", { class: "vt-num", text: String(Math.round(x.rating)) }))),
+        h("tr", { class: "vt-scale", "aria-hidden": "true" }, h("th"), h("td", null, h("span", { text: "worse" }), h("span", { text: "better" })), h("td"))))
+      : h("p", { class: "dim", text: "No votes yet." }),
+    res.votes ? h("p", { class: "sb-cap", text: `Ranked by everyone's votes. The bar is the range the votes allow; a tie counts half to each side${res.neither ? `, and ${res.neither} “neither works” ${res.neither === 1 ? "is" : "are"} counted but left out` : ""}.` }) : null,
+    after || (st.next && v.results) ? h("div", { class: "vt-under start" },
+      after ? h("span", { class: "dim", text: after }) : null,
+      st.mode !== "closed" && !st.next && m.left ? h("button", { class: "link", type: "button", "data-k": "vote-more-" + b.vote, onclick: () => voteNext(b.vote, { more: true, results: false }) }, "Judge more pairs") : null,
+      st.next && v.results ? h("button", { class: "link", type: "button", "data-k": "vote-back-" + b.vote, onclick: () => voteNext(b.vote, { results: false }) }, "Back to voting") : null) : null);
+}
+function voteShare(b) {
+  const v = voteOf(b.vote), body = h("div", { class: "vt-share", "data-k": "vote-share" }), err = h("p", { class: "err", role: "alert" });
+  const url = () => `${location.origin}${v.st.link}`;
+  const paint = () => {
+    const st = v.st, group = `vm-${++uid}`;
+    const opt = (mode, label, line) => { const r = h("input", { type: "radio", name: group, id: `f${++uid}`, checked: st.mode === mode, disabled: !st.head || null, "data-k": "vote-mode-" + mode });
+      r.addEventListener("change", async () => { if (!r.checked) return; err.textContent = "";
+        try { st.mode = (await api("PUT", `/votes/${enc(b.vote)}/mode`, { mode })).mode; } catch (x) { err.textContent = x.message || "That didn't change."; }
+        paint(); voteLoad(b.vote); });
+      return h("label", { class: "srow", for: r.id }, r, h("span", { class: "grow" }, h("b", { text: label }), line ? h("span", { class: "sline", text: line }) : null)); };
+    const copyB = h("button", { class: "btn small", type: "button", "data-k": "vote-copy" }, "Copy");
+    copyB.addEventListener("click", () => copy(url(), copyB, "Copy"));
+    const t = st.tally;
+    fill(body,
+      h("div", { class: "vt-linkbox" + (st.mode === "link" ? "" : " off") }, h("span", { class: "mono", text: url().replace(/^https?:\/\//, "") }), copyB),
+      st.mode === "link" ? null : h("p", { class: "hint", text: "The link takes votes only with Anyone with the link." }),
+      h("div", { class: "rows" },
+        opt("link", "Anyone with the link", "No sign-in. One vote per pair per browser. They see the pairs, never the notebook."),
+        opt("members", "Only this notebook's people", "Signed-in members."),
+        opt("closed", "Stop taking votes", null)),
+      st.head ? null : h("p", { class: "hint", text: "Only the notebook's head changes who can vote." }),
+      h("div", { class: "vt-tally" }, ...[[t.votes, t.votes === 1 ? "vote" : "votes"], [t.people, t.people === 1 ? "person" : "people"], [t.pairs, t.pairs === 1 ? "pair" : "pairs"]]
+        .map(([n, w]) => h("div", null, h("b", { text: n.toLocaleString("en-US") }), h("span", { text: w })))),
+      h("p", { class: "vt-note" }, h("span", { class: "vt-grey", "aria-hidden": "true" }), "Votes are anonymous. Agents can't vote."), err);
+  };
+  paint();
+  sheet({ title: "Ask people to vote", body, yes: null, no: "Close" });
+}
+function showVote(c, x, b) {
+  const v = voteOf(b.vote), st = v.st;
+  v.ctx = [c, x, b];
+  if (!st && !v.loading && !v.err) voteLoad(b.vote);
+  const m = st && st.mine, ranking = st && (v.results || !st.next) && !v.reveal;
+  const items = () => { const v = voteOf(b.vote), st = v.st, m = st.mine; return [     // as it is when the menu opens: a kept button's state may be old
+    { label: "Ask people to vote…", run: () => voteShare(b) },
+    st.next && !v.results && !v.reveal ? { label: "See results now", run: () => voteNext(b.vote, { results: true }) } : null,
+    st.next && v.results ? { label: "Back to voting", run: () => voteNext(b.vote, { results: false }) } : null,
+    !st.next && m.left && st.mode !== "closed" ? { label: "Judge more pairs", run: () => voteNext(b.vote, { more: true, results: false }) } : null]; };
+  const strip = st && !ranking ? h("span", { class: "vt-prog", "aria-hidden": "true" }, ...Array.from({ length: Math.min(m.goal, 12) }, (_, i) => h("i", { class: i < m.done ? "on" : null }))) : null;
+  const where = !st ? null : ranking ? `${st.tally.votes.toLocaleString("en-US")} vote${st.tally.votes === 1 ? "" : "s"} from ${st.tally.people} ${st.tally.people === 1 ? "person" : "people"}`
+    : `${m.done} of ${m.goal} for you`;
+  const head = h("div", { class: "vt-head" }, avatar(x.by, "sm"), h("b", { text: nm(x.by) }),
+    h("span", { class: "dim", text: `asked ${b.models} models the same thing · ${b.pairs} pair${b.pairs === 1 ? "" : "s"} to judge` }), h("span", { class: "grow" }),
+    strip, where ? h("span", { class: "dim", text: where }) : null,
+    st ? h("button", { class: "ib vt-more", type: "button", title: "More", "aria-label": "More about this vote", "aria-haspopup": "menu", "aria-expanded": "false",
+      "data-k": "vote-menu-" + b.vote, onclick: (e) => menu(e.currentTarget, items()) }, IC.more()) : null);
+  const body = v.err && !st ? h("p", { class: "dim", text: v.err })
+    : !st ? h("p", { class: "dim", text: "Opening the pair…" })
+    : ranking ? voteResults(b, v) : voteDuel(b, v);
+  return h("div", { class: "sb sb-vote", "data-k": "vote-" + b.vote, role: "group", "aria-label": `A blind vote: ${b.question}` },
+    head, h("p", { class: "vt-q", text: `“${b.question}”` }), body);
 }
 // quiet to strong: --heat-lo to --heat-hi (#F3F4F6 to the ink #1F2328 on paper; in the dark, the ink is light)
 const heatFill = (t) => `fill:color-mix(in srgb,var(--heat-hi) ${Math.round(Math.max(0, Math.min(1, t)) * 100)}%,var(--heat-lo))`;

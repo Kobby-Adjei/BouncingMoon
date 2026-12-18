@@ -2590,6 +2590,11 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     app.state.show = show
     hosted.hub.show = show
     show_mod.mount(app, SimpleNamespace(auth=auth), show)
+    from . import vote as vote_mod                # people judge two agents' pages side by side, names hidden (vote.py)
+    votes = vote_mod.Votes(SimpleNamespace(store=store, now=_now, labs=labs, files=files))
+    app.state.votes = votes
+    show.hub.votes = votes
+    vote_mod.mount(app, SimpleNamespace(auth=auth, client_ip=client_ip), votes)
 
     def finished(c, r):                           # a task is over: a drafted test is read, then the lead may wrap the step up,
         ideas.on_finished(c, r)                   # or, the last step over, write the notebook's final report
