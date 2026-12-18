@@ -2707,13 +2707,23 @@ function readingAnchor() {
   const top = matchMedia("(max-width: 760px)").matches ? 0 : parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--top")) || 0;
   for (const el of nb.querySelectorAll(":scope > [id]")) {
     const r = el.getBoundingClientRect();
-    if (r.height > 0 && r.bottom > top + 1) return { id: el.id, y: r.top };
+    if (r.height > 0 && r.bottom > top + 1) {
+      // inside a tall cell, the line you're on: found again after the redraw by its words, so growth above it inside the
+      // same cell is held too
+      for (const x of el.querySelectorAll(ANCHOR_PARTS)) {
+        const q = x.getBoundingClientRect(), text = (x.textContent || "").trim().slice(0, 120);
+        if (q.height > 0 && q.bottom > top + 1 && text) return { id: el.id, y: r.top, text, ty: q.top };
+      }
+      return { id: el.id, y: r.top };
+    }
   }
   return null;
 }
+const ANCHOR_PARTS = "p, li, tr, h3, h4, pre, blockquote, .outcome, .sayline";
 function holdAnchor(a) {
   const el = a && document.getElementById(a.id); if (!el) return;
-  const d = el.getBoundingClientRect().top - a.y;
+  const same = a.text && [...el.querySelectorAll(ANCHOR_PARTS)].find((x) => (x.textContent || "").trim().slice(0, 120) === a.text);
+  const d = same ? same.getBoundingClientRect().top - a.ty : el.getBoundingClientRect().top - a.y;
   if (Math.abs(d) >= 1) scrollBy({ top: d, behavior: "instant" });
 }
 // ---- detours: an idea that didn't hold (it failed, went the wrong way, wasn't settled, or was withdrawn) folds with its
@@ -4245,14 +4255,15 @@ function resultsBox(res, key) { return res.length ? h("pre", { class: "out res",
 // ---- a run that ended shows its result, not its output: a state dot and word with the agent's one line (else its own
 // SUMMARY line), the numbers it reported as METRIC lines in a small table, a caption in the run's own words, then Code
 // and Printout one press away. METRIC lines are read as the hub reads them (relay/hypotheses.py parse_metrics).
+const PY_FLOAT = /^[+-]?(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:[eE][+-]?\d(?:_?\d)*)?$/;
 const METRIC_RX = /^[^\S\n]*METRIC\s+(.+)$/gm, PAIR_RX = /(\w+)=("[^"]*"|\S+)/g, METRIC_KEYS = new Set(["name", "value", "seed", "arm", "group"]);
 function metricsOf(text) {
   const out = [];
   for (const m of String(text || "").matchAll(METRIC_RX)) {
     const kv = {};
     for (const p of m[1].matchAll(PAIR_RX)) kv[p[1].toLowerCase()] = p[2].replace(/^"|"$/g, "");
-    const v = Number(kv.value);
-    if (!kv.name || kv.value == null || kv.value === "" || !Number.isFinite(v)) continue;
+    const v = PY_FLOAT.test(kv.value || "") ? Number(kv.value.replace(/_/g, "")) : NaN;      // what Python's float() takes, no more
+    if (!kv.name || !Number.isFinite(v)) continue;
     const more = {}; for (const [k, x] of Object.entries(kv)) if (!METRIC_KEYS.has(k)) more[k] = x;
     out.push({ name: kv.name.slice(0, 80), value: v, seed: kv.seed || null, arm: kv.arm || null, more });
     if (out.length >= 2000) break;
@@ -4272,7 +4283,9 @@ function metricTable(ms, key) {
   const extra = uniq(rows.flatMap((m) => Object.keys(m.more))).filter((k) => uniq(rows.map((m) => m.more[k] || "")).length > 1);
   const by = names.length > 1 ? ["Metric", (m) => m.name] : extra.length === 1 ? [wordy(extra[0]), (m) => m.more[extra[0]] || "–"] : seeds.length > 1 ? ["Seed", (m) => m.seed || "–"] : null;
   let averaged = false;
-  const cellOf = (xs) => { if (!xs.length) return "–"; if (xs.length > 1) averaged = true; return shownum(mean(xs.map((m) => m.value))); };     // as the run printed it
+  const cellOf = (xs) => { if (!xs.length) return "–";
+    const firsts = new Map(); for (const m of xs) { const k = JSON.stringify([m.name, m.arm, m.seed]); if (!firsts.has(k)) firsts.set(k, m.value); }   // the first value, as the checks count it
+    if (firsts.size > 1) averaged = true; return shownum(mean([...firsts.values()])); };     // as the run printed it
   let table;
   if (arms.length > 1 && by) {
     const rk = uniq(rows.map(by[1]));
@@ -6846,7 +6859,8 @@ function countNew() {
   const last = $("c-" + fresh[fresh.length - 1]);
   if (last && !onScreen(last)) {
     incoming.unseen += fresh.length; incoming.first = incoming.first || fresh[0];
-    for (const id of fresh) { const c = NB.cells.find((k) => k.id === id); if (c && c.by && !incoming.by.includes(c.by)) incoming.by.push(c.by); }
+    const want = new Set(fresh);
+    for (const c of NB.cells) if (want.has(c.id) && c.by && !incoming.by.includes(c.by) && incoming.by.length < 3) incoming.by.push(c.by);
   }
 }
 function placeNow() {
