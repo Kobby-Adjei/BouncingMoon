@@ -2358,7 +2358,8 @@ class Hosted:
                     + (f" and {x['model_words'].replace('your', lab['head'] + chr(39) + 's', 1)}" if x.get("models") else "")
                     + (". It tests no idea, so the hub drafted one from its METRIC lines: the person locks it and approves the run with "
                        "one press, and then its numbers count" if x.get("idea_draft") else ". A pilot: its numbers count toward no idea" if x.get("pilot") else "")
-                    + ". When it ends you get a new task with its output to read. Finish this task now: say what the run will show and why it matters.")
+                    + ". When it ends you get a new task with its output to read. Finish this task now: say what the run will show and why it matters."
+                    + x.get("models_said", ""))
         raise HostedError(f"There is no tool called {name}.")
 
     def evidence(self, lab, task, me: str, kind: str, ref: str, text: str, **kw) -> Optional[str]:   # kw: title, url, abstract_only, retracted

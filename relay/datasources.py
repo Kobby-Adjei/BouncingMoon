@@ -421,6 +421,20 @@ def model_folder(repo: str) -> str:
     return repo.replace("/", "--")
 
 
+def code_names_model(code: str, repo: str) -> bool:
+    """Whether a run's code names a lab model, so it is copied in: its folder (laion--clap-htsat-unfused) or id
+    (laion/clap-htsat-unfused), or its owner and name both, as code that builds the folder in pieces writes them
+    ('data/models/stanford-crfm--' + 'alias-gpt2-small-x21'): the owner's part ends its string, and the name is there.
+    Another of the owner's models named in full (acme--model-alpha) doesn't make acme/model-beta named."""
+    if not code or not repo:
+        return False
+    folder = model_folder(repo)
+    if folder in code or repo in code:
+        return True
+    owner, _, name = repo.partition("/")          # the owner as a piece the name is joined to: '…owner--' + name, f'…owner--{name}'
+    return bool(owner and len(name) >= 6 and re.search(re.escape(owner) + r"--(?=['\"{])", code) and name in code)
+
+
 def model_file_name(repo: str, path: str) -> str:
     """A model file's name among the lab's files: unique to its model, so two models' config.json never collide."""
     import hashlib

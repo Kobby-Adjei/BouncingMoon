@@ -44,6 +44,13 @@ CREATE TABLE IF NOT EXISTS runner_machines(handle TEXT PRIMARY KEY, info TEXT NO
 """
 
 
+def models_unnamed_words(unnamed: list) -> str:
+    """Said to the agent that proposed a run whose code doesn't name some of the lab's models (Experiments.models_unnamed)."""
+    return (" Careful: only the lab's models your code names are copied onto the machine (data/models/<folder>). It doesn't "
+            f"name {', '.join(unnamed[:8])}{' and more' if len(unnamed) > 8 else ''}. If the run loads any of them, write its "
+            f"folder in full in the code, like 'data/models/{unnamed[0]}', and propose it again.")
+
+
 def ended(hub, c, row, status: str, said: str) -> None:
     """Tell whoever listens (tasks.py) that a run is over, so its proposer gets to read the result."""
     hook = getattr(hub, "on_run_end", None)
@@ -854,6 +861,19 @@ class Experiments:
         return bool(r) and r["role"] == "agent" and CAPABILITY in json.loads(r["caps"] or "[]")
 
     # ------------------------------------------------------------ proposing
+    def models_unnamed(self, c, lab, code: str) -> list:
+        """Code that loads models from data/models/ but doesn't name some of the lab's models (sandbox.stage_models copies
+        only the ones it names): their folders, so the agent hears it at proposal, not from a run that fails at loading."""
+        dc = getattr(self.hub, "datachecks", None)
+        if not dc or not lab or not code or "data/models" not in code:
+            return []
+        from .datasources import code_names_model, model_folder
+        try:
+            have = dc.models(c, lab["id"])
+        except Exception:
+            return []
+        return [model_folder(repo) for repo in have if not code_names_model(code, repo)]
+
     def propose(self, me: str, body: ExperimentIn, again_of: Optional[str] = None) -> dict:
         title = " ".join(body.title.split())
         if len(body.code) > CODE_MAX:
@@ -1029,6 +1049,10 @@ class Experiments:
             out["idea_draft"] = drafted
             if short is not None:
                 out["cloud_minutes_left"] = short
+            unnamed = self.models_unnamed(c, lab, body.code)
+            if unnamed:
+                out["models_not_named"] = unnamed
+                out["models_said"] = models_unnamed_words(unnamed)
         hook = getattr(hub, "on_proposed", None)      # an overnight run may approve it under its lease (campaigns.py)
         if hook:
             try:
@@ -1037,7 +1061,8 @@ class Experiments:
                 pass
             with hub.store.ro() as c:
                 out = {**self.out(self.row(c, eid)), "idea_draft": drafted,
-                       **({"cloud_minutes_left": short} if short is not None else {})}
+                       **({"cloud_minutes_left": short} if short is not None else {}),
+                       **({"models_not_named": unnamed, "models_said": models_unnamed_words(unnamed)} if unnamed else {})}
         return out
 
     def _replaces(self, c, me: str, lab, ref: str, eid: str) -> str:
