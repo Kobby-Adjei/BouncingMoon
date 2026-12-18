@@ -119,7 +119,7 @@ def test_your_questions_opens_holds_the_page_still_and_goes_to_the_cell(served):
     box = pg.evaluate("(() => { const r = document.querySelector('dialog.yq').getBoundingClientRect(); return [r.left, r.width, innerWidth]; })()")
     assert 0.7 < box[1] / box[2] < 0.85 and abs(box[0] + box[1] - box[2]) < 2          # wide, from the right
     states = pg.eval_on_selector_all(".yq-item .yq-st", "els => els.map((e) => e.textContent)")
-    assert {"New answer", "Working on it", "Answered", "No answer yet", "Went ahead without you"} <= set(states), states
+    assert {"New answer", "Working on it", "Answered", "Stuck", "Went ahead without you"} <= set(states), states
     assert pg.text_content(".yq-item.on .yq-q").startswith("“but why only a little")
     pg.mouse.move(80, 600)                                                                  # over the shade: the notebook doesn't move
     pg.mouse.wheel(0, 900)

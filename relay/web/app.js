@@ -1649,8 +1649,9 @@ function autopilotSheet() {
 // Everything you asked in this notebook, and where each was answered: your notes on agents' cells and the tasks you gave
 // from the Ask box, with each one's state, as a word and a dot. Opened from the top bar, where a blue dot and "1 new
 // answer" say an answer came since you last looked. A wide sheet from the right; the notebook stays still behind it.
-const QSTATE = { new: ["New answer", "blue"], working: ["Working on it", "amber"], answered: ["Answered", "green"],
-  waiting: ["No answer yet", "grey"], went_ahead: ["Went ahead without you", "blue"] };
+const QSTATE = { new: ["New answer", "blue"], working: ["Working on it", "amber"], answered: ["Answered", "green"], queued: ["Not started", "grey"],
+  stuck: ["Stuck", "red"], waiting: ["No answer yet", "grey"], went_ahead: ["Went ahead without you", "blue"] };
+const QWAITING = ["working", "queued", "stuck", "waiting", "went_ahead"];      // relay/questions.py WAITING
 let qsLoading = null;
 async function loadQuestions(id) {
   if (!isPerson() || !id || qsLoading === id) return;
@@ -1690,9 +1691,12 @@ function questionsSheet(key) {
   const d = h("dialog", { class: "sheet yq", "aria-labelledby": titleId, "data-k": "questions-sheet" });
   const pickBox = h("span", { class: "yq-filter" }), list = h("div", { class: "yq-list", "data-k": "yq-list" });
   const detail = h("div", { class: "yq-main" }), follow = h("div", { class: "yq-follow" }), side = h("div", { class: "yq-detail" }, detail, follow);
+  const back = h("button", { class: "link yq-back", type: "button", "data-k": "yq-back", onclick: () => { bodyEl.classList.remove("one"); const b = list.querySelector(".yq-item.on"); if (b) b.focus({ preventScroll: true }); } }, "‹ All questions");
+  side.prepend(back);
+  const bodyEl = h("div", { class: "yq-body" }, list, side);      // on a phone: the list, or one question (.one)
   const all = () => (ui.qsLab === lab && ui.qs ? ui.qs.items : []);
   const isNew = (x) => x.state === "new" || fresh.has(x.key);
-  const shown = () => all().filter((x) => filter === "all" || (filter === "new" ? isNew(x) : ["working", "waiting", "went_ahead"].includes(x.state)));
+  const shown = () => all().filter((x) => filter === "all" || (filter === "new" ? isNew(x) : QWAITING.includes(x.state)));
   let counts = "";
   function paintFilter() {
     const q = ui.qs || { total: 0, new: 0, waiting: 0 }, nNew = all().filter(isNew).length, k = JSON.stringify([q.total, nNew, q.waiting, filter]);
@@ -1715,7 +1719,7 @@ function questionsSheet(key) {
       no ? `on cell [${no}]` : null].filter(Boolean).join(" · ");
     const line = x.kind === "agent_ask" && x.state === "went_ahead" ? `${nm(x.owner)} went ahead: ${x.went_ahead}` : x.said || (ans ? ans.text : "");
     return h("button", { class: "yq-item" + (x.key === pick ? " on" : ""), type: "button", "data-k": "yq-" + x.key, "aria-current": x.key === pick ? "true" : null,
-      onclick: () => { pick = x.key; openEarlier = false; paint(true); } },
+      onclick: () => { pick = x.key; openEarlier = false; bodyEl.classList.add("one"); paint(true); } },
       h("span", { class: "yq-q", text: `“${x.text}”` }), qsState(x, fresh.has(x.key)),
       line ? h("span", { class: "yq-a", text: line.replace(/\n\s*(?:[-*•]|\d+[.)])\s+/g, " ").replace(/\s+/g, " ") }) : null, h("span", { class: "yq-m", text: meta }));
   }
@@ -1784,7 +1788,10 @@ function questionsSheet(key) {
     const items = shown();
     if (!items.some((x) => x.key === pick)) pick = items.length ? items[0].key : null;
     const groups = [];
-    for (const x of items) { const g = qsDay(x.at); if (!groups.length || groups[groups.length - 1][0] !== g) groups.push([g, []]); groups[groups.length - 1][1].push(x); }
+    const first = (x) => filter === "all" && (isNew(x) || (x.state === "went_ahead" && x.open));   // what's new to you leads, however old
+    const lead = items.filter(first);
+    if (lead.length) groups.push(["New to you", lead]);
+    for (const x of items.filter((k) => !first(k))) { const g = qsDay(x.at); if (!groups.length || groups[groups.length - 1][0] !== g || groups[groups.length - 1] === groups[0] && lead.length) groups.push([g, []]); groups[groups.length - 1][1].push(x); }
     const top = list.scrollTop;
     fill(list, ...(items.length ? groups.flatMap(([g, xs]) => [h("div", { class: "yq-group", text: g }), ...xs.map(row)])
       : [h("p", { class: "yq-none", text: filter === "new" ? "No new answers." : filter === "waiting" ? "Nothing waits for an answer." : "Nothing asked here yet." })]));
@@ -1799,7 +1806,7 @@ function questionsSheet(key) {
   d.append(h("div", { class: "yq-head" }, h("h2", { id: titleId, text: "Your questions" }),
     h("span", { class: "yq-sub", text: "Everything you asked in this notebook, and where each was answered." }), h("span", { class: "grow" }), pickBox,
     h("button", { class: "x", type: "button", "aria-label": "Close", title: "Close", "data-k": "yq-close", onclick: () => d.close() }, IC.x())),
-    h("div", { class: "yq-body" }, list, side));
+    bodyEl);
   const repaint = () => paint();
   liveSheets.add(repaint);
   ui.qsPaint = repaint;

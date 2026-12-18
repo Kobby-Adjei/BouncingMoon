@@ -693,7 +693,7 @@ dialog.sheet::backdrop { background: rgba(31, 35, 40, .32); }
 .yq-btn b { color: var(--blue); font-weight: 600; }
 .yq-btn:hover { background: var(--hover); }
 .yq-dot { flex: none; display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--ink2); }
-.yq-dot.blue { background: var(--blue); } .yq-dot.amber { background: var(--amber); } .yq-dot.green { background: var(--green); } .yq-dot.grey { background: var(--mute); }
+.yq-dot.blue { background: var(--blue); } .yq-dot.amber { background: var(--amber); } .yq-dot.green { background: var(--green); } .yq-dot.grey { background: var(--mute); } .yq-dot.red { background: var(--red); }
 dialog.sheet.yq { position: fixed; inset: var(--top, 56px) 0 0 auto; margin: 0; width: min(78vw, 100vw); max-width: none; height: calc(100svh - var(--top, 56px)); max-height: none;
   border: 0; border-left: 1px solid var(--line); border-radius: 0; box-shadow: none; overflow: hidden; }
 /* the page is held still under a modal (overflow: hidden), which lets the sticky top bar scroll away: held fixed instead */
@@ -739,7 +739,12 @@ dialog.sheet.yq::backdrop { top: var(--top, 56px); background: rgba(31, 35, 40, 
 .yq-box textarea { flex: 1; border: 0; resize: none; padding: 4px 2px; font-size: 15px; min-height: 0; background: none; }
 .yq-box textarea:focus { outline: none; }
 .yq-box:focus-within { border-color: var(--blue); }
-@media (max-width: 760px) { dialog.sheet.yq { width: 100vw; } .yq-body { grid-template-columns: 1fr; overflow-y: auto; } .yq-list { border-right: 0; } .yq-sub { display: none; } }
+.yq-back { display: none; font-size: 15px; margin-bottom: 14px; }
+@media (max-width: 1180px) { .yq-sub { display: none; } }
+@media (max-width: 760px) { dialog.sheet.yq { width: 100vw; } .yq-body { grid-template-columns: 1fr; } .yq-list { border-right: 0; }
+  .yq-head { padding: 12px 12px 10px 16px; gap: 10px; } .yq-head h2 { font-size: 22px; } .yq-filter .pick { min-width: 0; }
+  .yq-item { padding: 13px 16px; } .yq-group { padding: 12px 16px 6px; } .yq-detail { padding: 16px; }
+  .yq-body:not(.one) .yq-detail { display: none; } .yq-body.one .yq-list { display: none; } .yq-back { display: inline-block; } }
 .sheet .shead { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 20px 0; }
 .sheet .shead h2 { font: 400 24px/1.25 var(--serif); }
 .sheet .sbody { padding: 12px 20px 18px; display: grid; gap: 12px; }

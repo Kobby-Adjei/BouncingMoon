@@ -36,6 +36,8 @@ BUTTON_WORDS = {"not yet", "approve", "try again", "approve and run", "yes, run 
 NOT_ASKING = re.compile(r"^(?:OK'd|approved|already approved|nothing left to approve|go ahead|sent to )", re.I)
 
 
+WAITING = ("working", "queued", "stuck", "waiting", "went_ahead")   # "Still waiting": no answer yet, whatever the reason
+
 class SeenIn(BaseModel):
     key: str = Field(min_length=2, max_length=40)
 
@@ -145,7 +147,7 @@ class Questions:
         for x in out:
             x["seen"] = seen.get(x["key"])
         return {"items": out, "new": sum(1 for x in out if x["state"] == "new"), "total": len(out),
-                "waiting": sum(1 for x in out if x["state"] in ("working", "waiting", "went_ahead"))}
+                "waiting": sum(1 for x in out if x["state"] in WAITING)}
 
     def one(self, t, rows, at: float, note: Optional[int], chain, runs, seen_at: float, now: float) -> dict:
         """What became of a question asked on task t at `at`: its answer, its state, what it led to."""
@@ -177,13 +179,16 @@ class Questions:
             line = f"{owner} turned it into Question {next(q['label'] for q in led if q['state'] in ('queued', 'working'))}."
         elif ans:
             st = "new" if ans["at"] > (seen_at or 0) else "answered"
-        elif t["status"] in ("waiting", "working"):
-            st = "working"
-            line = f"{owner} is on it." if t["status"] == "working" else f"{owner} has it, and starts on it next."
+        elif t["status"] == "working":
+            st, line = "working", f"{owner} is on it."
+        elif t["status"] == "waiting":                 # given, not started: grey, not the amber of work going on now
+            st, line = "queued", f"{owner} has it, and starts on it next."
+        elif t["status"] == "stuck":
+            st = "stuck"
+            line = f"{owner} got stuck: {clip(t['summary'] if 'summary' in t.keys() and t['summary'] else t['result'], 200)}"
         else:
             st = "waiting"
-            line = (f"{owner} got stuck: {clip(t['summary'] if 'summary' in t.keys() and t['summary'] else t['result'], 200)}"
-                    if t["status"] == "stuck" else "The task was taken back." if t["status"] == "dropped" else None)
+            line = "The task was taken back." if t["status"] == "dropped" else None
         return {"state": st, "answer": ans, "said": line, "run": run, "led_to": led[:3], "earlier": earlier, "owner": owner,
                 "task": n, "cell": f"t{n}", "status": t["status"]}
 

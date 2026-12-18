@@ -57,7 +57,7 @@ def test_an_agent_that_finishes_without_the_answer_went_ahead_and_a_late_answer_
     assert y["status"] == "waiting" and ("you went ahead without kobby's answer to “How close counts as a pass?”; their answer: 90%; "
                                          "redo what depended on it") in y["note"]
     a = next(x for x in qs(c, t, lab)["items"] if x["kind"] == "agent_ask")
-    assert a["state"] == "working" and a["mine"] == "90%"
+    assert a["state"] == "queued" and a["mine"] == "90%"          # back, not started yet: Not started
     with app.state.store.ro() as db:                         # it went ahead: the old question doesn't hold the reopened task
         assert app.state.talk.blocked(db, n) is None
 
@@ -94,7 +94,7 @@ def test_your_questions_lists_what_you_asked_with_where_each_was_answered(hub):
     got = qs(c, t, lab)
     note = next(x for x in got["items"] if x["kind"] == "note")
     given = next(x for x in got["items"] if x["kind"] == "given")
-    assert note["text"] == "but why only a little?" and note["state"] == "working" and note["said"] == "lead has it, and starts on it next."
+    assert note["text"] == "but why only a little?" and note["state"] == "queued" and note["said"] == "lead has it, and starts on it next."
     assert note["earlier"]["text"] == "Lining up helps a little in early layers, not at the end." and note["cell"] == f"t{n}"
     assert given["text"] == "What does this mean in simple words?" and given["state"] == "new"
     assert given["answer"]["text"] == "Lining up helps a little in early layers, not at the end."      # its first answer, kept
