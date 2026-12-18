@@ -872,8 +872,8 @@ class Tasks:
         raises, dead_end, lesson: the questions its answer raises, whether its approach didn't work, and what it taught
         (chain.py; an agent closing a question gives its lesson)."""
         then = then or []
-        from .talk import ASKS_FOR_ID
-        if stuck and ASKS_FOR_ID.search(f"{ask or ''} {result or ''}"):       # stuck for an id the hub has: here it is, not a chore for a person
+        from .talk import asks_run_id
+        if stuck and asks_run_id(f"{ask or ''} {result or ''}"):       # stuck for an id the hub has: here it is, not a chore for a person
             with self.hub.store.ro() as c:
                 t = self._mine(c, me, n)                  # your own open task, or it says no (and shows nothing of the lab)
                 runs = self.lab_runs(c, self.hub.labs.row(c, t["lab"]), me)
