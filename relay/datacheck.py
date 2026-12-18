@@ -756,7 +756,7 @@ class DataChecks:
     def cells(self, c, lab_id: str, hidden_tasks: set) -> list:
         """The notebook's data-check cells: the latest check of each file, with its picture."""
         out, seen = [], set()
-        media = {m["id"]: m for m in c.execute("SELECT m.id, m.name, m.created_by FROM media m WHERE m.id IN "
+        media = {m["id"]: m for m in c.execute("SELECT m.id, m.name, m.created_by, m.size FROM media m WHERE m.id IN "
                                                "(SELECT file FROM data_checks WHERE lab=?)", (lab_id,))}
         rows = {}                                        # each file's first row in the lab (_lab_row), in one read
         for f in c.execute("SELECT file, run, task FROM lab_files WHERE lab=? ORDER BY id", (lab_id,)):
@@ -772,7 +772,10 @@ class DataChecks:
             rep = json.loads(r["report"] or "{}")
             out.append({"kind": "datacheck", "id": f"d{r['id']}", "time": r["at"], "by": r["by"], "task": r["task"], "file": r["file"],
                         "name": name, "friendly": o["friendly"], "origin": o["words"], "audio": r["kind"] == "audio" or is_audio(name),
-                        "check": r["kind"], "report": rep, "words": r["words"], "image": r["image"]})
+                        "check": r["kind"], "report": rep, "words": r["words"], "image": r["image"],
+                        # what the app groups a batch by (data, model files, tables) and says of each group in one line
+                        "size": (m["size"] if m else None), "source": o["kind"], "dataset": o.get("dataset"), "model": bool(o.get("model")),
+                        "record": o.get("record")})
         return sorted(out, key=lambda x: x["time"])
 
     def _cell_files(self, c, lab_id: str, ref: str, code: str, inputs: list, staged: Optional[dict], when: Optional[float], weights: set) -> list:

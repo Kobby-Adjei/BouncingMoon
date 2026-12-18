@@ -1283,6 +1283,24 @@ p.bbody.dim { border-left-color: var(--line); font-size: 15px; }
   .sb-mvalue b { font-size: 26px; }
 }
 
+/* a result in one line: a state dot and its word, the numbers in a small table, a caption, then the detail a press away
+   (a run's code and printout, a data check's every file and raw words) */
+.rhead { display: flex; gap: 9px; align-items: baseline; margin: 4px 0 0; font: 400 18px/1.45 var(--serif); color: var(--ink); }
+.said .rhead, .said .rtab, .said .rcap, .said .rlinks, .said .runopen { margin-left: 12px; }     /* under the face, as the say line is */
+.said table.t.rtab { width: calc(100% - 12px); }
+.rdot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--mute); transform: translateY(-2px); }
+.rdot.ok { background: var(--green); } .rdot.fail { background: var(--red); } .rdot.work { background: var(--amber); } .rdot.need { background: var(--blue); }
+.rstate { display: inline-flex; align-items: baseline; gap: 6px; }
+.rstate .rdot { width: 8px; height: 8px; transform: translateY(-1px); }
+table.t.rtab { margin-top: 8px; font-size: 13.5px; }
+table.t.rtab th { color: var(--ink2); border-bottom-color: var(--line); padding: 4px 12px; }
+table.t.rtab td { padding: 5px 12px; }
+table.t.rtab .num { font-family: var(--sans); font-variant-numeric: tabular-nums; text-align: left; }
+.rcap { margin: 6px 0 0; font-size: 13.5px; color: var(--ink2); }
+.rlinks { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 8px; font-size: 13.5px; }
+.rlinks .link { font-size: 13.5px; color: var(--ink); text-decoration: underline; text-underline-offset: 2px; }
+.runopen { margin-top: 8px; }
+
 /* Ask or tell: the box at the bottom, kept in view while the notebook scrolls */
 .askbar { position: sticky; bottom: 0; z-index: 3; display: flex; margin-top: 26px; padding: 10px 0 12px; background: linear-gradient(to bottom, transparent, var(--bg) 14px); }
 .askbar .gut { visibility: hidden; }
@@ -1292,6 +1310,9 @@ p.bbody.dim { border-left-color: var(--line); font-size: 15px; }
 /* someone waits on you: the box says who and what, in the same blue as the Needs you bar */
 .askform.waiting { border: 2px solid var(--blue); background: var(--wash); }
 .askform.waiting .askta { background: transparent; }
+.askform.replying { border-color: var(--blue); }
+.askdot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--blue); margin-right: 8px; vertical-align: 1px; }     /* reply mode: a word goes with it */
+.askans a { color: var(--ink); text-decoration: underline; text-underline-offset: 2px; }
 .askform.waiting .askfoot { color: var(--ink); }
 .askform.waiting .askfoot b { color: var(--blue); }
 /* live lines, just above the box: the top decision that needs you (its one button, ⋯ for the rest), then one faint line
@@ -1382,14 +1403,18 @@ a.askans { color: var(--ink2); text-decoration: none; } a.askans:hover { color: 
 @media (pointer: coarse) { .askat { display: inline-grid; place-items: center; } .askwho { min-height: 44px; min-width: 44px; justify-content: center; } .askrow .btn { min-height: 44px; min-width: 64px; } .askopt { min-height: 44px; } }
 /* New below: in the Ask box's bottom line (else bottom right), only while new work came in below what you're reading */
 .jumpnow { position: fixed; z-index: 7; bottom: calc(max(var(--askh, 0px), env(safe-area-inset-bottom)) + var(--kb, 0px) + 12px); right: 16px; display: inline-flex; align-items: center; min-height: 36px; padding: 0 14px;
-  border: 1px solid var(--edge); border-radius: 18px; background: var(--bg); color: var(--ink); box-shadow: var(--shadow); font: 500 13.5px/1 var(--sans); cursor: pointer; }
+  border: 1px solid var(--edge); border-radius: 6px; background: var(--bg); color: var(--ink); box-shadow: var(--shadow); font: 500 13.5px/1 var(--sans); cursor: pointer; }
 .jumpnow:hover { background: var(--hover); }
 .jumpnow[data-state=stopped] { color: var(--red); border-color: var(--red); }       /* the word says it; the colour is the state (docs/colour.md) */
 .jumpnow[data-state=needs] { color: var(--blue); border-color: var(--blue); }
 .jumpnow[data-state=working] { color: var(--amber); border-color: var(--amber); }
 .jumpnow.inbar { position: static; order: 3; margin-left: auto; min-height: 28px; padding: 0 12px; box-shadow: none; }     /* in the Ask box's bottom line: over nothing */
+.jumpnow.newbelow { transform: translateX(-50%); gap: 8px; padding: 0 12px 0 8px; background: var(--btn); color: var(--on-btn); border-color: var(--btn); }     /* "3 new below ↓": in the middle, the faces of who wrote them */
+.jumpnow.newbelow:hover { background: var(--btn); opacity: .92; }
+.jumpnow.newbelow .av.sm { width: 20px; height: 20px; box-shadow: 0 0 0 1.5px var(--on-btn); }
+.jumpnow.newbelow .av + span { margin-left: 2px; }
 .jumpnow[hidden] { display: none; }
-@media (pointer: coarse) { .jumpnow { min-height: 44px; padding: 0 16px; border-radius: 22px; } }
+@media (pointer: coarse) { .jumpnow { min-height: 44px; padding: 0 16px; } }
 /* a finger needs 44px: on touch screens every button is at least that tall (and the small square tools that wide), by
    padding only, so text links keep their look and simply get room around them */
 @media (pointer: coarse) {
