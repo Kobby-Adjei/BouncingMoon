@@ -135,8 +135,7 @@ const store = {
 
 // `retried`: this call already went once more after confirming it's you, or after taking another tab's new sign-in: it
 // doesn't go again (at most one retry per request), and it shows no sheet of its own
-// `once`: a send named for the hub (X-Relay-Once): it goes again while BouncingMoon restarts, and the hub does it only once
-async function api(method, path, body, key = KEY, retried = false, once = null) {
+async function api(method, path, body, key = KEY, retried = false) {
   const seq = nbSeq;
   const opening = method === "GET" && !NB && /^\/labs\/[^/]+\/notebook(?:\?|$)/.test(path);
   const signal = opening ? AbortSignal.timeout(90000) : undefined;   // a big notebook's first read can take a while
@@ -145,14 +144,12 @@ async function api(method, path, body, key = KEY, retried = false, once = null) 
   // what you last saw may be kept on this device for when there's no signal (sw.js): only when you chose to stay signed in
   if (method === "GET" && key) { try { if (localStorage.getItem("relay_key") === key) headers["X-Relay-Keep"] = "1"; } catch {} }
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  if (once) headers["X-Relay-Once"] = once;
   let r;
   // While BouncingMoon restarts for an update (a few seconds), its host answers 502/503 or drops the line.
-  // Reading and setting things can safely go again; a plain send can't (it may have gone through), so it says so. A
-  // named send (`once`) can: the hub answers a second try of one it did with the first answer, so it waits out a restart.
-  const again = method !== "POST" || !!once;
+  // Reading and setting things can safely go again; sending can't (it may have gone through), so it says so.
+  const again = method !== "POST";
   try {
-    for (const pause of once ? [1500, 3000, 6000, 12000, 20000, 0] : again ? [1500, 4000, 0] : [0]) {
+    for (const pause of again ? [1500, 4000, 0] : [0]) {
       try { r = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), cache: "no-store", signal }); }
       catch (e) { if (signal?.aborted || !pause || navigator.onLine === false) throw e; await nap(pause); continue; }
       if (!pause || ![502, 503, 504].includes(r.status) || path.startsWith("/health")) break;
@@ -175,19 +172,18 @@ async function api(method, path, body, key = KEY, retried = false, once = null) 
   try { data = await r.json(); } catch {}
   if (!r.ok) {
     const e = new Error((data && typeof data.detail === "string") ? data.detail
-      : [502, 503, 504].includes(r.status) ? (once ? "BouncingMoon is restarting for an update, so that wasn't sent. Your words are kept: press Send again in a moment."
-        : again ? "BouncingMoon is restarting for an update. Try again in a moment." : "BouncingMoon is restarting for an update. Check whether that went through, then try again in a moment.")
+      : [502, 503, 504].includes(r.status) ? (again ? "BouncingMoon is restarting for an update. Try again in a moment." : "BouncingMoon is restarting for an update, so that may not have gone through. Look for it in the notebook, then try again in a moment.")
       : r.status >= 500 ? "Something went wrong on BouncingMoon's side. Try again in a moment." : "That didn't work. Try again.");
     e.status = r.status; e.data = data;
     if (r.status === 401 && key && key === KEY) {
       // another tab may have just swapped this sign-in for a new one (it confirmed it's you): take that, if it's still
       // you, and go again once. Never clear a newer sign-in another tab saved.
-      if (!retried && await follow(key)) return api(method, path, body, KEY, true, once);
+      if (!retried && await follow(key)) return api(method, path, body, KEY, true);
       if (key === KEY) signOut(key.startsWith("rly_sess_") ? "Your session ended. Sign in again." : undefined, key);
     }
     // what could make a sign-in last (a passkey, a new recovery code, moving it) asks you to confirm it's you, then goes again
     if (r.status === 403 && data && data.step_up === true && key && key === KEY && !retried) {
-      if (await stepUp(data)) return api(method, path, body, KEY, true, once);      // confirming swapped the session: the new one goes
+      if (await stepUp(data)) return api(method, path, body, KEY, true);      // confirming swapped the session: the new one goes
       e.message = "Not done: confirm it's you first.";
     }
     throw e;
@@ -7481,13 +7477,6 @@ function measureAsk() {
   root.style.setProperty("--askh", (fixed || onScreenRaw(a) ? a.offsetHeight : 0) + "px");
 }
 const onScreenRaw = (el) => { const r = el.getBoundingClientRect(); return r.top < innerHeight && r.bottom > 0; };
-// one name per message (api's `once`): the same words sent again to the same place, after a failed try, keep it, so the
-// hub does them once. `where`: the notebook and what they go to
-const ONCE = new Map();
-const onceFor = (where, words) => { const k = `${where}\n${words}`;
-  if (!ONCE.has(k)) ONCE.set(k, (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2, 14)));
-  return ONCE.get(k); };
-const sentOnce = (where, words) => ONCE.delete(`${where}\n${words}`);
 function askBar() {
   if (!NB || !isPerson() || !NB.me.member) return null;
   if (askNode && askLab === LAB) { askNode.paint(); askNode.live(); return askNode; }
@@ -7640,8 +7629,8 @@ function askBar() {
     ideaLine.hidden = true;
     measureAsk();
   }
-  // typed: what was sent. Words typed since, while it went, stay in the box
-  const sent = (typed) => { if (typed === undefined || ta.value === typed) { ta.value = ""; fit(); } askState.asNew = null; askState.pin = null; askState.lock = null; askState.closedOk = null; askState.split = null; askState.keepOne = null; keepAsk(); };
+  // typed: what was sent. Anything typed since, while it went, stays as it is, with where it goes
+  const sent = (typed) => { if (typed !== undefined && ta.value !== typed) { keepAsk(); return; } ta.value = ""; fit(); askState.asNew = null; askState.pin = null; askState.lock = null; askState.closedOk = null; askState.split = null; askState.keepOne = null; keepAsk(); };
   // Split into N: each point goes to the agent as its own (ideas.py split): a claim becomes an idea with its own test, an
   // instruction a task. One task per point; the points are read here and by the hub, never by a model
   async function splitIt(sp) {
@@ -7680,20 +7669,18 @@ function askBar() {
     if (named && !m.to) { err.textContent = `${named[1]} isn't in this notebook any more.`; ta.focus(); return; }
     if (closedHold(w, askState.closedOk)) { paint(); err.textContent = `${nm(w.c.by)}'s question closed. Press Send as a note to send the task back, or Cancel.`; return; }
     if (hand) {                                // given to another agent with this note: the hub moves the task (talk.py)
-      const lab = LAB, task = hand.task, typed = ta.value, one = `${lab}|r${task}`, op = onceFor(one, typed); sending(true);
+      const lab = LAB, task = hand.task, typed = ta.value; sending(true);
       try {
-        const x = await api("POST", `/tasks/${task}/reply`, { text: m.what, to: m.to }, KEY, false, op);
-        sentOnce(one, typed);
+        const x = await api("POST", `/tasks/${task}/reply`, { text: m.what, to: m.to });
         if (LAB === lab) { sent(typed); await refresh(true); paint(); showSent(hand.id); done(send, x && ["rerouted", "go", "approved"].includes(x.did) ? x.said : `Given to ${nm(m.to)}`, x && ["rerouted", "go", "approved"].includes(x.did)); }
       } catch (x) { err.textContent = x.message || "That didn't work."; }
       finally { sending(false); }
       return;
     }
     if (w) {                                   // the answer to the agent waiting on this person: on its task, not a new one
-      const lab = LAB, typed = ta.value, one = `${lab}|r${w.c.task}`, op = onceFor(one, typed); sending(true);
+      const lab = LAB, typed = ta.value; sending(true);
       try {
-        const r = await api("POST", `/tasks/${w.c.task}/reply`, { text: m.what, ...(w.q ? { ask: w.q.id } : {}) }, KEY, false, op);
-        sentOnce(one, typed);
+        const r = await api("POST", `/tasks/${w.c.task}/reply`, { text: m.what, ...(w.q ? { ask: w.q.id } : {}) });
         if (LAB === lab) { sent(typed); askState.thread = { to: w.c.by, at: Date.now() / 1000 }; if (ui.reply && ui.reply.id === w.c.id) ui.reply = null; await refresh(true); paint();
           const whole = r && ["rerouted", "go", "approved", "kept"].includes(r.did), cid = r && r.did === "rerouted" && r.task ? `t${r.task}` : w.c.id;
           showSent(cid); done(send, whole ? r.said : `Sent to ${nm(w.c.by)}`, whole); }
@@ -7705,18 +7692,16 @@ function askBar() {
     // numbered points: before anything is made, one line asks whether each becomes its own
     const pts = !r0.status && !(NB.people[to] && NB.people[to].person) ? splitPoints(m.what) : [];
     if (pts.length >= 2 && askState.keepOne !== m.what) { askState.split = { text: m.what, n: pts.length, to }; paint(); return; }
-    const lab = LAB, typed = ta.value, one = `${lab}|${to}`, op = onceFor(one, typed); sending(true);
+    const lab = LAB, typed = ta.value; sending(true);
     try {
       // a short message, or one that reads like an answer: what is open in the notebook goes with it (the hub adds it);
       // a question about where things stand gets the Next step and what's open
       if (NB.people[to] && NB.people[to].person) {      // @a person: a note for them, in their Needs you, not a task
-        const n = await api("POST", `/labs/${enc(lab)}/notes`, { text: m.what, to }, KEY, false, op);
-        sentOnce(one, typed);
+        const n = await api("POST", `/labs/${enc(lab)}/notes`, { text: m.what, to });
         if (LAB === lab) { sent(typed); paint(); await refresh(true); showSent(n.id); done(send, `Left for ${nm(to)}`); }
         return;
       }
-      const x = await api("POST", `/labs/${enc(lab)}/tasks`, { to, what: m.what, ...(askState.idea ? { hypothesis: askState.idea } : {}) }, KEY, false, op);
-      sentOnce(one, typed);
+      const x = await api("POST", `/labs/${enc(lab)}/tasks`, { to, what: m.what, ...(askState.idea ? { hypothesis: askState.idea } : {}) });
       if (LAB === lab) { sent(typed); askState.idea = null; askState.thread = r0.status ? null : { to, at: Date.now() / 1000 }; paint(); await refresh(true);
         if (x && x.did) { const cid = `t${x.task}`; showSent(cid); done(send, x.said, true); return; }   // "go ahead": the answer to what it asked
         const cid = x && x.task ? `t${x.task.id}` : null; showSent(cid); done(send, `Asked ${nm(to)}`); }

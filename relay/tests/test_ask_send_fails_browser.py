@@ -1,7 +1,6 @@
-"""A message typed while BouncingMoon restarts is sent once and never looks sent when it wasn't (Dec 19). Each send is
-named (X-Relay-Once): while the host answers 502 it goes again, and the hub does a name only once, so a try whose
-answer was lost isn't a second task. Still down after every try, or no signal: the box keeps the words, says they
-weren't sent, and shows no tick; Send again goes under the same name. In Chrome, against a hub served here."""
+"""A message typed while BouncingMoon restarts never looks sent when it may not have been (Dec 19). When Send fails, a
+502 from the host or a dropped line, the box keeps the words, says plainly what happened, and shows no tick; Send again
+then sends them. Words typed while a send is on its way stay in the box. In Chrome, against a hub served here."""
 import socket
 import tempfile
 import threading
@@ -19,7 +18,7 @@ from relay.hub import create_app
 H = lambda t: {"Authorization": f"Bearer {t}"}
 
 
-def test_a_failed_send_keeps_the_words_and_says_they_were_not_sent():
+def test_a_failed_send_keeps_the_words_and_never_looks_sent():
     app = create_app(data_dir=tempfile.mkdtemp(), admin_token="adm", hosted_workers=False)
     c = TestClient(app)
     kob = c.post("/owner", headers=H("adm"), json={"handle": "kobby"}).json()["token"]
@@ -45,7 +44,6 @@ def test_a_failed_send_keeps_the_words_and_says_they_were_not_sent():
                     raise
                 pytest.skip(f"no Chrome: {e}")
             pg = b.new_page(viewport={"width": 1440, "height": 900})
-            pg.clock.install()                                                  # the waits between tries, run on at once
             pg.set_default_timeout(20000)
             errors = []
             pg.on("pageerror", lambda e: errors.append(str(e)))
@@ -55,18 +53,17 @@ def test_a_failed_send_keeps_the_words_and_says_they_were_not_sent():
             pg.reload(wait_until="load")
             pg.wait_for_selector("#ask-text")
             tasks_url = f"**/labs/{lab}/tasks"
-            tries = []
+            held = []
 
-            def failing(how, times):
-                def fail(route):                  # the host's 502 page while BouncingMoon restarts
+            def failing(how):
+                def fail(route):                  # the host's 502 page while BouncingMoon restarts, the line dropped, or slow
                     if route.request.method != "POST":
                         return route.continue_()
-                    tries.append(route.request.headers.get("x-relay-once"))
-                    if len(tries) > times:
-                        return route.continue_()  # back
-                    if how == "lost":             # it reached the hub, and the answer was lost on the way back
-                        route.fetch()
-                    return route.fulfill(status=502, content_type="text/html", body="<html>Bad gateway</html>")
+                    if how == "502":
+                        return route.fulfill(status=502, content_type="text/html", body="<html>Bad gateway</html>")
+                    if how == "drop":
+                        return route.abort("connectionreset")
+                    held.append(route)            # answered later, by the test
                 return fail
 
             def tasks_with(words):
@@ -80,51 +77,34 @@ def test_a_failed_send_keeps_the_words_and_says_they_were_not_sent():
                     time.sleep(0.05)
                 raise AssertionError((pg.input_value("#ask-text"), pg.text_content("#c-ask .err")))
 
-            # a restart: two 502s, then BouncingMoon is back. The words go, once, by themselves
-            pg.route(tasks_url, failing("down", 2))
-            pg.fill("#ask-text", "@claudebob use the second list")
-            pg.click('[data-k="ask-send"]')
+            words = "@claudebob use the second list"
+            for how, says in (("502", "may not have gone through"), ("drop", "wasn't sent")):
+                pg.route(tasks_url, failing(how))
+                pg.fill("#ask-text", words)
+                pg.click('[data-k="ask-send"]')
+                pg.wait_for_selector("#c-ask .err:not(:empty)")
+                box_is(words)                                                  # the words stay, to send again
+                assert says in pg.text_content("#c-ask .err"), (how, pg.text_content("#c-ask .err"))
+                assert pg.locator(".donemark").count() == 0, how              # and nothing says it went
+                pg.unroute(tasks_url)
+            assert tasks_with("use the second list") == 0
+            pg.click('[data-k="ask-send"]')                                     # back: the same words go now
             box_is("")
-            pg.unroute(tasks_url)
-            assert len(tries) == 3 and len(set(tries)) == 1 and tries[0], tries     # one name, three tries
             assert tasks_with("use the second list") == 1
-            # the first try arrived and its answer was lost: the second gets the first's answer, not a second task
-            tries.clear()
-            pg.route(tasks_url, failing("lost", 1))
+            # words typed while a send is on its way stay in the box when it lands
+            pg.route(tasks_url, failing("slow"))
             pg.fill("#ask-text", "@claudebob count the clips")
             pg.click('[data-k="ask-send"]')
-            box_is("")
-            pg.unroute(tasks_url)
-            assert len(tries) == 2 and tries[0] == tries[1] and tasks_with("count the clips") == 1, tries
-            # still down after every try: the box keeps the words and says they weren't sent; Send again goes once
-            tries.clear()
-            pg.route(tasks_url, failing("down", 99))
-            pg.fill("#ask-text", "@claudebob read the third list")
-            pg.click('[data-k="ask-send"]')
-            for _ in range(40):                                                # each wait between tries, at once
-                if pg.text_content("#c-ask .err"):
+            for _ in range(200):
+                if held:
                     break
-                pg.clock.fast_forward(25_000)
-                time.sleep(0.1)
-            box_is("@claudebob read the third list")
-            said = pg.text_content("#c-ask .err")
-            assert "wasn't sent" in said and "Your words are kept" in said, said
-            assert pg.locator(".donemark").count() == 0
+                pg.wait_for_timeout(50)
+            pg.fill("#ask-text", "@claudebob and name the taps")
+            held[0].continue_()
+            pg.wait_for_selector(".donemark")
+            box_is("@claudebob and name the taps")
             pg.unroute(tasks_url)
-            first = tries[0]
-            tries.clear()
-            pg.route(tasks_url, failing("down", 0))
-            pg.click('[data-k="ask-send"]')
-            box_is("")
-            assert tries == [first] and tasks_with("read the third list") == 1, tries   # the same name: never twice
-            pg.unroute(tasks_url)
-            # the line dropped with no signal: said at once, and the words stay
-            pg.context.set_offline(True)
-            pg.fill("#ask-text", "@claudebob and the fourth")
-            pg.click('[data-k="ask-send"]')
-            pg.wait_for_selector("#c-ask .err:not(:empty)")
-            assert "wasn't sent" in pg.text_content("#c-ask .err") and pg.input_value("#ask-text") == "@claudebob and the fourth"
-            pg.context.set_offline(False)
+            assert tasks_with("count the clips") == 1 and tasks_with("name the taps") == 0
             assert not errors, errors
             b.close()
     finally:

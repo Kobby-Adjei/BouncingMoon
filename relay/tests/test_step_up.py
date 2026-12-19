@@ -388,7 +388,7 @@ def test_a_wrong_or_expired_change_code_is_a_400_not_a_401(rs):
 
 def test_the_app_confirms_and_goes_again_when_asked_to_step_up():
     js = open(os.path.join(WEB, "app.js")).read()
-    assert "data.step_up === true" in js and "if (await stepUp(data)) return api(method, path, body, KEY, true, once);" in js
+    assert "data.step_up === true" in js and "if (await stepUp(data)) return api(method, path, body, KEY, true);" in js
     for path in ("/auth/step-up/email", "/auth/step-up/verify", "/auth/step-up/passkey/options", "/auth/step-up/passkey"):
         assert f'"{path}"' in js
     # only a 401 ends the session in the app; the verify endpoints answer a wrong code with 400
@@ -460,7 +460,7 @@ def test_confirming_swaps_the_session_so_a_copied_token_gets_nothing(rs):
         assert db.execute("SELECT cred FROM push_subs").fetchone()[0] == hashlib.sha256(new.encode()).hexdigest()
     assert old_end > 0
     js = open(os.path.join(WEB, "app.js")).read()
-    assert 'return adopt((await api("POST", "/auth/step-up/verify"' in js and "return api(method, path, body, KEY, true, once);" in js
+    assert 'return adopt((await api("POST", "/auth/step-up/verify"' in js and "return api(method, path, body, KEY, true);" in js
 
 
 def test_a_swapped_session_ends_when_the_old_one_would_have(rs):
@@ -754,7 +754,7 @@ def test_the_app_never_clears_a_newer_sign_in_or_brings_back_an_ended_one():
     js = open(os.path.join(WEB, "app.js")).read()
     assert "const saved = store.get(); if (!saved || !was || saved === was) { store.clear(); store.markOut(); }" in js  # sign-out
     assert "if (!from || KEY !== from || store.out() !== out) {" in js                                  # a late confirmation
-    assert "if (!retried && await follow(key)) return api(method, path, body, KEY, true, once);" in js         # a 401 from a swap
+    assert "if (!retried && await follow(key)) return api(method, path, body, KEY, true);" in js         # a 401 from a swap
     adopt = js[js.index("function adopt(token, from, out)"):js.index("async function follow(old)")]
     assert "listenForChanges()" in adopt                                                                # the listener restarts
     follow = js[js.index("async function follow(old)"):js.index("const pushEndpoint")]
