@@ -615,7 +615,7 @@ class Talk:
                     if r["kind"] == "signoff" or col("purpose") or col("run"):
                         raise TalkError("This task was made by BouncingMoon for one exact answer. Reply to it instead.")
                     got = tasks.give(c, me, lab["id"], to, r["what"], checks=r["checks"] if r["kind"] == "check" else None,
-                                     hypothesis=col("hypothesis"), brief=None if col("hypothesis") else col("brief"))
+                                     hypothesis=col("hypothesis"), brief=None if col("hypothesis") else col("brief"), said_by=r["giver"])
                 else:
                     raise TalkError(f"Task {n} was taken back: there's nothing to reply to.")
                 m = got["task"]["id"]
@@ -652,6 +652,9 @@ class Talk:
                 go = go_ahead(text) and proposes_run(r["result"] or "") if status == "working" else False
                 note = self._note(c, n, lab["id"], me, text, effect=GO_EFFECT if go else None)
                 hub.labs.event(c, lab, "task", f"{me} to {owner} on task {n}: {gist(text, 30)}", by=me, ref=n)
+                held = tasks.run_going(c, r) if status == "waiting" and hub.person_of(c, me) == me else None
+                if held:                                     # a person's word on a task waiting for a run: it goes now, with
+                    c.execute("UPDATE lab_tasks SET waits_off=1 WHERE id=?", (n,))   # the note (it can wait again, finish_task wait_for)
                 if status == "waiting":                      # not started: it goes with what the task asks, a new turn
                     c.execute("UPDATE lab_tasks SET turn=?, seen=NULL, touched=? WHERE id=?", (tasks._turn(c), hub.now(), n))
                     tasks._woke(owner, n)
@@ -659,7 +662,8 @@ class Talk:
                 how, _ = tasks.reach(c, owner)
                 from .tasks import QUIET_AFTER
                 quiet = status == "working" and how == "wakes" and hub.now() - (r["touched"] or r["started"] or 0) > QUIET_AFTER
-                said = ("It goes with what the task asks." if status == "waiting" else
+                said = (f"It was waiting for run {held['id']} to end; your note wakes {owner} now." if held else
+                        "It goes with what the task asks." if status == "waiting" else
                         f"{owner} went quiet on this task, so its helper wakes it to read this." if quiet and tasks.quiet_wakeable(c, r) else
                         f"{owner} went quiet on this task: it reads this when it works on it again." if quiet else
                         f"{owner} reads it on its next step." if how in ("runs", "wakes") else

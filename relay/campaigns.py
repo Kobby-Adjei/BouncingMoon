@@ -365,8 +365,8 @@ class Campaigns:
         from .tasks import QUIET_AFTER
         now = self.hub.now()
         for t in c.execute("SELECT * FROM lab_tasks WHERE lab=? AND purpose='night' AND status IN ('waiting','working')", (k["lab"],)).fetchall():
-            if self.parked(c, t["id"]):
-                continue                            # it waits for a person's answer: not quiet, and kept for them
+            if self.parked(c, t["id"]) or (t["status"] == "waiting" and self.hub.tasks.not_now(c, t)):
+                continue                            # it waits for a person's answer, or for a run to end: not quiet, kept
             if now - (t["touched"] or t["created"]) > QUIET_AFTER and not self.hub.hosted.works_alone(c, t["owner"]):
                 proposing = bool(c.execute("SELECT 1 FROM campaigns WHERE id=? AND proposing=?", (k["id"], t["id"])).fetchone())
                 if t["kind"] in ("work", "check") and self._regive(c, k, t, proposing):
