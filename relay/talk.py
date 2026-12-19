@@ -578,7 +578,11 @@ class Talk:
                     tasks._woke(owner, n)
                 hub.lab_changed(c, lab["thread"])
                 how, _ = tasks.reach(c, owner)
+                from .tasks import QUIET_AFTER
+                quiet = status == "working" and how == "wakes" and hub.now() - (r["touched"] or r["started"] or 0) > QUIET_AFTER
                 said = ("It goes with what the task asks." if status == "waiting" else
+                        f"{owner} went quiet on this task, so its helper wakes it to read this." if quiet and tasks.quiet_wakeable(c, r) else
+                        f"{owner} went quiet on this task: it reads this when it works on it again." if quiet else
                         f"{owner} reads it on its next step." if how in ("runs", "wakes") else
                         f"{owner} reads it the next time it checks BouncingMoon.")
                 return {"task": n, "note": note, "did": "note", "said": f"Sent to {owner}. {said}"}
