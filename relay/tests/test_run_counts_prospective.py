@@ -6,6 +6,12 @@ a code-gate pass. Now a run counts toward a test only when it was linked before 
 with no task: named at proposal, covered by the locked test, counted by the head), never a pilot's or a chain question's.
 Also: a run that prints the baseline arm only on another metric isn't covered; a chain follow-up or a checker that names no
 task isn't linked; the notebook's `counts` is what the gate reads, so a check's run counts toward nothing.
+
+From the fix-check of #297: what counts is fixed when a run is proposed, never when the verdict is worked out. A task that
+joins the chain later (`raises`) keeps the loss it counted, so the hub refuses at proposal what the gate used to drop at
+evaluation: a pilot under a task that tests an idea, a pilot naming one, an idea named under a chain question's task.
+link_run takes only a run that hasn't started (late=True for an import's reruns and the head's count). A run that names no
+task, by an agent whose one open task tests an idea, is that task's; and a test whose cited runs weren't linked says so.
 """
 import json
 import re
@@ -97,36 +103,144 @@ def test_a_covered_runs_numbers_are_what_the_test_is_judged_on(lab):
     assert runs == [r["id"]] and code["state"] == "pass" and len(code["test"]["rows"]) == 6, code
 
 
-def test_a_run_linked_after_it_ran_by_link_run_still_counts(lab):
-    c, app, kob, bob, x, task = lab                          # the head's "count a finished run" route calls link_run
+def test_link_run_takes_a_run_that_has_not_started_and_a_late_link_only_when_asked(lab):
+    c, app, kob, bob, x, task = lab
     hid = lock(c, kob, x, "qwen", "own")
     cell = c.post("/experiments", headers=H(kob), json={"thread": x["thread"], "title": "My own cell", "minutes": 5, "code": CODE}).json()
     assert "counts_for" not in cell
     run_end(app, cell["id"], GOOD)
     assert code_gate(app, hid)[1] == []
+    import pytest
+    from relay.hypotheses import HypothesisError
     with app.state.store.tx() as db:
         lab_row = db.execute("SELECT * FROM labs WHERE id=?", (x["id"],)).fetchone()
-        app.state.hypotheses.link_run(db, "kobby", lab_row, hid, cell["id"])
+        with pytest.raises(HypothesisError, match="started already"):
+            app.state.hypotheses.link_run(db, "kobby", lab_row, hid, cell["id"])
+    assert code_gate(app, hid)[1] == []
+    with app.state.store.tx() as db:                          # the head's count of a finished run (ideas.count_run) is late
+        app.state.hypotheses.link_run(db, "kobby", lab_row, hid, cell["id"], late=True)
     code, runs = code_gate(app, hid)
     assert runs == [cell["id"]] and code["state"] == "pass", code
 
 
-def test_a_pilot_never_counts_even_under_a_task_testing_the_idea(lab):
+def test_a_pilot_cant_be_proposed_under_a_task_testing_an_idea_nor_name_one(lab):
     c, app, kob, bob, x, task = lab
     hid = lock(c, kob, x, "qwen", "own")
     t = c.post(f"/labs/{x['id']}/tasks", headers=H(kob), json={"to": "claudebob", "what": "Test it.", "hypothesis": hid}).json()["task"]["id"]
-    r = c.post("/experiments", headers=H(bob), json={"thread": x["thread"], "title": "Pilot", "minutes": 5, "code": CODE, "task": t, "pilot": True}).json()
-    run_end(app, r["id"], GOOD)
+    r = c.post("/experiments", headers=H(bob), json={"thread": x["thread"], "title": "Pilot", "minutes": 5, "code": CODE, "task": t, "pilot": True})
+    assert r.status_code == 400 and f"task {t} tests {hid}" in r.text and "Leave out pilot" in r.text, r.text
+    r = c.post("/experiments", headers=H(bob), json={"thread": x["thread"], "title": "Pilot", "minutes": 5, "code": CODE, "task": task,
+                                                     "pilot": True, "hypothesis": hid})
+    assert r.status_code == 400 and "can't name one" in r.text, r.text
+    with app.state.store.ro() as db:
+        assert not db.execute("SELECT 1 FROM experiments WHERE title='Pilot'").fetchone()      # nothing was made
+    p = c.post("/experiments", headers=H(bob), json={"thread": x["thread"], "title": "Pilot", "minutes": 5, "code": CODE, "task": task, "pilot": True})
+    assert p.status_code == 200 and p.json()["pilot"], p.text                                  # under a plain task: a pilot
+    run_end(app, p.json()["id"], GOOD)
     assert code_gate(app, hid)[1] == []
 
 
-def test_a_chain_questions_run_never_counts_even_when_it_names_the_idea(lab):
+def test_a_chain_questions_task_cant_name_an_idea_for_its_run(lab):
     c, app, kob, bob, x, task = lab
     hid = lock(c, bob, x, "qwen", "own")
     chain_question(app, x, task)
-    r = c.post("/experiments", headers=H(bob), json={"thread": x["thread"], "title": "explore", "minutes": 5, "code": CODE, "task": task, "hypothesis": hid}).json()
-    run_end(app, r["id"], GOOD)
+    r = c.post("/experiments", headers=H(bob), json={"thread": x["thread"], "title": "explore", "minutes": 5, "code": CODE, "task": task, "hypothesis": hid})
+    assert r.status_code == 400 and "question of the chain" in r.text and "Leave out hypothesis" in r.text, r.text
+    r1 = propose(c, bob, x, task, title="explore")                # with no idea named, it explores
+    run_end(app, r1["id"], GOOD)
+    with app.state.store.ro() as db:                          # nor the hub's task for reading its run (lineage)
+        rd = db.execute("SELECT id FROM lab_tasks WHERE run=?", (r1["id"],)).fetchone()["id"]
+    r = c.post("/experiments", headers=H(bob), json={"thread": x["thread"], "title": "follow-up", "minutes": 5, "code": CODE, "task": rd, "hypothesis": hid})
+    assert r.status_code == 400 and "question of the chain" in r.text, r.text
     assert code_gate(app, hid)[1] == []
+
+
+def test_a_task_that_joins_the_chain_later_keeps_the_loss_it_counted(lab):
+    """The fix-check's probe: two plain tasks' runs, both linked at proposal; the first loses, the second wins. Finishing
+    the losing run's task with `raises` makes it the root question's task (chain.record). It used to turn exploring then,
+    and the gate, filtering exploring tasks when the verdict was worked out, dropped the loss: a false survived."""
+    c, app, kob, bob, x, task = lab
+    hid = lock(c, kob, x, "qwen", "own")
+    t1 = c.post(f"/labs/{x['id']}/tasks", headers=H(kob), json={"to": "claudebob", "what": "Try again."}).json()["task"]["id"]
+    a = propose(c, bob, x, task, title="A")
+    b = propose(c, bob, x, t1, title="B", code=CODE.replace("v=1.0", "v=1.1"))
+    assert a["counts_for"] == [hid] and b["counts_for"] == [hid]
+    run_end(app, a["id"], BAD)
+    run_end(app, b["id"], GOOD)                               # the same seeds: A's values, first, stand
+    before = code_gate(app, hid)
+    mcp(c, bob, "start_task", {"task": task})
+    fin = mcp(c, bob, "finish_task", {"task": task, "result": "Tried 10x steps; the run is in.", "raises": [{"text": "Why does own win at 10x?", "why": "to know"}]})
+    assert not fin.get("isError"), fin
+    with app.state.store.ro() as db:
+        assert task in app.state.chain.task_set(db, x["id"])     # the task joined the chain
+    code, runs = code_gate(app, hid)
+    assert before[1] == [a["id"]] and before[0]["why"] == "wrong_way"          # A's values came first, and stand
+    assert runs == [a["id"]] and code["state"] == "fail" and code["why"] == "wrong_way", code
+    assert c.get(f"/hypotheses/{hid}", headers=H(kob)).json()["status"] != "survived"
+
+
+def test_an_agents_run_with_no_task_is_its_one_open_tasks_and_counts(lab):
+    c, app, kob, bob, x, task = lab
+    hid = lock(c, kob, x, "qwen", "own")
+    with app.state.store.tx() as db:                          # (the fixture's plain task: closed, so one task is open)
+        db.execute("UPDATE lab_tasks SET status='dropped' WHERE id=?", (task,))
+    t = c.post(f"/labs/{x['id']}/tasks", headers=H(kob), json={"to": "claudebob", "what": "Test it.", "hypothesis": hid}).json()["task"]["id"]
+    # arms worked out at run time: no locked test can see them in the code, so only its task can count it
+    code = "import json\nARMS=json.loads(open('arms.json').read())\nfor seed in [1,2,3]:\n    for arm in ARMS:\n        print(f'METRIC name=code_loss_10x value=1.0 seed={seed} arm={arm}')\n"
+    r = mcp(c, bob, "run_experiment", {"lab": x["id"], "title": "no task named", "minutes": 5, "code": code})
+    assert not r.get("isError"), r
+    said = r["content"][0]["text"]
+    assert f"It named no task, so it's for task {t}, your one open task here, which tests {hid}" in said, said
+    eid = re.search(r"ex_[0-9a-f]+", said).group(0)
+    with app.state.store.ro() as db:
+        assert db.execute("SELECT task FROM experiments WHERE id=?", (eid,)).fetchone()["task"] == t
+    run_end(app, eid, GOOD)
+    code_, runs = code_gate(app, hid)
+    assert runs == [eid] and code_["state"] == "pass", code_
+    # two open tasks: nothing is guessed
+    t2 = c.post(f"/labs/{x['id']}/tasks", headers=H(kob), json={"to": "claudebob", "what": "Something else."}).json()["task"]["id"]
+    r = c.post("/experiments", headers=H(bob), json={"thread": x["thread"], "title": "two open", "minutes": 5, "code": code}).json()
+    assert r["task"] is None and "for_task" not in r and t2
+
+
+def test_a_test_whose_cited_runs_werent_linked_says_so(lab):
+    c, app, kob, bob, x, task = lab
+    hid = lock(c, kob, x, "qwen", "own")
+    r1 = c.post("/experiments", headers=H(bob), json={"thread": x["thread"], "title": "computed arms", "minutes": 5, "task": task,
+                                                      "code": "import json\nfor a in json.load(open('a.json')): print(a)\n"}).json()
+    run_end(app, r1["id"], GOOD)
+    t = c.post(f"/labs/{x['id']}/tasks", headers=H(kob), json={"to": "claudebob", "what": "Test it.", "hypothesis": hid}).json()["task"]["id"]
+    mcp(c, bob, "start_task", {"task": t})
+    ev = re.search(r"ev_[0-9a-f]+", mcp(c, bob, "experiment_status", {"id": r1["id"], "task": t})["content"][0]["text"]).group(0)
+    mcp(c, bob, "finish_task", {"task": t, "result": "qwen wins", "finding": "supports", "claims": [
+        {"text": "qwen beats own", "kind": "run", "evidence": ev, "quote": "METRIC name=code_loss_10x value=0.501 seed=1 arm=qwen"}]})
+    code, runs = code_gate(app, hid)
+    assert runs == [] and code["why"] == "not_linked" and "hasn't run" not in code["says"], code
+    assert f"{r1['id']} is cited, but it was not linked to the test before it ran, so its numbers don't count" in code["says"], code
+    # what lineage and the record read: a citation tests nothing
+    from relay import lineage
+    with app.state.store.tx() as db:
+        assert lineage.test_of(db, {"task": None, "ref": r1["id"]}) is None
+        h = db.execute("SELECT * FROM hypotheses WHERE id=?", (hid,)).fetchone()
+        db.execute("SAVEPOINT x")
+        db.execute("UPDATE lab_tasks SET status='waiting' WHERE id=?", (t,))      # its work aside: the citation alone
+        db.execute("DELETE FROM hypothesis_events WHERE hypothesis=?", (hid,))
+        assert app.state.hypotheses.recorded(db, h) is None                     # not "a run counts toward it"
+        db.execute("ROLLBACK TO x")
+        db.execute("RELEASE x")
+    # and the notebook: the cited run's cell counts toward nothing and names no idea
+    cell = next(z for z in notebook(c, kob, x)["cells"] if z.get("id") == r1["id"])
+    assert cell["counts"] == [] and cell["idea"] is None and cell["pilot"], cell
+
+
+def test_a_chain_run_cited_by_a_task_testing_the_idea_stays_exploring_in_its_cell(lab):
+    c, app, kob, bob, x, task = lab
+    cite_seen_win(c, app, kob, bob, x, task, explicit=False)
+    cells = [z for z in notebook(c, kob, x)["cells"] if z.get("kind") == "experiment"]
+    explore = next(z for z in cells if z["title"] == "explore A")
+    real = next(z for z in cells if z["title"] == "real")
+    assert explore["counts"] == [] and explore["idea"] is None and explore.get("explore"), explore
+    assert real["counts"] and real["idea"] == real["counts"][0] and not real.get("explore") and not real["pilot"], real
 
 
 def test_a_task_given_to_test_the_idea_keeps_its_runs_once_a_question_takes_it_in(lab):

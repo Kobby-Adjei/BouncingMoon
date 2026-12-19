@@ -1204,6 +1204,8 @@ def mount(app, hub) -> None:
             raise ToolError(f"Couldn't propose it: {str(e)[:300]}")
         return (f"Proposed {x['id']} in lab {body.lab or x['thread']}. It runs once a person approves it on a machine "
                 f"they control. Call experiment_status with id {x['id']} to follow it."
+                + (f" It named no task, so it's for task {x['for_task']['task']}, your one open task here, which tests "
+                   f"{x['for_task']['hypothesis']}: its numbers count toward that test." if x.get("for_task") else "")
                 + (f" It counts toward the locked test {' and '.join(x['counts_for'])}: it prints that test's metric and arms, so "
                    "the hub linked it and drafted no new test." if x.get("counts_for") else
                    " It tests no idea, so the hub drafted one from its METRIC lines: the person locks the idea and approves the run "

@@ -1286,7 +1286,7 @@ class Ideas:
         if not f.get("metric"):
             return None
         if c.execute("SELECT 1 FROM sqlite_master WHERE name='hypothesis_runs'").fetchone() and \
-                c.execute("SELECT 1 FROM hypothesis_runs WHERE run=?", (run,)).fetchone():
+                c.execute("SELECT 1 FROM hypothesis_runs WHERE run=? AND task IS NULL", (run,)).fetchone():
             return None                               # it counts toward an idea already: a second draft would be a copy
         q = " ".join(str(lab["question"] or "").split()) if "question" in lab.keys() else ""
         fields = {"metric": f["metric"], "arm": f.get("arm") or "", "baseline": f.get("baseline") or "",

@@ -735,9 +735,10 @@ def test_a_check_of_a_reading_task_moves_every_idea_that_counts_its_run(board):
     assert rt["hypothesis"] is None
     app.state.tasks.finish("claude", rt["id"], "It helped.", [], finding="inconclusive")
     # the head counts the finished run toward h (proposed after h's test was locked): a link, not a citation, which
-    # counts nothing (GATE_RULES 2)
+    # counts nothing (GATE_RULES 2). It ran already, so the link is a late one, as ideas.count_run and an import's
+    # reruns make it (late=True)
     with app.state.store.tx() as cx:
-        app.state.hypotheses.link_run(cx, "kobby", app.state.labs.row(cx, labx["id"]), h["id"], xid)
+        app.state.hypotheses.link_run(cx, "kobby", app.state.labs.row(cx, labx["id"]), h["id"], xid, late=True)
         app.state.hypotheses.safe_evaluate(cx, h["id"])
     assert _hyp(c, kobby, h)["status"] != "survived" and _fresh(app, h) == _hyp(c, kobby, h)["status"]
     kr = _open_and_hold(app, labx, rt["id"], xid, "gpt")
@@ -879,8 +880,8 @@ def test_a_failing_check_on_a_counted_runs_task_blocks_survival(board):
     assert rt_row["hypothesis"] is None
     rt = rt_row["id"]
     app.state.tasks.finish("claude", rt, "It helped.", [], finding="inconclusive")
-    with app.state.store.tx() as cx:                 # counted by the head, as above
-        app.state.hypotheses.link_run(cx, "kobby", app.state.labs.row(cx, labx["id"]), h2["id"], xid)
+    with app.state.store.tx() as cx:                 # counted by the head, as above (a late link)
+        app.state.hypotheses.link_run(cx, "kobby", app.state.labs.row(cx, labx["id"]), h2["id"], xid, late=True)
         app.state.hypotheses.safe_evaluate(cx, h2["id"])
     _open_and_hold(app, labx, rt, xid, "gpt")
     assert _hyp(c, kobby, h2)["status"] == "survived"

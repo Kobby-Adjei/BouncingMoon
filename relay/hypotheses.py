@@ -80,8 +80,7 @@ PRETEND_BAR = re.compile(r"(?i)bar(?:[\s_]+|-)?([+-]?\d+(?:\.\d+)?)%?")    # bar
 # without group= can't count; no run prints more groups than recordings it read; every data format goes through the data
 # gate; a test declared after a linked task saw a result can't pass; a file written in the lab can't back an idea as a source
 # 2: a run counts only when it was linked before it ran (proposed for a task testing the idea, or linked to it: named at
-# proposal, measured by its locked test, counted by the head); citing a run in a claim adds no numbers; a pilot's and a
-# question chain's runs (exploring) never count
+# proposal, measured by its locked test, counted by the head); citing a run in a claim adds no numbers
 GATE_RULES = "2"
 RIVAL_RULE = "5"             # the rival gate's rule alone: 2 = every counted run needs a rival who opened it (or, on the
                              # own-server branch, every task that backs it needs its own check); 3 = and each replication
@@ -962,7 +961,7 @@ def relock(c, lab) -> dict:
         changed = [t for t in plan if t["finished"] > at and (t["created"] > at or people(t, at))]
         if not changed or newest > changed[-1]["finished"]:
             continue
-        if has("hypothesis_runs") and c.execute("SELECT 1 FROM hypothesis_runs WHERE hypothesis=?", (r["id"],)).fetchone():
+        if has("hypothesis_runs") and c.execute("SELECT 1 FROM hypothesis_runs WHERE hypothesis=? AND task IS NULL", (r["id"],)).fetchone():
             continue                                 # something counts toward it already: the test it ran under stands
         if has("metrics") and c.execute("SELECT 1 FROM metrics m JOIN lab_tasks t ON t.id=m.task WHERE t.hypothesis=? AND m.created>? LIMIT 1",
                                         (r["id"], at)).fetchone():
@@ -1106,9 +1105,10 @@ class Hypotheses:
     def test_rows(self, c, r, tasks: list, run_refs: list) -> list:
         """The numbers a declared test may use: recorded after the test was declared, by any task linked to the hypothesis
         (whatever it concluded: a losing run can't be dropped by calling it inconclusive) or by the runs linked to it
-        before they ran (run_refs: hypothesis_runs with no task), in the order they were recorded. Never a pilot's (its
-        proposer said its numbers count toward nothing), nor a run of a question chain's task (exploring, chain.py)
-        unless that task was itself given to test this idea."""
+        before they ran (run_refs: hypothesis_runs with no task), in the order they were recorded. What counts is fixed
+        when a run is proposed, never when the verdict is worked out: a pilot or a chain question's run can't be proposed
+        for an idea (experiments.propose refuses both), so a task that joins the chain later (chain.record, `raises`)
+        never takes back a loss it already counted."""
         since = r["declared_at"] if "declared_at" in r.keys() and r["declared_at"] is not None else 0
         q, args = [], []
         if tasks:
@@ -1125,15 +1125,6 @@ class Hypotheses:
             early = {x["id"] for x in c.execute("SELECT id FROM experiments WHERE created<=? AND (started IS NULL OR started<=?)",
                                                 (since, since))}
             rows = [m for m in rows if m["run"] not in early]
-        has = lambda t: c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (t,)).fetchone()
-        if rows and has("experiments") and "pilot" in {x["name"] for x in c.execute("PRAGMA table_info(experiments)")}:
-            ids = sorted({m["run"] for m in rows if m["run"]})
-            pilots = {x["id"] for x in c.execute(f"SELECT id FROM experiments WHERE pilot=1 AND id IN ({','.join('?' * len(ids))})", ids)} if ids else set()
-            rows = [m for m in rows if m["run"] not in pilots]
-        if rows and has("questions"):
-            from .chain import Chain
-            exploring = Chain.task_set(c, r["lab"]) - set(tasks)   # a task given to test it stays its, even if a question took it in later
-            rows = [m for m in rows if m["task"] not in exploring]
         return rows
 
     def for_agent(self, c, lab_id: str) -> list:
@@ -1220,10 +1211,15 @@ class Hypotheses:
             from . import record
             record.event(c, hid, r["lab"], "untested", "testing", None, None, self.hub.now())
 
-    def link_run(self, c, me: str, lab, hid: str, run: str) -> None:
+    def link_run(self, c, me: str, lab, hid: str, run: str, late: bool = False) -> None:
         """A run someone proposes to test an idea themselves (a person's code cell): its METRIC lines count toward the
         idea's locked test, as a linked task's do. The same rules: an idea of this lab, a member of it, a test declared
-        before the run; the first value per (arm, seed) and the planned seeds hold as for any run (directed_test)."""
+        before the run; the first value per (arm, seed) and the planned seeds hold as for any run (directed_test).
+
+        Only a run that hasn't started: what counts is fixed before anyone could see its numbers (GATE_RULES 2). `late`
+        is for the two callers that link a run which already ran, each having checked it was proposed after the test was
+        locked and counts the way a link at proposal would have: an imported result's reruns (imports.py, made after the
+        lock) and the head counting a finished run (ideas.count_run)."""
         r = c.execute("SELECT * FROM hypotheses WHERE id=?", (hid,)).fetchone()
         if not r or r["lab"] != lab["id"]:
             raise HypothesisError(f"{hid} isn't an idea in this lab.")
@@ -1233,6 +1229,9 @@ class Hypotheses:
             raise HypothesisError("You're not a member of this lab: its head adds members.")
         if not ("metric" in r.keys() and r["metric"]):
             raise HypothesisError(f"{hid} has no locked test, so no run can count toward it. Lock its test first.")
+        if not late and (why := self._started(c, lab, run)):
+            raise HypothesisError(f"{run} {why}, so it can't be linked to {hid} now: a run counts toward a test only when it's "
+                                  "linked before it runs. Propose it again for the test (hypothesis=), or under a task that tests it.")
         c.execute("INSERT OR IGNORE INTO hypothesis_runs(hypothesis, run, task, created) VALUES (?,?,NULL,?)", (hid, run, self.hub.now()))
         if c.execute("SELECT 1 FROM sqlite_master WHERE name='idea_drafts'").fetchone():   # a draft the hub made from it is moot now
             c.execute("UPDATE idea_drafts SET status='dropped', updated=? WHERE run=? AND status IN ('drafting','ready')", (self.hub.now(), run))
@@ -1240,6 +1239,24 @@ class Hypotheses:
             c.execute("UPDATE hypotheses SET status='testing', updated=? WHERE id=?", (self.hub.now(), hid))
             from . import record
             record.event(c, hid, r["lab"], "untested", "testing", None, None, self.hub.now())
+
+    @staticmethod
+    def _started(c, lab, run: str) -> Optional[str]:
+        """Why a run can no longer be linked before it runs: it ran already (a code cell runs at once), it started, or it
+        isn't this notebook's. None for one still waiting for its OK, or queued."""
+        has = lambda t: c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (t,)).fetchone()
+        if run.startswith("code_run:"):
+            n = run.split(":", 1)[1]
+            x = c.execute("SELECT lab FROM code_runs WHERE id=?", (int(n),)).fetchone() if n.isdigit() and has("code_runs") else None
+            return None if not x else "ran already" if x["lab"] == lab["id"] else "isn't a run in this notebook"
+        x = c.execute("SELECT * FROM experiments WHERE id=?", (run,)).fetchone() if has("experiments") else None
+        if not x:
+            return None
+        if x["thread"] != lab["thread"]:
+            return "isn't a run in this notebook"
+        if x["status"] in ("proposed", "approved") and not ("started" in x.keys() and x["started"] is not None):
+            return None
+        return f"was {x['status']}" if x["status"] in ("declined", "superseded") else "started already"
 
     # ------------------------------------------------------------ metrics from runs
     def record_metrics(self, c, lab: str, task: Optional[int], run: str, output: str) -> int:
@@ -1348,6 +1365,19 @@ class Hypotheses:
                                      "have been fitted to what that run showed. Propose it again with its test said first."}
             else:
                 g["code"] = judge(d, declared, bool(r["bar"]), planned)
+                if g["code"].get("why") == "not_run":
+                    # numbers its tasks cite that don't count: said so, never "hasn't run yet" over a run the person can see
+                    unlinked = sorted({x["run"] for x in c.execute("SELECT u.run FROM hypothesis_runs u WHERE u.hypothesis=? AND u.task IS NOT NULL "
+                                                                 "AND EXISTS (SELECT 1 FROM metrics m WHERE m.run=u.run AND m.name=?)",
+                                                                 (r["id"], declared))} - set(every) - set(d["runs"]))
+                    if unlinked:
+                        solo = len(unlinked) == 1
+                        names = ", ".join(unlinked[:3]) + (" and more" if len(unlinked) > 3 else "")
+                        g["code"] = {"state": "waiting", "why": "not_linked",
+                                     "says": f"No run counts toward its test yet. {names} {'is' if solo else 'are'} cited, but "
+                                             f"{'it was' if solo else 'they were'} not linked to the test before {'it' if solo else 'they'} "
+                                             f"ran, so {'its' if solo else 'their'} numbers don't count. A run counts when it's proposed "
+                                             "for a task that tests this idea, or names it (hypothesis=)."}
             g["code"]["test"] = d
             dc = getattr(self.hub, "datachecks", None)
             if dc and d["runs"]:                   # data: every data file the counted (and replication) runs read was checked
@@ -2041,7 +2071,7 @@ class Hypotheses:
         hid = r["id"]
         if c.execute("SELECT 1 FROM lab_tasks WHERE hypothesis=? AND status!='waiting'", (hid,)).fetchone():
             return "work on it has started"
-        if c.execute("SELECT 1 FROM hypothesis_runs WHERE hypothesis=?", (hid,)).fetchone():
+        if c.execute("SELECT 1 FROM hypothesis_runs WHERE hypothesis=? AND task IS NULL", (hid,)).fetchone():   # a citation counts nothing
             return "a run counts toward it"
         if c.execute("SELECT 1 FROM prior_work WHERE hypothesis=?", (hid,)).fetchone() or c.execute(
                 "SELECT 1 FROM lab_tasks WHERE lab=? AND purpose='prior_work' AND status!='dropped' AND substr(what,1,?)=?",

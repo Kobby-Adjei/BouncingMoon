@@ -1124,6 +1124,10 @@ class Experiments:
             if body.model_cap is not None and not models:
                 raise ExperimentError("model_cap is for a run that calls models: name them in models, or call bm.model in the code.")
             self.through_openrouter(c, lab["head"], models, model_ids, body.code)
+            sole = self._sole_test_task(c, me, lab) if (body.task is None and not body.pilot and not body.hypothesis
+                                                        and not again_of and not body.replaces and not body.from_run) else None
+            if sole:                                  # its one open task tests an idea: the run is that task's, and counts
+                body = body.model_copy(update={"task": sole["id"]})
             mine = body.task if body.task is not None and c.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='lab_tasks'").fetchone() and c.execute(
                 "SELECT 1 FROM lab_tasks WHERE id=? AND owner=?", (body.task, me)).fetchone() else None
@@ -1175,6 +1179,21 @@ class Experiments:
                 if t:
                     c.execute("UPDATE experiments SET task=? WHERE id=?", (body.task, eid))
                     task = body.task
+            # what a run counts toward is fixed here, when it is proposed (GATE_RULES 2): a pilot counts toward no idea, so
+            # never one under a task that tests an idea, nor one naming an idea; a chain question's run explores, so it
+            # names no idea either (unless its task was itself given to test that idea)
+            t_row = c.execute("SELECT * FROM lab_tasks WHERE id=?", (task,)).fetchone() if task is not None else None
+            t_tests = t_row["hypothesis"] if t_row is not None and "hypothesis" in t_row.keys() else None
+            if body.pilot and (t_tests or body.hypothesis):
+                raise ExperimentError(f"A pilot's numbers count toward no idea, and task {task} tests {t_tests}: every run proposed "
+                                      "for it counts toward that test. Leave out pilot to count it, or propose the pilot under "
+                                      "a task that tests no idea." if t_tests else
+                                      f"A pilot's numbers count toward no idea, so it can't name one: leave out pilot to count it "
+                                      f"toward {body.hypothesis}, or leave out hypothesis.")
+            if body.hypothesis and t_row is not None and body.hypothesis != t_tests and self._explores(c, lab, t_row):
+                raise ExperimentError(f"Task {task} works on a question of the chain: its runs explore, and count toward no "
+                                      f"verdict. Leave out hypothesis to explore, or ask {lab['head']} for a task that tests "
+                                      f"{body.hypothesis}.")
             if parent:                                # a variant: its own experiment, branching from that run
                 c.execute("UPDATE experiments SET from_run=? WHERE id=?", (parent["ref"], eid))
                 lineage.link(c, lab["id"], eid, parent["ref"], "variant", me, now)
@@ -1251,6 +1270,8 @@ class Experiments:
             hub.lab_changed(c, thread)
             out = self.out(self.row(c, eid))
             out["idea_draft"] = drafted
+            if sole:
+                out["for_task"] = {"task": sole["id"], "hypothesis": sole["hypothesis"]}
             if counts_for:
                 out["counts_for"] = counts_for
             if short is not None:
@@ -1272,6 +1293,7 @@ class Experiments:
                 pass
             with hub.store.ro() as c:
                 out = {**self.out(self.row(c, eid)), "idea_draft": drafted, **({"counts_for": counts_for} if counts_for else {}),
+                       **({"for_task": {"task": sole["id"], "hypothesis": sole["hypothesis"]}} if sole else {}),
                        **({"cloud_minutes_left": short} if short is not None else {}),
                        **({"models_not_named": unnamed, "models_said": models_unnamed_words(unnamed)} if unnamed else {}),
                        **({"still_waiting": still} if still else {}), **({"warned": said_warns} if said_warns else {})}
@@ -1288,8 +1310,8 @@ class Experiments:
         a = c.execute("SELECT role FROM agents WHERE handle=?", (me,)).fetchone()
         if not a or a["role"] != "agent":
             return False
-        from .chain import Chain, came_from
-        exploring = Chain.task_set(c, lab["id"]) if c.execute("SELECT 1 FROM sqlite_master WHERE name='questions'").fetchone() else set()
+        from .chain import came_from
+        exploring = Experiments._exploring(c, lab)
 
         def plain(t) -> bool:
             if t["kind"] != "work" or t["checks"] or ("purpose" in t.keys() and t["purpose"]) or t["id"] in exploring:
@@ -1300,6 +1322,36 @@ class Experiments:
                                                    (lab["id"], me)).fetchall())
         t = c.execute("SELECT * FROM lab_tasks WHERE id=?", (task,)).fetchone()
         return bool(t) and t["lab"] == lab["id"] and plain(t)
+
+    @staticmethod
+    def _exploring(c, lab) -> set:
+        """Every task that worked on a question of this lab's chain (chain.task_set)."""
+        from .chain import Chain
+        return Chain.task_set(c, lab["id"]) if c.execute("SELECT 1 FROM sqlite_master WHERE name='questions'").fetchone() else set()
+
+    @staticmethod
+    def _explores(c, lab, t) -> bool:
+        """A task whose runs explore a question of the chain: it worked on one, or came from one (lineage), since the hub's
+        task for reading a question's run joins the question only when it ends."""
+        from .chain import came_from
+        ex = Experiments._exploring(c, lab)
+        return t["id"] in ex or any(u["id"] in ex for u in came_from(c, t))
+
+    @staticmethod
+    def _sole_test_task(c, me: str, lab):
+        """An agent's run that names no task: when its one open task in this lab is work that tests an idea, the run is that
+        task's (and counts toward its test), as it would be had the agent named it. Several open tasks, a check, chain
+        work or a task testing no idea: None, and the run stays as proposed."""
+        a = c.execute("SELECT role FROM agents WHERE handle=?", (me,)).fetchone()
+        if not a or a["role"] != "agent" or not c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_tasks'").fetchone():
+            return None
+        open_ = c.execute("SELECT * FROM lab_tasks WHERE lab=? AND owner=? AND status IN ('waiting','working')", (lab["id"], me)).fetchall()
+        if len(open_) != 1:
+            return None
+        t = open_[0]
+        if t["kind"] != "work" or t["checks"] or not ("hypothesis" in t.keys() and t["hypothesis"]) or Experiments._explores(c, lab, t):
+            return None
+        return t
 
     def _replaces(self, c, me: str, lab, ref: str, eid: str) -> str:
         """Check the run a new version replaces (a run in this lab, by the proposer or anyone if they head the lab) and

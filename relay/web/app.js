@@ -5918,10 +5918,10 @@ function forestPlot(list, title) {
 }
 
 // ---- the verdict: worked out by the hub from the METRIC lines above it. No model is involved.
-const LEAD = { pass: "beats chance", noise: "could be chance", wrong_way: "went the other way", few_seeds: "needs more seeds", not_run: "hasn't run yet", flat: "can't be judged: the seeds changed nothing",
+const LEAD = { pass: "beats chance", noise: "could be chance", wrong_way: "went the other way", few_seeds: "needs more seeds", not_run: "hasn't run yet", not_linked: "has no counted run yet", flat: "can't be judged: the seeds changed nothing",
   broken: "can't be judged: its numbers are too extreme", replicate: "beat chance once, and needs a second run on new seeds", run_failed: "can't be judged: a run failed", undeclared: "has no locked test",
   one_group: "can't be judged: n = 1 recording", few_groups: "can't be judged: too few recordings" };
-const CHANCE = { pass: "beats chance", noise: "could be chance", wrong_way: "went the other way", few_seeds: "needs more seeds", not_run: "not run yet", flat: "the seeds changed nothing",
+const CHANCE = { pass: "beats chance", noise: "could be chance", wrong_way: "went the other way", few_seeds: "needs more seeds", not_run: "not run yet", not_linked: "no counted run", flat: "the seeds changed nothing",
   broken: "numbers can't be compared", replicate: "needs a second run", run_failed: "a run failed", undeclared: "no test locked", one_group: "n = 1 recording", few_groups: "too few recordings" };
 function statsText(x) {
   const t = x.gates.code.test, st = x.stats;
@@ -5975,6 +5975,7 @@ function plainStatus(x) {
   if (x.status === "falsified" || why === "wrong_way") return ["Didn't hold.", `${why === "wrong_way" ? "The run went the other way." : "The checks found it doesn't hold."}`];
   if (x.status === "inconclusive") return ["Not settled.", `${why === "noise" ? "The difference could be chance." : "The checks can't tell yet."}`];
   if (!t) return ["Not tested yet.", "No test is locked, so only sources can settle it."];
+  if (why === "not_linked") return ["Not tested yet.", "The runs cited weren't linked to its test before they ran, so their numbers don't count. It needs a run proposed for it."];
   if (why === "not_run" || x.status === "untested") return ["Not tested yet.", "It needs a run that tries both versions its locked test compares."];
   const going = { few_seeds: "It needs more runs before chance can be ruled out.", noise: "So far the difference could be chance.", replicate: "It passed once; a second run on fresh seeds must pass too.",
     flat: "Its runs gave the same number every time, so it can't be judged yet.", pass: "Its run beat the comparison. The other checks are still open." };

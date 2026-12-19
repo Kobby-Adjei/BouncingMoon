@@ -1592,7 +1592,7 @@ class Imports:
         from .hypotheses import HypothesisError
         for run in got:
             try:
-                hy.link_run(c, lab["head"], lab, hid, run)
+                hy.link_run(c, lab["head"], lab, hid, run, late=True)    # reruns made after the lock, each the same as the import
                 c.execute("UPDATE import_reruns SET counted=1 WHERE run=?", (run,))
             except HypothesisError:
                 return
