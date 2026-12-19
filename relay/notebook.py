@@ -323,6 +323,12 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                 x["settled"] = gone[x["id"]]
             for x in (x for ss in shows.values() for x in ss if x.get("ask") in gone):
                 x["settled"] = gone[x["ask"]]
+            # a question that only asks to start a run waiting for an OK: Needs you shows the run's approval, with its words
+            ids = [x["id"] for th in said_on.values() for x in th if x.get("kind") == "ask" and x.get("open") and not x.get("settled")]
+            runs = {q["id"]: e for q in (c.execute(f"SELECT * FROM task_notes WHERE id IN ({','.join('?' * len(ids))})", ids).fetchall()
+                                         if ids else []) for e in [talk.run_ask_of(c, q)] if e}
+            for x in (x for th in said_on.values() for x in th if x.get("kind") == "ask" and x["id"] in runs):
+                x["for_run"] = runs[x["id"]]
         asked_last = {}                                  # agent -> when it last finished work ending in an ask, answered or not
         if not public:                                   # (sent back since, it is still the newer ask: the agent is on it)
             from .talk import closing_ask as _ends_asking

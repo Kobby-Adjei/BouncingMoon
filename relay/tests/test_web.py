@@ -782,7 +782,7 @@ def test_the_contents_and_the_notebook_show_research_not_plumbing():
     toc = js[js.index("function tocPanel()"):js.index("// ---- Runs: an indented tree")]
     assert "if (c.chore || c.kind === \"check\"" in toc and "Coordinate" not in toc and "Wrap up" not in toc      # by the field, not by words
     assert 'h("details", { class: "tstep"' in toc and "const stepOpen = (i) => ui.toc && i in ui.toc ? ui.toc[i] : i === NB.lab.step;" in js
-    assert "shortNum(r.metric)" in toc and 'r.state === "ok" ? tmark("ok", "ran") : r.state === "fail" ? tmark("fail") : tmark("wait")' in toc and '`${nm(c.by)} asks you: ${short(ask.text, 40)}`' in toc
+    assert "shortNum" not in toc and 'class: "num"' not in toc and 'r.state === "ok" ? tmark("ok", "ran") : r.state === "fail" ? tmark("fail") : tmark("wait")' in toc and '`${nm(c.by)} asks you: ${short(ask.text, 40)}`' in toc
     assert "function choresBy()" in js and "function choreLine(step, cs)" in js and 'coordinated this step`} · ${plural(cs.length, "task")}`' in js and 'ran this step for ${nm(si.for)}' in js
     assert 'is on “${doing}” · ${doneN} of ${plural(cs.length, "task")} done' in js and '"is coordinating"' not in js     # words, not a spinner
     assert '!openAsks(c).some((q) => q.to === ME.handle)' in js                      # a chore asking you something stays in view
@@ -1138,7 +1138,9 @@ def test_me_holds_your_account_and_the_app_works_from_what_it_last_saw():
     # a notebook's File menu holds nothing about you; a phone, with no room for your picture, has you under the notebook's name
     file_menu = js[js.index("function fileMenu()"):js.index("function editMenu()")]
     assert "userSignOut" not in file_menu and "notifySheet" not in file_menu and "invitePerson" not in file_menu and "addPasskey" not in file_menu
-    assert 'const phoneMenu = () => [{ head: NB ? NB.lab.name : "Untitled" }, { label: "Agents", sub: agentsMenu }, { label: "Help", sub: helpMenu },' in js and "...accountItems()];" in js
+    ph = js[js.index("const phoneMenu = () => ["):js.index("async function downloadMyData")]
+    assert ph.startswith('const phoneMenu = () => [{ head: NB ? NB.lab.name : "Untitled" }') and "...accountItems()];" in ph
+    assert '{ label: "Agents", sub: agentsMenu }, { label: "Help", sub: helpMenu },' in ph and 'label: "Your questions"' in ph
     assert '"/me/export"' in js and '"/me/delete", { confirm: typed.value.trim() }' in js and '"/me/email/verify"' in js and "`/auth/passkeys/${enc(k.id)}`" in js
     assert 'if (localStorage.getItem("relay_key") === key) headers["X-Relay-Keep"] = "1";' in js       # only for "keep me signed in"
     assert '"Can\'t reach BouncingMoon. Showing what you last saw."' in js and ".offnote { display: none; position: sticky; top: 0;" in html

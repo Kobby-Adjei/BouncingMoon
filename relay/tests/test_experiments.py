@@ -282,13 +282,21 @@ def test_approving_a_run_answers_the_question_that_asked_to_run_it(lab):
     assert [y["open"] for y in cell["thread"] if y["kind"] == "ask"] == [True, True, False]
 
 
-def test_a_declined_run_never_answers_the_question_at_start(lab):
+def test_a_declined_run_answers_its_question_at_the_press_and_never_at_start(lab):
+    # the press says No to "Shall I run the test?" (test_run_question_one_need.py); the start's tidy never reads a
+    # decline as an answer, so a question reopened since stays open
     c, app, t, thread = lab
     n = c.post(f"/labs/{thread}/tasks", headers=H(t["kobby"]), json={"to": "claude", "what": "Test it."}).json()["task"]["id"]
     tool(c, t["claude"], "start_task", {"task": n})
     tool(c, t["claude"], "ask_person", {"task": n, "question": "Shall I run the test?", "options": ["Approve", "Not yet"]})
     x = propose(c, t, thread, task=n)
     assert c.post(f"/experiments/{x['id']}/decline", headers=H(t["kobby"]), json={}).status_code == 200
+    cell = next(y for y in c.get(f"/labs/{thread}/notebook", headers=H(t["kobby"])).json()["cells"] if y.get("task") == n and y["kind"] == "task")
+    assert [y["open"] for y in cell["thread"] if y["kind"] == "ask"] == [False]
+    assert [y["text"] for y in cell["thread"] if y["kind"] == "answer"] == ["Declined: “Mean of 1..10”."]
+    with app.state.store.tx() as db:
+        db.execute("UPDATE task_notes SET closed=NULL WHERE task=? AND kind='ask'", (n,))
+        db.execute("DELETE FROM task_notes WHERE task=? AND kind='answer'", (n,))
     assert app.state.talk.tidy_run_asks() == 0
     cell = next(y for y in c.get(f"/labs/{thread}/notebook", headers=H(t["kobby"])).json()["cells"] if y.get("task") == n and y["kind"] == "task")
     assert [y["open"] for y in cell["thread"] if y["kind"] == "ask"] == [True]

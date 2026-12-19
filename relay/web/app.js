@@ -1175,6 +1175,14 @@ let lastJson = "", liveTimer = null, loading = null, again = false, lastChange =
 let nbState = "", askedFor = null, nbSeq = 0;         // the hub's state the last notebook read saw (X-Relay-State); the state a queued read was asked for
 const ui = { side: matchMedia("(max-width: 760px)").matches ? null : "toc", viewer: null, drafts: [], open: new Set(), said: {}, find: "", fileFilter: "", editing: null, ver: {},
   sending: new Map() };      // what was pressed and is on its way to the hub: by data-k, and "row:" + a Needs you row's uid (press)
+// A window narrowed to a phone's width: the contents become a sheet over the notebook, so it shuts (Steps opens it); widened
+// again, the contents come back beside the notebook. Never a sheet that opens by itself (Dec 19: Steps 7/7 over the notebook).
+matchMedia("(max-width: 760px)").addEventListener("change", (e) => {
+  const was = ui.side;
+  if (e.matches && ui.side) ui.side = null;
+  else if (!e.matches && !ui.side) ui.side = "toc";
+  if (ui.side !== was && NB) draw();
+});
 const idea = (id) => NB && NB.ideas.find((x) => x.id === id);
 // ---- a big notebook's older cells come lean (relay/notebook.py lean()): without their long text, with a fingerprint of
 // it. What each cell seen whole said is kept here by that fingerprint, and a lean cell is filled from it only when the
@@ -1698,8 +1706,9 @@ function autopilotSheet() {
 // ------------------------------------------------------------------ the question chain (relay/chain.py)
 // ------------------------------------------------------------------ Your questions (relay/questions.py)
 // Everything you asked in this notebook, and where each was answered: your notes on agents' cells and the tasks you gave
-// from the Ask box, with each one's state, as a word and a dot. Opened from the top bar, where a blue dot and "1 new
-// answer" say an answer came since you last looked. A wide sheet from the right; the notebook stays still behind it.
+// from the Ask box, with each one's state, as a word and a dot. Opened from View › Your questions, and from the top bar
+// while answers wait unread: a blue dot and "3 answers to your questions". Opening it marks them read (key "all"), so
+// the count is what came since you last looked. A wide sheet from the right; the notebook stays still behind it.
 const QSTATE = { new: ["New answer", "blue"], working: ["Working on it", "amber"], answered: ["Answered", "green"], queued: ["Not started", "grey"],
   stuck: ["Stuck", "red"], waiting: ["No answer yet", "grey"], went_ahead: ["Went ahead without you", "blue"] };
 const QWAITING = ["working", "queued", "stuck", "waiting", "went_ahead"];      // relay/questions.py WAITING
@@ -1719,12 +1728,11 @@ async function loadQuestions(id) {
 }
 function questionsButton() {
   const q = NB && isPerson() && ui.qsLab === LAB ? ui.qs : null;
-  if (!q || !q.total) return null;
-  const n = q.new;
-  return h("button", { class: "yq-btn" + (n ? " has" : ""), type: "button", "data-k": "your-questions", "aria-haspopup": "dialog",
-    "aria-label": n ? `Your questions, ${n} new answer${n === 1 ? "" : "s"}` : "Your questions", onclick: () => questionsSheet() },
-    n ? h("span", { class: "yq-dot blue", "aria-hidden": "true" }) : null, h("span", { text: "Your questions" }),
-    n ? h("b", { text: `${n} new answer${n === 1 ? "" : "s"}` }) : null);
+  if (!q || !q.new) return null;                // nothing unread: Your questions is in View
+  const n = q.new, words = `${n} answer${n === 1 ? "" : "s"}`;
+  return h("button", { class: "yq-btn", type: "button", "data-k": "your-questions", "aria-haspopup": "dialog", "aria-label": `${words} to your questions`,
+    title: "Your questions: what you asked, and each answer", onclick: () => questionsSheet() },
+    h("span", { class: "yq-dot blue", "aria-hidden": "true" }), h("span", null, words, h("span", { class: "yq-tail", text: " to your questions" })));
 }
 const qsDay = (t) => { const d = new Date(t * 1000), now = new Date(), y = new Date(now); y.setDate(now.getDate() - 1);
   return d.toDateString() === now.toDateString() ? "Today" : d.toDateString() === y.toDateString() ? "Yesterday"
@@ -1737,6 +1745,11 @@ function qsState(x, fresh) {
 function questionsSheet(key) {
   if (!NB || !LAB || !ui.qs) return;
   const lab = LAB, fresh = new Set();           // opened during this look: still said as new until the sheet closes
+  const unread = ui.qs.items.filter((x) => x.state === "new");
+  if (unread.length) {                          // opening it reads them: the top bar's count goes, each says New until it closes
+    unread.forEach((x) => fresh.add(x.key));
+    api("POST", `/labs/${enc(lab)}/questions/seen`, { key: "all" }).catch(() => {});
+  }
   let filter = "all", pick = key || (ui.qs.items.find((x) => x.state === "new") || {}).key || null, openEarlier = false;   // a new answer first
   const titleId = `yq-title-${++uid}`;
   const d = h("dialog", { class: "sheet yq", "aria-labelledby": titleId, "data-k": "questions-sheet" });
@@ -2297,10 +2310,11 @@ function sidebar() {
 // needs you (blue), a dashed ring working (amber), an open ring waits (grey)
 const TOC_MARK = { ok: ["check", "ok", "done"], fail: ["x", "no", "failed"], need: ["need", "need", "needs you"], work: ["work", "wk", "working"], wait: ["wait", "dim", "waiting"] };
 const tmark = (k, word) => { const [icon, cls, says] = TOC_MARK[k]; return h("span", { class: "st " + cls, role: "img", title: word || says, "aria-label": word || says }, IC[icon]()); };
-const anchor = (id, cls, label, st, num) => h("a", { class: cls, href: "#c-" + id, onclick: (e) => { e.preventDefault(); jump(id); } },
-  h("span", { text: label }), num ? h("span", { class: "num", text: num }) : null, !st ? null : st.nodeType ? st : h("span", { class: "st " + st[1], text: st[0] }));
+// a title and its mark, no bare number: a run's result belongs on its cell, with its word (Dec 19: "Δ +55.93", "74.40")
+const anchor = (id, cls, label, st) => h("a", { class: cls, href: "#c-" + id, title: label, onclick: (e) => { e.preventDefault(); jump(id); } },
+  h("span", { text: label }), !st ? null : st.nodeType ? st : h("span", { class: "st sw " + st[1], text: st[0] }));
 // The contents: the question, then each step as a heading that folds (the current one open, the past ones shut), with
-// only what the research is under it: ideas and where they stand, papers, runs with ✓/✕ and their number, what an agent
+// only what the research is under it: ideas and where they stand, papers, runs with ✓/✕ (their numbers are on their cells), what an agent
 // found, what waits for you, your notes. The lead's chores (handing a step out, wrapping it up) and the checks under a
 // cell stay out: they're in the notebook, one line per step.
 function runMarks() {
@@ -2308,7 +2322,6 @@ function runMarks() {
   for (const n of (NB && NB.runs ? NB.runs.tree : [])) walk(n);
   return out;
 }
-const shortNum = (m) => !m || m.startsWith("Δ") ? m : m.split(" ").pop();      // "accuracy 0.61" → "0.61": the run says the name
 // an agent's first line, without its marks (heading #s, bold, code ticks): what it found, as words
 const bareLine = (text) => ((String(text || "").split("\n").find((l) => l.trim()) || "").replace(/^\s*#{1,6}\s+/, "").replace(/\*\*|__|`/g, "")).trim();
 const stepOpen = (i) => ui.toc && i in ui.toc ? ui.toc[i] : i === NB.lab.step;
@@ -2319,24 +2332,25 @@ function tocPanel() {
   const mine = new Set(lab.problems.filter((p) => p.kind === "approval" && p.by === ME.handle).map((p) => p.run));     // runs that wait for your OK
   let going = false;
   for (const c of NB.cells) {
-    const x = c.idea && idea(c.idea), ask = openAsks(c).find((q) => q.to === ME.handle);
+    // a question that only asks to start a run waiting for your OK is that run's line (its approval, one decision)
+    const x = c.idea && idea(c.idea), ask = openAsks(c).find((q) => q.to === ME.handle && !(q.for_run && mine.has(q.for_run)));
     if (ask) { put(c, anchor(c.id, "l1 ask", `${nm(c.by)} asks you: ${short(ask.text, 40)}`, tmark("need"))); continue; }
     if (c.chore || c.kind === "check" || c.kind === "novelty" || c.kind === "verdict" || c.kind === "draft" || c.imported) continue;
-    if (c.kind === "imported") { put(c, anchor(c.id, "l1", c.path.split("/").pop(), null, (c.rows || []).length > 1 ? String(c.rows.length) : null)); continue; }
+    if (c.kind === "imported") { put(c, anchor(c.id, "l1", c.path.split("/").pop())); continue; }
     if (c.kind === "paper") put(c, anchor(c.id, "l1", c.title || `arXiv ${c.arxiv}`));
     else if (c.kind === "idea" && x) put(c, anchor(c.id, "l1", iname(x), standing(x)));
     else if (c.kind === "run" || c.kind === "experiment") { const r = runs[c.id]; if (!r) continue;
       const live = c.kind === "experiment" && ["approved", "running"].includes(c.status); going = going || (live && (c.step || 0) === lab.step);
       put(c, anchor(c.id, "l1", c.title || r.label, live ? tmark("work", "running") : c.status === "proposed" ? (mine.has(c.id) ? tmark("need", "waits for your OK") : tmark("wait", "waits for an OK"))
-        : r.state === "ok" ? tmark("ok", "ran") : r.state === "fail" ? tmark("fail") : tmark("wait"), shortNum(r.metric))); }
-    else if (c.kind === "task" && c.status === "done") put(c, anchor(c.id, "l1", short(bareLine(c.result) || c.what, 44), tmark("ok")));
-    else if (c.kind === "task" && c.status === "stuck") put(c, anchor(c.id, "l1", short(c.what, 44), c.on_run ? tmark("wait", "waits on its run") : c.narration && c.narration.state === "paused" ? ["‖", "paused"] : c.narration && c.narration.state === "need" ? tmark("need") : tmark("fail", "stuck")));
-    else if (c.kind === "task" && c.status === "working") { going = going || (c.step || 0) === lab.step; put(c, anchor(c.id, "l1", short(c.what, 44), tmark("work"))); }
-    else if (c.kind === "task" && c.status === "waiting") put(c, anchor(c.id, "l1", short(c.what, 44), holds(c) && c.hold !== "stopped" && isHead() ? tmark("need", "waits for your OK") : tmark("wait")));
+        : r.state === "ok" ? tmark("ok", "ran") : r.state === "fail" ? tmark("fail") : tmark("wait"))); }      // its number is on its cell, with its word
+    else if (c.kind === "task" && c.status === "done") put(c, anchor(c.id, "l1", short(bareLine(c.result) || c.what, 96), tmark("ok")));
+    else if (c.kind === "task" && c.status === "stuck") put(c, anchor(c.id, "l1", short(c.what, 96), c.on_run ? tmark("wait", "waits on its run") : c.narration && c.narration.state === "paused" ? ["‖", "paused"] : c.narration && c.narration.state === "need" ? tmark("need") : tmark("fail", "stuck")));
+    else if (c.kind === "task" && c.status === "working") { going = going || (c.step || 0) === lab.step; put(c, anchor(c.id, "l1", short(c.what, 96), tmark("work"))); }
+    else if (c.kind === "task" && c.status === "waiting") put(c, anchor(c.id, "l1", short(c.what, 96), holds(c) && c.hold !== "stopped" && isHead() ? tmark("need", "waits for your OK") : tmark("wait")));
     else if (c.kind === "night") put(c, anchor(c.id, "l1", c.status === "running" ? "Overnight, running" : `Overnight report, ${day(c.started)}`, c.status === "running" ? tmark("work", "running") : null));
     else if (c.kind === "signoff" && c.yours) put(c, anchor(c.id, "l1 ask", `${c.step_name}: your OK`, tmark("need", "waits for your OK")));
     else if (c.kind === "discussion") put(c, anchor(c.id, "l1", "Earlier discussion"));
-    else if (c.kind === "note") { const head = /^#{1,6}\s+(.*)$/m.exec(c.text); put(c, anchor(c.id, "l1", short(head ? head[1] : c.text, 44))); }
+    else if (c.kind === "note") { const head = /^#{1,6}\s+(.*)$/m.exec(c.text); put(c, anchor(c.id, "l1", short(head ? head[1] : c.text, 96))); }
   }
   ui.toc = ui.toc || {};
   const steps = lab.steps.map((st, i) => {
@@ -4550,7 +4564,7 @@ function asksFor(cells, me) {
     for (const q of c.thread || []) {
       if (q.kind !== "ask" || !q.open || q.settled || q.to !== me) continue;
       const sh = (c.shows || []).find((s) => s.ask === q.id && s.open), b = sh && sh.blocks.find((k) => k.type === "choices");
-      out.push({ cell: c.id, task: c.task, by: c.by, ask: q.id, text: b ? b.prompt : q.text, at: q.at, proposal: q.proposal || null, blocking: !!q.blocking,
+      out.push({ cell: c.id, task: c.task, by: c.by, ask: q.id, text: b ? b.prompt : q.text, at: q.at, proposal: q.proposal || null, blocking: !!q.blocking, forRun: q.for_run || null,
         again: q.proposal ? null : answeredBefore(cells, c.by, b ? b.prompt : q.text, q.id),
         options: b ? b.options.map((o, i) => runGone(o, cells) ? null : { label: o.label, show: sh.id, i, primary: !!o.primary }).filter(Boolean)     // a start button whose run no longer waits: left out
           : (q.options || []).map((o, i) => ({ label: o, i })) });
@@ -5797,7 +5811,7 @@ function stripPlot(x) {
   const expect = x.test && x.test.predicted != null && base != null ? base + x.test.predicted * (t.higher ? 1 : -1) : null;
   const vals = all.map((r) => r.value).concat(expect != null ? [expect] : [], fixed != null ? [fixed] : []);
   const ax = ticks(Math.min(...vals), Math.max(...vals));
-  const X0 = 58, Y0 = 28, W = 368, H = 222, y = (v) => Y0 + H - (v - ax.min) / (ax.max - ax.min) * H, cx = fixed != null ? [242] : [150, 334];
+  const X0 = 68, Y0 = 28, W = 358, H = 222, y = (v) => Y0 + H - (v - ax.min) / (ax.max - ax.min) * H, cx = fixed != null ? [242] : [150, 334];
   const jit = [-12, 10, -4, 5, 16, -16, 0, 8, -8, 13, -14, 3];
   const dots = arms.map((arm, a) => { let i = 0; return s("g", { style: `fill:var(--s${a + 1});stroke:var(--s${a + 1})` }, ...all.filter((r) => r.arm === arm).map((r) => {
     const on = counted.has(`${r.arm}|${r.seed}`);
@@ -5810,16 +5824,16 @@ function stripPlot(x) {
   return s("svg", { class: "plot", viewBox: "0 0 440 300", role: "img", "aria-label": `${t.arm} against ${fixed != null ? `the bar of ${barWords(fixed)}` : t.baseline} on ${x.test.metric}, one dot per seed. ${say}.` },
     s("rect", { x: X0, y: Y0, width: W, height: H, style: `fill:var(--bg);${INK}`, "stroke-width": "0.9" }),
     s("g", { style: INK, "stroke-width": "0.9" }, ...ax.list.map((v) => s("line", { x1: X0 - 4, x2: X0, y1: y(v).toFixed(1), y2: y(v).toFixed(1) })), ...cx.map((c) => s("line", { x1: c, x2: c, y1: Y0 + H, y2: Y0 + H + 4 }))),
-    s("g", { "font-size": "11", style: FILL_INK, "text-anchor": "end" }, ...ax.list.map((v) => s("text", { x: X0 - 8, y: (y(v) + 4).toFixed(1), text: ax.fmt(v) }))),
-    s("g", { "font-size": "11", style: FILL_INK, "text-anchor": "middle" }, ...arms.map((arm, a) => s("text", { x: cx[a], y: Y0 + H + 18, text: short(arm, 22) })),
-      s("text", { x: X0 + W / 2, y: 18, "font-size": "12", text: `${x.test.metric}, ${t.higher ? "higher" : "lower"} is better` })),
-    s("text", { x: 14, y: Y0 + H / 2, "font-size": "11", style: FILL_INK, "text-anchor": "middle", transform: `rotate(-90 14 ${Y0 + H / 2})`, text: short(x.test.metric, 24) }),
+    s("g", { "font-size": "13.5", style: FILL_INK, "text-anchor": "end" }, ...ax.list.map((v) => s("text", { x: X0 - 8, y: (y(v) + 4).toFixed(1), text: ax.fmt(v) }))),
+    s("g", { "font-size": "13.5", style: FILL_INK, "text-anchor": "middle" }, ...arms.map((arm, a) => s("text", { x: cx[a], y: Y0 + H + 18, text: short(arm, 20) })),
+      s("text", { x: X0 + W / 2, y: 18, "font-size": "13.5", text: `${x.test.metric}, ${t.higher ? "higher" : "lower"} is better` })),
+    s("text", { x: 14, y: Y0 + H / 2, "font-size": "13.5", style: FILL_INK, "text-anchor": "middle", transform: `rotate(-90 14 ${Y0 + H / 2})`, text: short(x.test.metric, 24) }),
     fixed != null ? [s("line", { x1: X0, x2: X0 + W, y1: y(fixed).toFixed(1), y2: y(fixed).toFixed(1), style: INK, "stroke-width": "1" }),
-      s("text", { x: X0 + 6, y: (y(fixed) - 5).toFixed(1), "font-size": "11", style: FILL_INK, text: `bar ${barWords(fixed)}` })] : null,
+      s("text", { x: X0 + 6, y: (y(fixed) - 5).toFixed(1), "font-size": "13.5", style: FILL_INK, text: `bar ${barWords(fixed)}` })] : null,
     expect != null ? [s("line", { x1: X0, x2: X0 + W, y1: y(expect).toFixed(1), y2: y(expect).toFixed(1), style: "stroke:var(--mute)", "stroke-width": "1", "stroke-dasharray": "5 4" }),
-      s("text", { x: X0 + W - 6, y: (y(expect) - 5).toFixed(1), "font-size": "10.5", style: "fill:var(--mute)", "text-anchor": "end", text: "expected" })] : null,
+      s("text", { x: X0 + W - 6, y: (y(expect) - 5).toFixed(1), "font-size": "13.5", style: "fill:var(--mute)", "text-anchor": "end", text: "expected" })] : null,
     ...dots, ...means,
-    extra ? s("g", { "font-size": "10.5", style: FILL_INK }, s("circle", { cx: X0 + 12, cy: Y0 + 12, r: "4", style: "fill:none;stroke:var(--mute)", "stroke-width": "1.6" }), s("text", { x: X0 + 22, y: Y0 + 16, text: "later seeds, not counted" })) : null);
+    extra ? s("g", { "font-size": "13.5", style: FILL_INK }, s("circle", { cx: X0 + 12, cy: Y0 + 12, r: "4", style: "fill:none;stroke:var(--mute)", "stroke-width": "1.6" }), s("text", { x: X0 + 22, y: Y0 + 16, text: "later seeds, not counted" })) : null);
 }
 // each idea's gain (its Δ, turned round when lower is better, so right is always the predicted direction), with its 95% interval: which clear zero?
 function forestPlot(list, title) {
@@ -5827,15 +5841,15 @@ function forestPlot(list, title) {
   if (!rows.length) return null;
   const ax = ticks(Math.min(0, ...rows.map((r) => r.lo)), Math.max(0, ...rows.map((r) => r.hi)));
   const X0 = 58, Y0 = 24, W = 368, H = 20 + rows.length * 30, px = (v) => X0 + (v - ax.min) / (ax.max - ax.min) * W, y = (i) => Y0 + 20 + i * 30;
-  const tone = (x) => x.status === "survived" ? "var(--s1)" : x.status === "falsified" ? "var(--bad)" : "var(--mute)";
+  const tone = (x) => x.status === "survived" ? "var(--green)" : x.status === "falsified" ? "var(--bad)" : "var(--mute)";
   return s("svg", { class: "plot", viewBox: `0 0 440 ${H + 80}`, role: "img",
     "aria-label": `${title}. ` + rows.map((r) => `${r.x.label}: ${signed(r.v)}, from ${signed(r.lo)} to ${signed(r.hi)}, ${standing(r.x)[0].toLowerCase()}`).join(". ") + "." },
     s("rect", { x: X0, y: Y0, width: W, height: H, style: `fill:var(--bg);${INK}`, "stroke-width": "0.9" }),
     s("line", { x1: px(0).toFixed(1), x2: px(0).toFixed(1), y1: Y0, y2: Y0 + H, style: "stroke:var(--mute)", "stroke-width": "1", "stroke-dasharray": "5 4" }),
     s("g", { style: INK, "stroke-width": "0.9" }, ...ax.list.map((v) => s("line", { x1: px(v).toFixed(1), x2: px(v).toFixed(1), y1: Y0 + H, y2: Y0 + H + 4 })), ...rows.map((_, i) => s("line", { x1: X0 - 4, x2: X0, y1: y(i), y2: y(i) }))),
-    s("g", { "font-size": "11", style: FILL_INK, "text-anchor": "middle" }, ...ax.list.filter((_, i) => ax.list.length < 9 || i % 2 === 0).map((v) => s("text", { x: px(v).toFixed(1), y: Y0 + H + 18, text: ax.fmt(v) })),
-      s("text", { x: X0 + W / 2, y: Y0 + H + 40, text: "gain: Δ, sign flipped when lower is better (95% interval)" }), s("text", { x: X0 + W / 2, y: 15, "font-size": "12", text: title })),
-    s("g", { "font-size": "11", style: FILL_INK, "text-anchor": "end" }, ...rows.map((r, i) => s("text", { x: X0 - 8, y: y(i) + 4, text: r.x.label }))),
+    s("g", { "font-size": "13.5", style: FILL_INK, "text-anchor": "middle" }, ...ax.list.filter((_, i) => ax.list.length < 9 || i % 2 === 0).map((v) => s("text", { x: px(v).toFixed(1), y: Y0 + H + 18, text: ax.fmt(v) })),
+      s("text", { x: X0 + W / 2, y: Y0 + H + 40, text: "gain: Δ, sign flipped when lower is better (95% interval)" }), s("text", { x: X0 + W / 2, y: 15, "font-size": "13.5", text: title })),
+    s("g", { "font-size": "13.5", style: FILL_INK, "text-anchor": "end" }, ...rows.map((r, i) => s("text", { x: X0 - 8, y: y(i) + 4, text: r.x.label }))),
     ...rows.map((r, i) => s("g", { style: `stroke:${tone(r.x)};fill:${tone(r.x)}`, "stroke-width": "1.6" },
       s("line", { x1: px(r.lo).toFixed(1), x2: px(r.hi).toFixed(1), y1: y(i), y2: y(i) }), s("circle", { cx: px(r.v).toFixed(1), cy: y(i), r: "4.4" }))));
 }
@@ -6270,7 +6284,7 @@ function comparePlot(d, A, B) {
   const vals = rows.flatMap((r) => [r.a, r.b]).filter((x) => x != null);
   if (!vals.length) return null;
   const ax = ticks(Math.min(...vals), Math.max(...vals));
-  const X0 = 58, Y0 = 28, W = 368, H = 222, y = (v) => Y0 + H - (v - ax.min) / (ax.max - ax.min) * H, slot = W / arms.length;
+  const X0 = 68, Y0 = 28, W = 358, H = 222, y = (v) => Y0 + H - (v - ax.min) / (ax.max - ax.min) * H, slot = W / arms.length;
   const cx = (a, k) => X0 + slot * (a + 0.5) + (k ? 1 : -1) * Math.min(28, slot / 4.5);
   const jit = [-6, 5, -2, 3, 7, -7, 0, 4, -4, 6];
   const cols = arms.flatMap((arm, a) => ["a", "b"].map((side, k) => { const v = rows.filter((r) => (r.arm || "–") === arm && r[side] != null).map((r) => r[side]);
@@ -6280,11 +6294,11 @@ function comparePlot(d, A, B) {
   return s("svg", { class: "plot", viewBox: "0 0 440 318", role: "img", "aria-label": `${d.metric} per arm: ${A} and ${B}, one dot per seed, a line at each mean.` },
     s("rect", { x: X0, y: Y0, width: W, height: H, style: `fill:var(--bg);${INK}`, "stroke-width": "0.9" }),
     s("g", { style: INK, "stroke-width": "0.9" }, ...ax.list.map((v) => s("line", { x1: X0 - 4, x2: X0, y1: y(v).toFixed(1), y2: y(v).toFixed(1) }))),
-    s("g", { "font-size": "11", style: FILL_INK, "text-anchor": "end" }, ...ax.list.map((v) => s("text", { x: X0 - 8, y: (y(v) + 4).toFixed(1), text: ax.fmt(v) }))),
-    s("g", { "font-size": "11", style: FILL_INK, "text-anchor": "middle" }, ...arms.map((arm, a) => s("text", { x: X0 + slot * (a + 0.5), y: Y0 + H + 18, text: short(arm, 20) })),
-      s("text", { x: X0 + W / 2, y: 18, "font-size": "12", text: t ? `${d.metric}, ${t.higher ? "higher" : "lower"} is better` : d.metric })),
-    s("g", { "font-size": "11", style: FILL_INK }, ...[A, B].map((lab, k) => [s("circle", { cx: X0 + 8 + k * 120, cy: Y0 + H + 38, r: "4.2", style: `fill:var(--s${k + 1})` }),
-      s("text", { x: X0 + 18 + k * 120, y: Y0 + H + 42, text: short(lab, 16) })])),
+    s("g", { "font-size": "13.5", style: FILL_INK, "text-anchor": "end" }, ...ax.list.map((v) => s("text", { x: X0 - 8, y: (y(v) + 4).toFixed(1), text: ax.fmt(v) }))),
+    s("g", { "font-size": "13.5", style: FILL_INK, "text-anchor": "middle" }, ...arms.map((arm, a) => s("text", { x: X0 + slot * (a + 0.5), y: Y0 + H + 18, text: short(arm, Math.max(4, Math.min(20, Math.floor(slot / 8)))) })),
+      s("text", { x: X0 + W / 2, y: 18, "font-size": "13.5", text: t ? `${d.metric}, ${t.higher ? "higher" : "lower"} is better` : d.metric })),
+    s("g", { "font-size": "13.5", style: FILL_INK }, ...[A, B].map((lab, k) => [s("circle", { cx: X0 + 8 + k * 120, cy: Y0 + H + 38, r: "4.2", style: `fill:var(--s${k + 1})` }),
+      s("text", { x: X0 + 18 + k * 120, y: Y0 + H + 42, text: short(lab, 12) })])),
     ...cols);
 }
 function paperBody(p) {
@@ -6998,18 +7012,22 @@ function showChoices(c, x, b) {
       : can ? h("p", { class: "dim", text: `Your press goes to ${nm(c.by)} as the answer to this task.` }) : null);
 }
 // a small chart from an agent's numbers: strip (dots per series), bar (one bar per x, side by side per series), line
+const SERIES_INK = ["fill:var(--ink)", "fill:var(--bg)", "fill:var(--ink);fill-opacity:.4", "fill:var(--bg);stroke-dasharray:3 2"];
+const SERIES_DASH = ["", "6 4", "2 3", "9 3 2 3"];
 function showChart(b, o = {}) {           // o.own: the hub's own chart of a run's numbers: ink dots, text at 13.5
-  const fs = o.own ? "13.5" : "11", ft = o.own ? "13.5" : "12", cw = o.own ? 8.5 : 7;
+  const fs = "13.5", ft = "13.5", cw = 8.5;      // nothing readable under 13.5, an agent's chart as the hub's own
   const ser = b.series, all = ser.flatMap((x) => x.points.map((p) => p[1]));
   const lo = Math.min(...all, b.kind === "bar" ? 0 : Infinity), hi = Math.max(...all, b.kind === "bar" ? 0 : -Infinity);
   const ax = ticks(lo, hi === lo ? lo + 1 : hi);
   if (lo >= 0 && ax.min < 0) { ax.list = ax.list.filter((v) => v >= 0); ax.min = 0; }      // counts start at zero
-  const X0 = 58, Y0 = 28, W = 368, H = 200, y = (v) => Y0 + H - (v - ax.min) / (ax.max - ax.min) * H;
-  const col = (k) => o.own ? "var(--ink)" : ["var(--s1)", "var(--s2)", "var(--green)", "var(--k)"][k % 4];
+  const X0 = 68, Y0 = 28, W = 358, H = 200, y = (v) => Y0 + H - (v - ax.min) / (ax.max - ax.min) * H;
+  // ink on paper: colour is for state only, so series differ by shape. Solid, hollow, half-tone, hollow dashed; lines dash
+  const col = (k) => o.own ? "fill:var(--ink)" : SERIES_INK[k % 4];
+  const dash = (k) => o.own ? null : SERIES_DASH[k % 4] || null;
   let marks = [], xl = [];
   if (b.kind === "line") {
     const xs = ser.flatMap((x) => x.points.map((p) => p[0])), x0 = Math.min(...xs), x1 = Math.max(...xs), px = (v) => X0 + (x1 === x0 ? W / 2 : (v - x0) / (x1 - x0) * W);
-    marks = ser.map((x, k) => s("g", { style: `stroke:${col(k)};fill:${col(k)}` }, s("polyline", { points: x.points.map((p) => `${px(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join(" "), fill: "none", "stroke-width": "1.8" }),
+    marks = ser.map((x, k) => s("g", { style: `stroke:var(--ink);${col(k)}` }, s("polyline", { points: x.points.map((p) => `${px(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join(" "), style: "fill:none", "stroke-width": "1.8", "stroke-dasharray": dash(k) }),
       x.points.length <= 40 ? x.points.map((p) => s("circle", { cx: px(p[0]).toFixed(1), cy: y(p[1]).toFixed(1), r: "3" }, s("title", { text: `${x.name || "series"}: ${p[0]}, ${p[1]}` }))) : null));
     const xt = ticks(x0, x1 === x0 ? x0 + 1 : x1, 5);
     xl = xt.list.filter((v) => v >= x0 && v <= x1).map((v) => s("text", { x: px(v).toFixed(1), y: Y0 + H + 16, text: xt.fmt(v) }));
@@ -7017,18 +7035,21 @@ function showChart(b, o = {}) {           // o.own: the hub's own chart of a run
     const cats = [...new Set(ser.flatMap((x) => x.points.map((p) => String(p[0]))))].slice(0, 24), bw = W / cats.length, cx = (k) => X0 + bw * (k + 0.5);
     if (b.kind === "bar") {
       const one = Math.max(2, (bw * 0.72) / ser.length);
-      marks = ser.map((x, k) => s("g", { style: `fill:${col(k)}` }, ...x.points.filter((p) => cats.includes(String(p[0]))).map((p) => { const i = cats.indexOf(String(p[0])), top = y(Math.max(p[1], 0)), bot = y(Math.min(p[1], 0));
+      marks = ser.map((x, k) => s("g", { style: `stroke:var(--ink);${col(k)}`, "stroke-width": "1.2" }, ...x.points.filter((p) => cats.includes(String(p[0]))).map((p) => { const i = cats.indexOf(String(p[0])), top = y(Math.max(p[1], 0)), bot = y(Math.min(p[1], 0));
         return s("rect", { x: (cx(i) - one * ser.length / 2 + one * k).toFixed(1), y: top.toFixed(1), width: (one - 1).toFixed(1), height: Math.max(0.5, bot - top).toFixed(1) }, s("title", { text: `${x.name ? x.name + ", " : ""}${p[0]}: ${p[1]}` })); })));
     } else {
       const jit = [-6, 5, -2, 3, 8, -8, 0, 4, -4, 7];
-      marks = ser.map((x, k) => s("g", { style: `fill:${col(k)}` }, ...x.points.map((p, j) => s("circle", { cx: (cx(cats.indexOf(String(p[0]))) + (ser.length > 1 ? (k - (ser.length - 1) / 2) * 10 : 0) + jit[j % jit.length]).toFixed(1), cy: y(p[1]).toFixed(1), r: "4" },
+      marks = ser.map((x, k) => s("g", { style: `stroke:var(--ink);${col(k)}`, "stroke-width": "1.2" }, ...x.points.map((p, j) => s("circle", { cx: (cx(cats.indexOf(String(p[0]))) + (ser.length > 1 ? (k - (ser.length - 1) / 2) * 10 : 0) + jit[j % jit.length]).toFixed(1), cy: y(p[1]).toFixed(1), r: "4" },
         s("title", { text: `${x.name ? x.name + ", " : ""}${p[0]}: ${p[1]}` })))));
     }
     xl = cats.map((t, k) => s("text", { x: cx(k).toFixed(1), y: Y0 + H + 16, text: short(t, Math.max(4, Math.floor(bw / cw))) }));
   }
   let lx = X0;                                 // the legend, each name after the last
-  const names = ser.some((x) => x.name) && ser.length > 1 ? ser.map((x, k) => { const t = short(x.name || "", 22), at = lx; lx += 24 + t.length * 6.4;
-    return s("g", null, s("rect", { x: at, y: 8, width: 10, height: 10, style: `fill:${col(k)}` }), s("text", { x: at + 14, y: 17, "font-size": "11", style: FILL_INK, text: t })); }) : null;
+  const line = b.kind === "line", key = line ? 30 : 14;      // a line's key is its own dash and dot, a bar's or a dot's its fill
+  const names = ser.some((x) => x.name) && ser.length > 1 ? ser.map((x, k) => { const t = short(x.name || "", 18), at = lx; lx += key + 16 + t.length * 7.8;
+    return s("g", null, line ? [s("line", { x1: at, x2: at + 24, y1: 13, y2: 13, style: "stroke:var(--ink)", "stroke-width": "1.8", "stroke-dasharray": dash(k) }),
+        s("circle", { cx: at + 12, cy: 13, r: "3", style: `stroke:var(--ink);${col(k)}`, "stroke-width": "1.2" })]
+      : s("rect", { x: at, y: 8, width: 10, height: 10, style: `stroke:var(--ink);${col(k)}`, "stroke-width": "1.2" }), s("text", { x: at + key, y: 17, "font-size": "13.5", style: FILL_INK, text: t })); }) : null;
   const say = ser.map((x) => `${x.name || "values"}: ${x.points.length} points from ${num(Math.min(...x.points.map((p) => p[1])))} to ${num(Math.max(...x.points.map((p) => p[1])))}`).join(". ");
   return s("svg", { class: "plot sb-chart", viewBox: "0 0 440 268", role: "img", "aria-label": `${b.title ? b.title + ". " : ""}${say}.` },
     b.title && !names ? s("text", { x: X0 + W / 2, y: 18, "font-size": ft, "text-anchor": "middle", style: FILL_INK, text: short(b.title, 60) }) : null, names,
@@ -7917,7 +7938,8 @@ function liveLines(box) {
   const pick = ui.pick, x = pick && pick.needs[0], c0 = x && x.at ? NB.cells.find((k) => k.id === x.at) : null;
   const rows = [], goal = goalSay(x);
   const w = NB.where && NB.where.say ? NB.where : null;
-  const words = !x ? null : x.k === "approve" && c0 ? `Waiting for ${x.main ? "your" : "an"} OK on “${short(c0.title, 60)}”` : x.k === "stuck" && c0 ? plainRefs(stuckSay(c0)) : short(plainRefs(x.why), 160);
+  // the whole of what you're asked: two lines, then "more" (Dec 19: "claudebob asks yo…" was all you could read before Approve)
+  const words = !x ? null : x.k === "approve" && c0 && x.asks ? `${short(plainRefs(x.full), 900)}` : x.k === "approve" && c0 ? `Waiting for ${x.main ? "your" : "an"} OK on “${short(c0.title, 160)}”` : x.k === "stuck" && c0 ? plainRefs(stuckSay(c0)) : short(plainRefs(x.full || x.why), 900);
   // no update from the lead: the line says what you're deciding ("… asks you to choose: A or b."), not only "waiting on you"
   // one line: what waits on you, else where things stand (the lead's update says it first; all of it is one press away)
   const lines = w ? briefLines(w.say) : null, first = w ? (lines ? lines[0] : (w.say.split(/\r?\n/).map((l) => l.trim()).find(Boolean) || w.say)) : null;
@@ -7933,7 +7955,7 @@ function liveLines(box) {
     rows.push({ key: a.c.by, cls: "s-" + a.state, face: a.c.by, ring: a.state === "work" ? "busy" : a.state === "stuck" ? "stuck" : "need", text: a.text, at: a.at,
       go: () => jump(cid), retry: a.state === "stuck" ? liveRetry(a.c) : null, cid });
   }
-  const sig = JSON.stringify([ui.open.has("live-agents"), ui.open.has("live-brief"), NB.where ? NB.where.said_at : null, ...rows.map((r) => [r.key, r.target || null, r.main ? r.main.k : null, r.text, r.at == null ? null : ago(r.at), r.ring, r.main ? r.main.label : null, (r.shown || []).map((a) => a.label + "|" + a.k), (r.more || []).length, r.also || 0, !!r.retry, r.cid || null])]);
+  const sig = JSON.stringify([ui.open.has("live-agents"), ui.open.has("live-brief"), x ? ui.open.has("live-q-" + (x.at || x.k)) : null, NB.where ? NB.where.said_at : null, ...rows.map((r) => [r.key, r.target || null, r.main ? r.main.k : null, r.text, r.at == null ? null : ago(r.at), r.ring, r.main ? r.main.label : null, (r.shown || []).map((a) => a.label + "|" + a.k), (r.more || []).length, r.also || 0, !!r.retry, r.cid || null])]);
   box.dataset.need = x ? holdKey(x) : "";          // which Needs-you row this line repeats: hidden only while that row is in sight
   if (box.dataset.sig === sig) return;
   box.dataset.sig = sig;
@@ -7943,29 +7965,46 @@ function liveLines(box) {
   if (gi >= 0 && ni >= 0) { Object.assign(rows[gi], { need: rows[ni] }); rows.splice(ni, 1); }   // the decision sits on the lead's line
   const fullK = "live-brief", full = ui.open.has(fullK);
   const upd = (r) => r.update && (r.lines || r.update.say.trim() !== r.text.trim());       // more to read than the line
-  const brief = (r) => h("div", { class: "lv s-goal lvbrief" + (full && upd(r) ? " open" : ""), "data-line": "goal" },
-    r.need ? h("span", { class: "lvdot", "aria-hidden": "true" }) : null,
-    h("span", { class: "lvgo lvline" }, r.need ? h("b", { class: "lvgoal", text: "Waits on you:" }) : null, h("span", { class: "lvt", title: r.text, text: r.text }),
-      r.need ? sinceMark(r.need.at, "lvwhen") : null),
-    r.need && r.need.go ? h("button", { class: "link lvto", type: "button", "data-k": "live-go-need", onclick: r.need.go }, "Go to it") : null,
-    r.need && r.need.main ? h("button", { class: "btn small primary", type: "button", "data-dock-need": "", "data-k": "live-" + r.need.main.k, title: r.need.text, "aria-label": `${r.need.main.label}: ${r.need.text}`,
-      onclick: r.need.main.run }, r.need.approve ? [IC.check(), r.need.main.label] : r.need.main.label) : null,
-    ...(r.need && r.need.main ? r.need.shown : []).map((a) => h("button", { class: "btn small", type: "button", "data-dock-need": "", "data-k": "live-" + a.k, title: r.need.text, onclick: a.run }, a.label)),   // a choice: every option in view
-    r.need && r.need.more && r.need.more.length ? h("button", { class: "x nmore", type: "button", "data-dock-need": "", "data-k": "live-more", "aria-haspopup": "menu", "aria-expanded": "false", title: "More", "aria-label": `More for: ${short(r.need.text, 60)}`,
-      onclick: (e) => menu(e.currentTarget, r.need.more.map((a) => ({ label: a.label, face: a.face, run: a.run }))) }, IC.more()) : null,
-    r.need && r.need.also ? h("button", { class: "link lvalso", type: "button", "data-dock-need": "", "data-k": "live-needs",
-      onclick: () => focusNeed($("c-next")?.querySelectorAll(".nrow")[1]) }, "See queue") : null,
+  const report = (r) => full && upd(r) ? h("div", { class: "lvreport", id: "lv-update" },
+      h("div", { class: "lvreport-title" }, h("b", { class: "lvgoal", text: "Research update" }),
+        h("span", { class: "lvage", title: nm(r.face), "aria-label": `Updated by ${nm(r.face)} ${ago(r.at)}` }, avatar(r.face, "lvav"), ` ${ago(r.at)}`)),
+      r.lines ? h("dl", { "aria-label": "Research update" }, ...r.lines.flatMap((text, i) => [h("dt", { text: BRIEF_LABELS[i] }), h("dd", { text })]))
+        : h("p", { class: "lvfull", text: r.update.say })) : null;
+  const toggle = (k) => () => { ui.open.has(k) ? ui.open.delete(k) : ui.open.add(k); box.dataset.sig = ""; liveLines(box); };
+  // Waits on you: the question in full (two lines, then more), its one recommended press, and one ⋯ for everything else
+  // (where it is, the queue, the update, what each agent does, and the Ask box's own Add to its task / Answer). Fits a phone.
+  const qK = "live-q-" + (x ? x.at || x.k : ""), qOpen = ui.open.has(qK);
+  const footBtns = () => [...askNode.querySelectorAll('.askfoot [data-k="ask-goto-reply"], .askfoot [data-k="ask-as-answer"], .askfoot [data-k="ask-to-lead"]')];
+  const needBrief = (r) => {
+    const n = r.need, acts = n.main ? [n.main, ...n.shown] : [];
+    const q = h("p", { class: "lvqt", id: "lv-q", title: r.text }, h("b", { class: "lvgoal", text: "Waits on you:" }), " ", r.text);
+    const more = h("button", { class: "link lvqmore", type: "button", "data-k": "live-q-more", "aria-expanded": String(qOpen), "aria-controls": "lv-q", hidden: qOpen ? null : "", onclick: toggle(qK) }, qOpen ? "less" : "more");
+    const items = () => [...(n.more || []).map((a) => ({ label: a.label, face: a.face, run: a.run })), "-",
+      n.go ? { label: "Go to it", run: n.go } : null,
+      n.also ? { label: "See queue", run: () => focusNeed($("c-next")?.querySelectorAll(".nrow")[1]) } : null,
+      upd(r) ? { label: full ? "Hide the update" : "Full update", run: toggle(fullK) } : null,
+      agents.length ? { label: open ? "Hide what each agent is doing" : "What each agent is doing", run: toggle(openK) } : null,
+      "-", ...footBtns().map((b) => ({ label: b.textContent.trim(), title: b.title || null, run: () => b.click() }))];
+    return h("div", { class: "lv s-goal lvbrief lvneed" + (qOpen ? " qopen" : "") + (full && upd(r) ? " open" : ""), "data-line": "goal" },
+      h("span", { class: "lvdot", "aria-hidden": "true" }),
+      h("div", { class: "lvq" }, q, sinceMark(n.at, "lvwhen"), more),
+      h("div", { class: "lvacts" },
+        ...acts.map((a, i) => h("button", { class: "btn small" + (i ? "" : " primary"), type: "button", "data-dock-need": "", "data-k": "live-" + a.k, title: r.text, "aria-label": `${a.label}: ${short(r.text, 200)}`,
+          onclick: a.run }, !i && n.approve ? [IC.check(), a.label] : a.label)),
+        !acts.length && n.go ? h("button", { class: "btn small", type: "button", "data-k": "live-go-need", onclick: n.go }, "Go to it") : null,
+        h("button", { class: "x nmore", type: "button", "data-k": "live-more", "aria-haspopup": "menu", "aria-expanded": "false", title: "More", "aria-label": `More for: ${short(r.text, 60)}`,
+          onclick: (e) => menu(e.currentTarget, items()) }, IC.more())),
+      report(r));
+  };
+  const brief = (r) => r.need ? needBrief(r) : h("div", { class: "lv s-goal lvbrief" + (full && upd(r) ? " open" : ""), "data-line": "goal" },
+    h("span", { class: "lvgo lvline" }, h("span", { class: "lvt", title: r.text, text: r.text })),
     upd(r) ? h("button", { class: "link lvupd", type: "button", "data-k": "live-go-goal", "aria-expanded": String(full), "aria-controls": "lv-update",
       onclick: () => { full ? ui.open.delete(fullK) : ui.open.add(fullK); box.dataset.sig = ""; liveLines(box); } }, full ? "Hide the update" : "Full update") : null,
     agents.length ? h("button", { class: "lvfaces", type: "button", "data-k": "live-faces", "aria-expanded": String(open), title: open ? "Hide what each agent is doing" : "What each agent is doing",
       "aria-label": `${agents.length} agent${agents.length === 1 ? "" : "s"}: ${agents.map((a) => `${nm(a.face)} ${a.ring === "stuck" ? "stuck" : a.ring === "busy" ? "working" : "needs you"}`).join(", ")}`,
       onclick: () => { ui.open.has(openK) ? ui.open.delete(openK) : ui.open.add(openK); box.dataset.sig = ""; liveLines(box); } },
       ...agents.map((a) => avatar(a.face, "lvav " + a.ring)), chev(open)) : null,
-    full && upd(r) ? h("div", { class: "lvreport", id: "lv-update" },
-      h("div", { class: "lvreport-title" }, h("b", { class: "lvgoal", text: "Research update" }),
-        h("span", { class: "lvage", title: nm(r.face), "aria-label": `Updated by ${nm(r.face)} ${ago(r.at)}` }, avatar(r.face, "lvav"), ` ${ago(r.at)}`)),
-      r.lines ? h("dl", { "aria-label": "Research update" }, ...r.lines.flatMap((text, i) => [h("dt", { text: BRIEF_LABELS[i] }), h("dd", { text })]))
-        : h("p", { class: "lvfull", text: r.update.say })) : null);
+    report(r));
   fill(box, ...rows.map((r) => {
     if (r.key === "goal") return brief(r);
     const fresh = liveSaid.has(r.key) && liveSaid.get(r.key) !== r.text;
@@ -7983,8 +8022,16 @@ function liveLines(box) {
         onclick: () => focusNeed($("c-next")?.querySelectorAll(".nrow")[1]) }, "See queue") : null);
   }));
   if (had) { const el = box.querySelector(`[data-k="${CSS.escape(had)}"]`); if (el) el.focus({ preventScroll: true }); }
+  cutQ(box);
   needInSight();
   measureAsk();
+}
+// "more" under the question only when its two lines cut it: measured once it is laid out, and again when the width changes
+function cutQ(box) {
+  const go = () => { const qt = box.querySelector(".lvqt"), qm = box.querySelector(".lvqmore");
+    if (qt && qm && !qt.closest(".qopen")) qm.hidden = qt.scrollHeight <= qt.clientHeight + 1; };
+  go(); requestAnimationFrame(go);
+  if (!box.cutWatch && window.ResizeObserver) { box.cutWatch = new ResizeObserver(() => go()); box.cutWatch.observe(box); }
 }
 // the need line is the Needs you bar's first row: while that row is in sight at the top, it isn't said twice down here
 function needInSight() {
@@ -8069,7 +8116,7 @@ function placeNow() {
   if (incoming.unseen && (atEnd() || (incoming.first && onScreen($("c-" + incoming.first))))) { incoming.unseen = 0; incoming.first = null; incoming.by = []; }
   const spotEl = ui.spot && $("c-" + ui.spot.id), away = !incoming.unseen && !!ui.spot && (spotEl ? !onScreen(spotEl) : earlier(ui.spot.id));   // the work is off screen: one tap back
   const foot = askNode && askNode.isConnected && askLab === LAB && onScreenRaw(askNode) ? askNode.querySelector(".askfoot") : null;
-  const said = !incoming.unseen && !!foot && !!ui.spot && ui.spot.state === "needs" && !!askNode.querySelector('[data-k="live-go-need"]');   // the line beside it has Go to it already
+  const said = !incoming.unseen && !!foot && !!ui.spot && ui.spot.state === "needs" && !!askNode.querySelector(".lvneed");   // the Waits on you line has Go to it already (in its ⋯)
   const show = !!nb && !!NB && (incoming.unseen > 0 || away) && !said && !askState.open && !document.querySelector("dialog[open]") && !document.documentElement.classList.contains("kbopen");   // typing: the keyboard has the room
   nowBtn.hidden = !show;
   if (!show) return;
@@ -8296,9 +8343,12 @@ function nextSteps() {
   // held at a limit: the way out, already worked out, before anything else
   if (NB.blocked) out.push(reliefRow(NB.blocked));
   if (NB.chain && NB.chain.limit && isHead()) out.push(chainLimitRow(NB.chain.limit, id));
-  // an agent asked you something: its answer comes first, it may be waiting on it; its own options are buttons here
+  // an agent asked you something: its answer comes first, it may be waiting on it; its own options are buttons here.
+  // One that only asks to start a run waiting for your OK (relay/talk.py run_ask_of) is that run's approval, below, in its words
+  const folded = new Map(), asksOf = (run, whole) => { const q = folded.get(run); return `${nm(q.by)} asks you: “${whole ? q.text : short(q.text, 140)}”`; };
   for (const q of asksFor(NB.cells, ME.handle)) {
     const cid = q.cell, qid = q.ask, task = q.task, c = NB.cells.find((k) => k.id === cid);
+    if (q.forRun && lab.problems.some((p) => p.kind === "approval" && p.run === q.forRun && p.by === ME.handle)) { folded.set(q.forRun, q); continue; }
     if (q.proposal) {                          // the model a task runs on: approve it here, or pick another
       out.push({ why: `${nm(c.by)}: ${q.text}`, label: can ? "Approve model" : null, k: "model", at: cid, uid: `q${qid}`, since: q.at, run: here(id, press(async () => { await api("POST", `/tasks/${task}/reply`, { text: "Approve", ask: qid }); return `Approved ${q.proposal.label}`; })),
         alt: can ? [{ label: "Pick another", run: () => { const cc = NB.cells.find((k) => k.id === cid); if (cc) taskModelSheet(cc); } },
@@ -8310,7 +8360,7 @@ function nextSteps() {
       run: here(id, press(async () => { if (o.show != null) { const r = await api("POST", `/shows/${o.show}/choose`, { option: o.i }); if (r.then === "run_overnight") addDraft("night"); return `Sent to ${nm(c.by)}: ${o.label}`; }
         await api("POST", `/tasks/${task}/reply`, { text: o.label, ask: qid }); return `Answered: ${o.label}`; })) })) : null;
     out.push({ why: q.again ? `${nm(c.by)} asks again: “${short(q.text, 120)}” You answered “${short(q.again.text, 40)}” ${ago(q.again.at) === "now" ? "just now" : ago(q.again.at) + " ago"}.`
-        : `${nm(c.by)} asks you: “${short(q.text, 140)}”` + (q.blocking ? " It waits for your answer." : ""), label: can ? (opts ? "Answer in words" : "Answer") : null, run: here(id, words), k: "question", at: cid, uid: `q${qid}`, since: q.at, opts });
+        : `${nm(c.by)} asks you: “${short(q.text, 140)}”` + (q.blocking ? " It waits for your answer." : ""), full: `${nm(c.by)} asks you: “${q.text}”`, label: can ? (opts ? "Answer in words" : "Answer") : null, run: here(id, words), k: "question", at: cid, uid: `q${qid}`, since: q.at, opts });
   }
   // your agent, working as Full Claude Code, waits for your OK to open a web page (relay/fetchok.py): Not now after 10 minutes
   for (const f of NB.fetch_asks || []) {
@@ -8336,7 +8386,7 @@ function nextSteps() {
         alt: can ? [{ label: "Not yet", k: "notyet", run: () => markNotYet(id, task) }, { label: "See it", k: "see", run: () => jump(cid) }] : null });
       continue;
     }
-    out.push({ why: `${nm(c.by)} proposes: “${short(c.closing_ask.text.replace(/^Needs from you:\s*/i, ""), 120)}”`, label: can ? "Approve" : null, k: "proposal", at: cid, since: c.finished || c.time,
+    out.push({ why: `${nm(c.by)} proposes: “${short(c.closing_ask.text.replace(/^Needs from you:\s*/i, ""), 120)}”`, full: `${nm(c.by)} proposes: “${c.closing_ask.text.replace(/^Needs from you:\s*/i, "")}”`, label: can ? "Approve" : null, k: "proposal", at: cid, since: c.finished || c.time,
       run: here(id, press(async () => { const x = await api("POST", `/tasks/${task}/reply`, approveBody(c.closing_ask)); return x.said || "Approved"; })),
       alt: can ? [{ label: "Not yet", k: "notyet", run: () => markNotYet(id, task) }, { label: "See it", k: "see", run: () => jump(cid) }] : null });
   }
@@ -8344,7 +8394,7 @@ function nextSteps() {
   for (const d of NB.cells) if (d.kind === "draft" && d.run && d.status === "ready" && (d.by === ME.handle || isHead())) {
     const did = d.id, waits = d.run.status === "proposed";
     const runCell = NB.cells.find((k) => k.id === d.run.id), proposer = (runCell && runCell.by) || d.by;      // who proposed the run
-    out.push({ why: `${nm(proposer)}'s run ${d.run.title === "code run" ? "" : `“${short(d.run.title, 60)}” `}measures the question but tests no idea. ` + (waits ? "Lock the drafted test and it runs with it, so its numbers count." : "Lock the drafted test, then run it again so its numbers count."),
+    out.push({ why: (folded.has(d.run.id) ? `${asksOf(d.run.id)} ` : "") + `${nm(proposer)}'s run ${d.run.title === "code run" ? "" : `“${short(d.run.title, 60)}” `}measures the question but tests no idea. ` + (waits ? "Lock the drafted test and it runs with it, so its numbers count." : "Lock the drafted test, then run it again so its numbers count."),
       label: can ? ((d.guessed || []).length ? "Check its test" : waits ? "Lock the idea and run" : "Lock the idea for this run") : null, k: "lock-run", at: did, since: d.time,
       run: (d.guessed || []).length ? () => { ui.open.add("details-" + did); jump(did); }       // the hub guessed part of it: checked before it's locked
         : here(id, press(async () => { const x = await api("POST", `/idea-drafts/${enc(did)}/lock`, {}); return x.said || (x.run_error ? `Locked. The run still waits: ${x.run_error}` : "Locked"); })),
@@ -8369,8 +8419,9 @@ function nextSteps() {
   for (const p of probs) { const n0 = out.length; try {          // each row it adds waited since the problem's own time (relay/labs.py)
     if (p.kind === "approval" && lockable.has(p.run)) continue;      // its one approval is locking its idea, above
     if (p.kind === "approval") { const run = p.run, info = NB.cells.find((k) => k.id === run);
-      add(p.text, p.by === ME.handle ? approveWords(info, "Review run") : "Go to it", p.by === ME.handle ? here(id, () => reviewRun(id, run, info)) : () => jump(run), "approve"); out[out.length - 1].uid = "r" + run;
-      Object.assign(out[out.length - 1], { at: run, runApproval: p.by === ME.handle });
+      const yours = p.text.replace(`for ${ME.handle}'s OK`, "for your OK");      // the agent's question, then the run it asks about
+      add(folded.has(run) ? `${asksOf(run)} ${yours}` : p.text, p.by === ME.handle ? approveWords(info, "Review run") : "Go to it", p.by === ME.handle ? here(id, () => reviewRun(id, run, info)) : () => jump(run), "approve"); out[out.length - 1].uid = "r" + run;
+      Object.assign(out[out.length - 1], { at: run, runApproval: p.by === ME.handle, ...(folded.has(run) ? { full: `${asksOf(run, true)} ${yours}`, asks: folded.get(run).ask } : {}) });
       if (p.by === ME.handle && can) out[out.length - 1].alt = [autoOffer() ? { label: AUTO_WORDS, k: "auto", run: approveAuto(id, run) } : null,
         ...(isHead() ? taken() : []).map((o) => ({ label: `Review run on ${o.name}`, k: "on-" + o.machine, run: here(id, () => reviewRun(id, run, info, o)) })),
         { label: "Decline run", k: "decline", run: here(id, press(async () => { await api("POST", `/experiments/${enc(run)}/decline`); loadNeeds(true); return "Declined"; })) }]; }
@@ -9809,7 +9860,8 @@ const meButton = () => ME ? h("button", { class: "mebtn", type: "button", "data-
   title: "Account", onclick: (e) => accountMenu(e.currentTarget) }, avatar(ME.handle), h("span", { class: "account-word", text: "Account" })) : null;
 // A phone's top has room for the name, five menus and the faces. The name opens the rest: the two menus that don't fit,
 // the commands, and you (Sign out is here).
-const phoneMenu = () => [{ head: NB ? NB.lab.name : "Untitled" }, { label: "Agents", sub: agentsMenu }, { label: "Help", sub: helpMenu },
+const phoneMenu = () => [{ head: NB ? NB.lab.name : "Untitled" }, ...(NB && isPerson() && ui.qsLab === LAB && ui.qs && ui.qs.total
+    ? [{ label: "Your questions", about: ui.qs.new ? `${ui.qs.new} new` : "", run: () => questionsSheet() }] : []), { label: "Agents", sub: agentsMenu }, { label: "Help", sub: helpMenu },
   { label: "Commands…", icon: "search", about: "⌘K", run: openCmd }, "-", ...accountItems()];
 async function downloadMyData(e) {
   try {
@@ -10463,7 +10515,9 @@ function viewMenu() {
   const side = (id, label, icon) => ({ label, icon, check: ui.side === id ? true : icon ? undefined : false, run: () => showSide(id) });
   const keys = NB ? NB.cells.flatMap((c) => [`code-${c.id}`, `out-${c.id}`, `res-${c.id}`, `what-${c.id}`, `rcode-${c.id}`, `rout-${c.id}`]) : [];
   const th = theme(), pick = (v, label) => ({ label, cmd: `Theme: ${label.toLowerCase()}`, check: th === v, run: () => { theme(v); if (NB) draw(); } });
-  return [{ label: "Question chain", check: !!ui.chain, off: !NB, run: () => ui.chain ? closeChain() : openChain() }, "-",
+  const qs = NB && isPerson() && ui.qsLab === LAB ? ui.qs : null;
+  return [{ label: "Question chain", check: !!ui.chain, off: !NB, run: () => ui.chain ? closeChain() : openChain() },
+    { label: "Your questions", about: qs && qs.new ? `${qs.new} new` : "", off: !qs || !qs.total, title: qs && qs.total ? "What you asked, and each answer" : "Nothing asked here yet", run: () => questionsSheet() }, "-",
     side("toc", "Table of contents"), side("files", "Files", "folder"), side("find", "Search", "search"), side("runs", "Runs"), "-",
     { label: "Show all code and output", icon: "code", off: !NB, run: () => { keys.forEach((k) => ui.open.add(k)); draw(); } }, { label: "Fold long code and output", off: !NB, run: () => { keys.forEach((k) => ui.open.delete(k)); draw(); } },
     { label: "Fold ideas that didn't hold", check: foldDetours(), off: !NB, run: () => { try { localStorage.setItem(FOLD_KEY, foldDetours() ? "off" : "on"); } catch {} draw(); } },

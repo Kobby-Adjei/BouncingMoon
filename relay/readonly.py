@@ -995,12 +995,12 @@ class Page:
 
     def toc(self) -> str:
         """The question, then each step as a heading that folds (the current one open), with only what the research is:
-        ideas and where they stand, papers, runs with ✓/✕ and their number, findings, notes. The lead's chores and the
+        ideas and where they stand, papers, runs with ✓/✕ (their numbers are on their cells), findings, notes. The lead's chores and the
         checks under a cell stay in the notebook, out of the contents."""
         rows = [f"<a href='#c-title'><span>{esc(self.lab.get('question') or self.lab['name'])}</span></a>"]
         a = lambda cid, cls, label, st=None, num=None: (f"<a class='{cls}' href='#c-{esc(cid)}'><span>{esc(label)}</span>"
                                                        + (f"<span class=num>{esc(num)}</span>" if num else "")
-                                                       + (f"<span class='st {st[1]}'>{esc(st[0])}</span>" if st else "") + "</a>")
+                                                       + (f"<span class='st sw {st[1]}'>{esc(st[0])}</span>" if st else "") + "</a>")
         runs, by_step = self.marks(), {}
         for c in self.nb["cells"]:
             x = self.ideas.get(c.get("idea") or "")
@@ -1015,17 +1015,16 @@ class Page:
                 nd = runs.get(c["id"])
                 if nd:
                     mk = {"ok": ("✓", "ok"), "fail": ("✕", "no")}.get(nd["state"], ("…", "dim"))
-                    m_ = nd.get("metric") or ""
-                    row = a(c["id"], "l1", (c.get("title") or nd["label"]).strip(), mk, m_ if m_.startswith("Δ") else m_.split(" ")[-1])
+                    row = a(c["id"], "l1", (c.get("title") or nd["label"]).strip(), mk)    # its number is on its cell, with its word
             elif k == "task" and c["status"] == "done":
-                row = a(c["id"], "l1", short(bare(first_line(c.get("result"))) or c["what"], 44), ("✓", "ok"))
+                row = a(c["id"], "l1", short(bare(first_line(c.get("result"))) or c["what"], 96), ("✓", "ok"))
             elif k == "task" and c["status"] == "stuck":
-                row = a(c["id"], "l1", short(c["what"], 44), ("✕", "no"))
+                row = a(c["id"], "l1", short(c["what"], 96), ("✕", "no"))
             elif k == "night":
                 row = a(c["id"], "l1", "Overnight, running" if c["status"] == "running" else "Overnight report")
             elif k == "note":
                 m = re.search(r"^#{1,6}\s+(.*)$", c["text"], re.M)
-                row = a(c["id"], "l1", short(m.group(1) if m else c["text"], 44))
+                row = a(c["id"], "l1", short(m.group(1) if m else c["text"], 96))
             elif k == "discussion":
                 row = a(c["id"], "l1", "Earlier discussion")
             if row:
@@ -1076,7 +1075,7 @@ def strip_plot(x: dict) -> str:
     expect = base + x["test"]["predicted"] * (1 if t["higher"] else -1) if x["test"].get("predicted") is not None and base is not None else None
     vals = [r["value"] for r in al] + ([expect] if expect is not None else []) + ([fixed] if fixed is not None else [])
     ax = ticks(min(vals), max(vals))
-    X0, Y0, W, H = 58, 28, 368, 222
+    X0, Y0, W, H = 68, 28, 358, 222
     y = lambda v: Y0 + H - (v - ax["min"]) / (ax["max"] - ax["min"]) * H
     cx = [242] if fixed is not None else [150, 334]
     jit = [-12, 10, -4, 5, 16, -16, 0, 8, -8, 13, -14, 3]
@@ -1102,19 +1101,19 @@ def strip_plot(x: dict) -> str:
            f"<rect x='{X0}' y='{Y0}' width='{W}' height='{H}' style='fill:var(--bg);{INK}' stroke-width='0.9'/>",
            f"<g style='{INK}' stroke-width='0.9'>" + "".join(f"<line x1='{X0 - 4}' x2='{X0}' y1='{f1(y(v))}' y2='{f1(y(v))}'/>" for v in ax["list"])
            + "".join(f"<line x1='{c}' x2='{c}' y1='{Y0 + H}' y2='{Y0 + H + 4}'/>" for c in cx) + "</g>",
-           f"<g font-size='11' style='{FILL_INK}' text-anchor='end'>" + "".join(f"<text x='{X0 - 8}' y='{f1(y(v) + 4)}'>{ax['fmt'](v)}</text>" for v in ax["list"]) + "</g>",
-           f"<g font-size='11' style='{FILL_INK}' text-anchor='middle'>" + "".join(f"<text x='{cx[a]}' y='{Y0 + H + 18}'>{esc(short(arm, 22))}</text>" for a, arm in enumerate(arms))
-           + f"<text x='{X0 + W / 2:g}' y='18' font-size='12'>{esc(metric)}, {'higher' if t['higher'] else 'lower'} is better</text></g>",
-           f"<text x='14' y='{Y0 + H / 2:g}' font-size='11' style='{FILL_INK}' text-anchor='middle' transform='rotate(-90 14 {Y0 + H / 2:g})'>{esc(short(metric, 24))}</text>"]
+           f"<g font-size='13.5' style='{FILL_INK}' text-anchor='end'>" + "".join(f"<text x='{X0 - 8}' y='{f1(y(v) + 4)}'>{ax['fmt'](v)}</text>" for v in ax["list"]) + "</g>",
+           f"<g font-size='13.5' style='{FILL_INK}' text-anchor='middle'>" + "".join(f"<text x='{cx[a]}' y='{Y0 + H + 18}'>{esc(short(arm, 20))}</text>" for a, arm in enumerate(arms))
+           + f"<text x='{X0 + W / 2:g}' y='18' font-size='13.5'>{esc(metric)}, {'higher' if t['higher'] else 'lower'} is better</text></g>",
+           f"<text x='14' y='{Y0 + H / 2:g}' font-size='13.5' style='{FILL_INK}' text-anchor='middle' transform='rotate(-90 14 {Y0 + H / 2:g})'>{esc(short(metric, 24))}</text>"]
     if fixed is not None:                         # the fixed bar the arm must clear: a solid line across, named
         out.append(f"<line x1='{X0}' x2='{X0 + W}' y1='{f1(y(fixed))}' y2='{f1(y(fixed))}' style='{INK}' stroke-width='1'/>"
-                   f"<text x='{X0 + 6}' y='{f1(y(fixed) - 5)}' font-size='11' style='{FILL_INK}'>bar {esc(bar_words(fixed))}</text>")
+                   f"<text x='{X0 + 6}' y='{f1(y(fixed) - 5)}' font-size='13.5' style='{FILL_INK}'>bar {esc(bar_words(fixed))}</text>")
     if expect is not None:
         out.append(f"<line x1='{X0}' x2='{X0 + W}' y1='{f1(y(expect))}' y2='{f1(y(expect))}' style='stroke:var(--mute)' stroke-width='1' stroke-dasharray='5 4'/>"
-                   f"<text x='{X0 + W - 6}' y='{f1(y(expect) - 5)}' font-size='10.5' style='fill:var(--mute)' text-anchor='end'>expected</text>")
+                   f"<text x='{X0 + W - 6}' y='{f1(y(expect) - 5)}' font-size='13.5' style='fill:var(--mute)' text-anchor='end'>expected</text>")
     out += dots + [means]
     if extra:
-        out.append(f"<g font-size='10.5' style='{FILL_INK}'><circle cx='{X0 + 12}' cy='{Y0 + 12}' r='4' style='fill:none;stroke:var(--mute)' stroke-width='1.6'/>"
+        out.append(f"<g font-size='13.5' style='{FILL_INK}'><circle cx='{X0 + 12}' cy='{Y0 + 12}' r='4' style='fill:none;stroke:var(--mute)' stroke-width='1.6'/>"
                    f"<text x='{X0 + 22}' y='{Y0 + 16}'>later seeds, not counted</text></g>")
     return "".join(out) + "</svg>"
 
@@ -1134,7 +1133,7 @@ def forest_plot(ideas: list, title: str, standing) -> str:
     X0, Y0, W, H = 58, 24, 368, 20 + len(rows) * 30
     px = lambda v: X0 + (v - ax["min"]) / (ax["max"] - ax["min"]) * W
     y = lambda i: Y0 + 20 + i * 30
-    tone = lambda x: "var(--s1)" if x["status"] == "survived" else "var(--bad)" if x["status"] == "falsified" else "var(--mute)"
+    tone = lambda x: "var(--green)" if x["status"] == "survived" else "var(--bad)" if x["status"] == "falsified" else "var(--mute)"
     label = ". ".join(f"{r['x']['label']}: {signed(r['v'])}, from {signed(r['lo'])} to {signed(r['hi'])}, {standing(r['x'])[0].lower()}" for r in rows)
     lst = [v for i, v in enumerate(ax["list"]) if len(ax["list"]) < 9 or i % 2 == 0]
     return (f"<svg class=plot viewBox='0 0 440 {H + 80}' role=img aria-label='{esc(title)}. {esc(label)}.'>"
@@ -1142,10 +1141,10 @@ def forest_plot(ideas: list, title: str, standing) -> str:
             f"<line x1='{f1(px(0))}' x2='{f1(px(0))}' y1='{Y0}' y2='{Y0 + H}' style='stroke:var(--mute)' stroke-width='1' stroke-dasharray='5 4'/>"
             f"<g style='{INK}' stroke-width='0.9'>" + "".join(f"<line x1='{f1(px(v))}' x2='{f1(px(v))}' y1='{Y0 + H}' y2='{Y0 + H + 4}'/>" for v in ax["list"])
             + "".join(f"<line x1='{X0 - 4}' x2='{X0}' y1='{y(i)}' y2='{y(i)}'/>" for i in range(len(rows))) + "</g>"
-            f"<g font-size='11' style='{FILL_INK}' text-anchor='middle'>" + "".join(f"<text x='{f1(px(v))}' y='{Y0 + H + 18}'>{ax['fmt'](v)}</text>" for v in lst)
+            f"<g font-size='13.5' style='{FILL_INK}' text-anchor='middle'>" + "".join(f"<text x='{f1(px(v))}' y='{Y0 + H + 18}'>{ax['fmt'](v)}</text>" for v in lst)
             + f"<text x='{X0 + W / 2:g}' y='{Y0 + H + 40}'>gain: Δ, sign flipped when lower is better (95% interval)</text>"
-              f"<text x='{X0 + W / 2:g}' y='15' font-size='12'>{esc(title)}</text></g>"
-            f"<g font-size='11' style='{FILL_INK}' text-anchor='end'>" + "".join(f"<text x='{X0 - 8}' y='{y(i) + 4}'>{esc(r['x']['label'])}</text>" for i, r in enumerate(rows)) + "</g>"
+              f"<text x='{X0 + W / 2:g}' y='15' font-size='13.5'>{esc(title)}</text></g>"
+            f"<g font-size='13.5' style='{FILL_INK}' text-anchor='end'>" + "".join(f"<text x='{X0 - 8}' y='{y(i) + 4}'>{esc(r['x']['label'])}</text>" for i, r in enumerate(rows)) + "</g>"
             + "".join(f"<g style='stroke:{tone(r['x'])};fill:{tone(r['x'])}' stroke-width='1.6'><line x1='{f1(px(r['lo']))}' x2='{f1(px(r['hi']))}' y1='{y(i)}' y2='{y(i)}'/>"
                       f"<circle cx='{f1(px(r['v']))}' cy='{y(i)}' r='4.4'/></g>" for i, r in enumerate(rows)) + "</svg>")
 
@@ -1184,8 +1183,8 @@ details.more .outp { padding-left: 0; }
    only code and output boxes scroll sideways, each on its own. */
 .nb { overflow-wrap: anywhere; }
 .activity .talk > *, .activity .said, .activity .said > div { min-width: 0; }
-.activity .when { font-family: var(--mono); font-size: 12.5px; color: var(--ink2); }
-.foot { margin: 40px 0 0 64px; font-size: 13px; color: var(--ink2); }
+.activity .when { font-family: var(--mono); font-size: 13.5px; color: var(--ink2); }
+.foot { margin: 40px 0 0 64px; font-size: 13.5px; color: var(--ink2); }
 details.chorefold > summary { cursor: pointer; list-style: none; }
 details.chorefold > summary::-webkit-details-marker { display: none; }
 details.chorefold .folded { margin-top: 6px; border-left: 2px solid var(--line2); }
@@ -1291,10 +1290,14 @@ def _numtxt(v) -> str:
     return esc(f"{float(f'{v:.4g}')}")
 
 
+SERIES_INK = ["fill:var(--ink)", "fill:var(--bg)", "fill:var(--ink);fill-opacity:.4", "fill:var(--bg);stroke-dasharray:3 2"]
+SERIES_DASH = ["", "6 4", "2 3", "9 3 2 3"]
+
+
 def show_chart(b: dict, own: bool = False) -> str:
     """An agent's chart as the app draws it (showChart in app.js): strip, bar or line, from numbers only. own: the hub's own
     chart of a run's numbers, in ink with its text at 13.5."""
-    fs, ft, cw = ("13.5", "13.5", 8.5) if own else ("11", "12", 7)
+    fs, ft, cw = "13.5", "13.5", 8.5                 # nothing readable under 13.5, an agent's chart as the hub's own
     ser = b["series"]
     vals = [p[1] for x in ser for p in x["points"]]
     lo, hi = min(vals + ([0] if b["kind"] == "bar" else [])), max(vals + ([0] if b["kind"] == "bar" else []))
@@ -1302,9 +1305,11 @@ def show_chart(b: dict, own: bool = False) -> str:
     if lo >= 0 and ax["min"] < 0:                       # counts start at zero
         ax["list"] = [v for v in ax["list"] if v >= 0]
         ax["min"] = 0
-    X0, Y0, W, H = 58, 28, 368, 200
+    X0, Y0, W, H = 68, 28, 358, 200
     y = lambda v: Y0 + H - (v - ax["min"]) / (ax["max"] - ax["min"]) * H
-    cols = ["var(--ink)"] * 4 if own else ["var(--s1)", "var(--s2)", "var(--green)", "var(--k)"]
+    # ink on paper (app.js SERIES_INK): colour is for state only, so series differ by shape, and lines by their dashes
+    cols = ["fill:var(--ink)"] * 4 if own else SERIES_INK
+    dash = lambda k: "" if own or not SERIES_DASH[k % 4] else f" stroke-dasharray='{SERIES_DASH[k % 4]}'"
     marks, xl = [], []
     if b["kind"] == "line":
         xs = [p[0] for x in ser for p in x["points"]]
@@ -1312,7 +1317,7 @@ def show_chart(b: dict, own: bool = False) -> str:
         px = lambda v: X0 + (W / 2 if x1 == x0 else (v - x0) / (x1 - x0) * W)
         for k, x in enumerate(ser):
             pts = " ".join(f"{px(p[0]):.1f},{y(p[1]):.1f}" for p in x["points"])
-            marks.append(f"<g style='stroke:{cols[k % 4]};fill:{cols[k % 4]}'><polyline points='{pts}' fill=none stroke-width=1.8 />"
+            marks.append(f"<g style='stroke:var(--ink);{cols[k % 4]}'><polyline points='{pts}' style='fill:none' stroke-width=1.8{dash(k)} />"
                          + "".join(f"<circle cx='{px(p[0]):.1f}' cy='{y(p[1]):.1f}' r=3 />" for p in x["points"][:40]) + "</g>")
         xt = ticks(x0, x1 if x1 > x0 else x0 + 1, 5)
         xl = [f"<text x='{px(v):.1f}' y='{Y0 + H + 16}'>{esc(xt['fmt'](v))}</text>" for v in xt["list"] if x0 <= v <= x1]
@@ -1334,15 +1339,18 @@ def show_chart(b: dict, own: bool = False) -> str:
                     jit = [-6, 5, -2, 3, 8, -8, 0, 4, -4, 7][j % 10]
                     off = (k - (len(ser) - 1) / 2) * 10 if len(ser) > 1 else 0
                     g.append(f"<circle cx='{cx(i) + off + jit:.1f}' cy='{y(p[1]):.1f}' r=4 />")
-            marks.append(f"<g style='fill:{cols[k % 4]}'>" + "".join(g) + "</g>")
+            marks.append(f"<g style='stroke:var(--ink);{cols[k % 4]}' stroke-width=1.2>" + "".join(g) + "</g>")
         xl = [f"<text x='{cx(i):.1f}' y='{Y0 + H + 16}'>{esc(short(t, max(4, int(bw // cw))))}</text>" for i, t in enumerate(cats)]
     named = len(ser) > 1 and any(x["name"] for x in ser)
     legend, lx = "", X0
     for k, x in enumerate(ser if named else []):
-        t = short(x["name"] or "", 22)
-        legend += (f"<rect x='{lx:.0f}' y=8 width=10 height=10 style='fill:{cols[k % 4]}' />"
-                   f"<text x='{lx + 14:.0f}' y=17 font-size=11 style='{FILL_INK}'>{esc(t)}</text>")
-        lx += 24 + len(t) * 6.4
+        t = short(x["name"] or "", 18)
+        key = 30 if b["kind"] == "line" else 14          # a line's key is its own dash and dot, a bar's or a dot's its fill
+        legend += ((f"<line x1='{lx:.0f}' x2='{lx + 24:.0f}' y1=13 y2=13 style='stroke:var(--ink)' stroke-width=1.8{dash(k)} />"
+                    f"<circle cx='{lx + 12:.0f}' cy=13 r=3 style='stroke:var(--ink);{cols[k % 4]}' stroke-width=1.2 />") if b["kind"] == "line"
+                   else f"<rect x='{lx:.0f}' y=8 width=10 height=10 style='stroke:var(--ink);{cols[k % 4]}' stroke-width=1.2 />")
+        legend += f"<text x='{lx + key:.0f}' y=17 font-size=13.5 style='{FILL_INK}'>{esc(t)}</text>"
+        lx += key + 16 + len(t) * 7.8
     say = ". ".join(f"{x['name'] or 'values'}: {len(x['points'])} points" for x in ser)
     return (f"<svg class='plot sb-chart' viewBox='0 0 440 268' role=img aria-label='{esc((b['title'] + '. ') if b['title'] else '')}{esc(say)}.'>"
             + (f"<text x='{X0 + W / 2}' y=18 font-size={ft} text-anchor=middle style='{FILL_INK}'>{esc(short(b['title'], 60))}</text>" if b["title"] and not named else "")

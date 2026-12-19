@@ -18,7 +18,7 @@ def rows(name, arm, values, first=0):
 def test_two_arms_are_a_strip_with_the_baseline_first_and_the_first_value_per_seed_standing():
     ms = rows("ece", "anneal", [0.15, 0.14, 0.15]) + rows("ece", "smooth", [0.17, 0.16, 0.18]) + rows("ece", "anneal", [0.01])
     [b] = SHOW.run_charts(ms, TEST)
-    assert b["type"] == "chart" and b["kind"] == "strip" and b["title"] == "ece, lower is better" and b["x_label"] == "arm"
+    assert b["type"] == "chart" and b["kind"] == "strip" and b["title"] == "ece, lower is better" and b["x_label"] == "version"
     pts = b["series"][0]["points"]
     assert [p[0] for p in pts] == ["smooth"] * 3 + ["anneal"] * 3            # the baseline's column, then the arm's
     assert [p[1] for p in pts if p[0] == "anneal"] == [0.15, 0.14, 0.15]       # the late 0.01 for seed 0 doesn't count
@@ -49,7 +49,7 @@ def test_charts_hold_to_the_show_shape_and_a_name_that_reads_as_markup_is_left_t
     assert SHOW.run_charts(rows("<script>", "a", [1, 2]) + rows("<script>", "b", [3, 4])) == []
     arms = [m for k in range(12) for m in rows("acc", f"arm{k}", [k, k + 1])]
     [b] = SHOW.run_charts(arms)
-    assert len({p[0] for p in b["series"][0]["points"]}) == SHOW.RUN_ARMS and b["x_label"] == "arm · 8 of 12 arms"
+    assert len({p[0] for p in b["series"][0]["points"]}) == SHOW.RUN_ARMS and b["x_label"] == "version · 8 of 12 versions"
 
 
 def test_seeds_and_arms_are_read_as_the_gate_reads_them_and_groups_each_count():
@@ -67,11 +67,23 @@ def test_every_arm_keeps_its_share_of_points_and_like_names_stay_apart():
     [b] = SHOW.run_charts(rows("ece", "smooth", [0.1] * 200) + rows("ece", "anneal", [0.2] * 200), TEST)
     pts = b["series"][0]["points"]
     assert [p[0] for p in pts].count("smooth") == [p[0] for p in pts].count("anneal") == SHOW.POINTS_MAX // 2
-    assert b["x_label"] == "arm · the first 100 values per arm"
+    assert b["x_label"] == "version · the first 100 values per version"
     long = "a-very-long-arm-name-that-goes-on"
     [b] = SHOW.run_charts(rows("m", long + "-1", [1, 2]) + rows("m", long + "-2", [3, 4]) + rows("m", None, [5, 6]) + rows("m", "no arm", [7, 8]))
     cols = list(dict.fromkeys(p[0] for p in b["series"][0]["points"]))
     assert len(cols) == 4 and len(set(cols)) == 4 and all(len(x) <= 24 for x in cols)
+
+
+def test_the_axis_says_version_and_arm_names_read_as_words():
+    # Dec 19 (lab_beddd498f4, ex_1a51ec0e44): the axis said "arm" and a column "own_full"
+    ms = [m for a in ("qwen", "random", "own", "own_full") for m in rows("code_loss", a, [2.03, 2.04, 2.05])]
+    [b] = SHOW.run_charts(ms)
+    assert b["x_label"] == "version"
+    assert list(dict.fromkeys(p[0] for p in b["series"][0]["points"])) == ["qwen", "random", "own", "own full"]
+    [b] = SHOW.run_charts(rows("m", "own_full", [1, 2]) + rows("m", "own full", [3, 4]))
+    assert list(dict.fromkeys(p[0] for p in b["series"][0]["points"])) == ["own full", "own full 2"]    # still two columns
+    one, = SHOW.run_charts(rows("acc", "own_full", [0.8, 0.9, 0.85]))
+    assert one["x_label"] == "seed · own full"
 
 
 def test_numbers_too_close_to_step_through_still_draw():

@@ -213,6 +213,15 @@ class LabError(Exception):
 MACHINES_MAX = 8
 
 
+def ok_by_of(c, hub, r, e) -> str:
+    """Who may approve run e in lab r, by the same rules as approving does: the person whose machine runs it; in the
+    cloud, the head (their account); else the person whose machine the lab runs on; else the head."""
+    rt, ex = r["runtime"], getattr(hub, "experiments", None)
+    return (hub.person_of(c, e["runner"]) if e["runner"] and e["runner"] != "cloud"
+            else r["head"] if e["runner"] == "cloud" or rt == "cloud"
+            else hub.person_of(c, rt) if rt and ex and ex.is_runner(c, rt) else None) or r["head"]
+
+
 def machines_of(r) -> list:
     """The notebook's machines, its default first: "cloud" (the head's Modal account) and the head's own computers. Runs
     that don't name one go to whichever is free (experiments.place). A notebook from before there could be several has
@@ -797,12 +806,7 @@ class Labs:
                 if newest[keys[e["id"]]] != e["id"]:
                     continue
                 older = sum(1 for o in waiting if o["id"] != e["id"] and keys[o["id"]] == keys[e["id"]])
-                # who may approve it, by the same rules as approving does: the person whose machine runs it; in the cloud,
-                # the head (their account); else the person whose machine the lab runs on; else the head
-                rt, ex = r["runtime"], getattr(hub, "experiments", None)
-                ok_by = (hub.person_of(c, e["runner"]) if e["runner"] and e["runner"] != "cloud"
-                         else r["head"] if e["runner"] == "cloud" or rt == "cloud"
-                         else hub.person_of(c, rt) if rt and ex and ex.is_runner(c, rt) else None) or r["head"]
+                ok_by = ok_by_of(c, hub, r, e)
                 out.append({"kind": "approval", "who": e["proposed_by"], "run": e["id"], "fix": "approve", "by": ok_by, "at": e["created"],
                             "text": f"“{gist(e['title'])}” waits for {ok_by}'s OK to run." + self._calls(e)
                             + (f" Its {older} earlier version{'s' if older > 1 else ''} go{'' if older > 1 else 'es'} with it." if older else "")})

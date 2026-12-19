@@ -11,8 +11,11 @@ Approve-style replies ("go ahead", "approve": talk.go_ahead) aren't questions. A
 Needs you, except one the agent went ahead without (talk.close_asks): that one is here too, so the person can still
 answer it, and the answer reaches the agent as a correction.
 
-Read state is the person's own (question_seen): an answer that came after they last opened that question is new. The
-first read of the list marks the line everything before it counts from, so nothing old shows as new.
+Read state is the person's own (question_seen): an answer that came after they last opened that question is new, unless
+they wrote on its task since (they read it there). Opening Your questions marks every answer read (key "all"), so the
+count in the top bar is what came since they last looked, never everything ever answered. The first read of the list
+marks the line everything before it counts from, so nothing old shows as new. One result that answers several notes is
+one new answer.
 
 Only for the app (GET /labs/{id}/questions): agents never get this list. One notebook only: a subnotebook is its own.
 A blind step hides the others' work here as it does in the notebook (labs.blind_hidden).
@@ -106,6 +109,9 @@ class Questions:
             def put(item):
                 out.append(item)
 
+            def read(key, rows):                      # when they last opened it, or last wrote on its task: read since then
+                return max([seen.get(key, since)] + [r["at"] for r in rows if r["by"] == me and r["kind"] in ("note", "answer")])
+
             # (a) the person's notes on tasks: a reply on a cell, a send-back. A note carried to another task with the work
             # (tasks.move) is said once, where the work went
             for n, rows in said.items():
@@ -119,7 +125,8 @@ class Questions:
                     if k in kept:
                         out.remove(kept[k])
                     w = follow(t)
-                    x = self.one(w, rows if w is t else said.get(w["id"], []), r["at"], r["id"], chain, runs, fol, seen.get(f"n{r['id']}", since), now)
+                    ws = rows if w is t else said.get(w["id"], [])
+                    x = self.one(w, ws, r["at"], r["id"], chain, runs, fol, read(f"n{r['id']}", ws), now)
                     x.update(key=f"n{r['id']}", kind="note", text=clip(r["text"], TEXT_MAX), at=r["at"], read=r["delivered"],
                              on=clip(t["what"], 140))
                     kept[k] = x
@@ -134,7 +141,8 @@ class Questions:
                 if any(r["kind"] == "note" and r["by"] == me and (r["effect"] or "").startswith("from ") for r in rows):
                     continue                           # given on with a note from another task: the note is the question
                 w = follow(t)
-                x = self.one(w, rows if w is t else said.get(w["id"], []), t["created"], None, chain, runs, fol, seen.get(f"t{t['id']}", since), now)
+                ws = rows if w is t else said.get(w["id"], [])
+                x = self.one(w, ws, t["created"], None, chain, runs, fol, read(f"t{t['id']}", ws), now)
                 x.update(key=f"t{t['id']}", kind="given", text=clip(t["what"], TEXT_MAX), at=t["created"], read=t["started"], on=None)
                 put(x)
             # (c) changes the person asked for to the notebook's report (report.py): their words and the sentences they noted,
@@ -173,7 +181,8 @@ class Questions:
         out.sort(key=lambda x: -(x["at"] or 0))
         for x in out:
             x["seen"] = seen.get(x["key"])
-        return {"items": out, "new": sum(1 for x in out if x["state"] == "new"), "total": len(out),
+        fresh = {(x["answer"]["by"], x["answer"]["at"]) if x.get("answer") else x["key"] for x in out if x["state"] == "new"}
+        return {"items": out, "new": len(fresh), "total": len(out),
                 "waiting": sum(1 for x in out if x["state"] in WAITING)}
 
     def one(self, t, rows, at: float, note: Optional[int], chain, runs, fol, seen_at: float, now: float) -> dict:
@@ -227,14 +236,17 @@ class Questions:
                 "task": n, "cell": f"t{n}", "status": t["status"]}
 
     def seen(self, me: str, lab_ref, key: str) -> dict:
+        """You opened this question (key n12, t4, a7), or Your questions itself (key "all": every answer read)."""
         hub = self.hub
-        if not re.fullmatch(r"[nta]\d{1,12}", key):
-            raise HTTPException(400, "key: a question's key, like n12.")
+        if not re.fullmatch(r"[nta]\d{1,12}|all", key):
+            raise HTTPException(400, "key: a question's key, like n12, or all.")
         with hub.store.tx() as c:
             lab = hub.labs.find(c, me, lab_ref)
             at = hub.now()
+            if key == "all":
+                c.execute("UPDATE question_seen SET at=? WHERE person=? AND lab=?", (at, me, lab["id"]))
             c.execute("INSERT INTO question_seen(person,lab,key,at) VALUES (?,?,?,?) ON CONFLICT(person,lab,key) DO UPDATE SET at=excluded.at",
-                      (me, lab["id"], key, at))
+                      (me, lab["id"], "*" if key == "all" else key, at))
         return {"key": key, "seen": at}
 
 

@@ -111,7 +111,7 @@ def opened(b, port, kob, lab, width=1440):
 def test_your_questions_opens_holds_the_page_still_and_goes_to_the_cell(served):
     b, port, kob, lab, m = served
     pg, errors = opened(b, port, kob, lab)
-    assert "1 new answer" in pg.text_content('[data-k="your-questions"]')
+    assert pg.text_content('[data-k="your-questions"]') == "1 answer to your questions"
     pg.evaluate("window.scrollTo(0, 400)")
     y = pg.evaluate("window.scrollY")
     pg.click('[data-k="your-questions"]')
@@ -141,6 +141,6 @@ def test_your_questions_opens_holds_the_page_still_and_goes_to_the_cell(served):
     until(pg, f"(() => {{ const r = document.getElementById('c-t{m}'); if (!r) return false; const b = r.getBoundingClientRect();"
                          " return b.top < innerHeight && b.bottom > 0; })()")
     assert pg.evaluate("getComputedStyle(document.documentElement).overflow") != "hidden"   # the page scrolls again
-    until(pg, "!/new answer/.test(document.querySelector('[data-k=\"your-questions\"]').textContent)")   # read now
+    until(pg, "!document.querySelector('[data-k=\"your-questions\"]')")       # read now: nothing unread, so it isn't in the bar
     assert not errors, errors
     pg.close()
