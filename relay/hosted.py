@@ -41,7 +41,7 @@ STUCK_WORDS = ("Stuck is for a real blocker only: finish stuck with `ask`, the o
                "isn't stuck: finish it normally and say what's next. When something is merely unclear, pick a sensible default "
                "and propose it with an Approve button (ask_person, or show with choices) first. ")
 RESULT_WORDS = ("Write `result` for the person: the answer first in one plain sentence, at most 3 short points, no IDs or "
-                "internal codes, no unexplained jargon, and end with \"Next:\" or \"Needs from you:\".")
+                "internal codes, no unexplained jargon, and end with \"Next:\" or \"Needs from you:\". " + SHOW.SHOW_RESULTS)
 
 PROVIDERS = {
     "claude": {"label": "Claude", "company": "Anthropic", "host": "api.anthropic.com", "key": "ai-claude",
@@ -2436,7 +2436,7 @@ class Hosted:
                 "How to work: do your task, using the tools you have (search what the lab already knows first, read its files when "
                 f"they matter). {web_line}Cite where every claim comes from (a lab quote, a file, a run); mark guesses "
                 "as guesses. Write your result by the writing rules in your briefing: the answer first in one plain sentence, at most 3 "
-                "short points, no IDs, end with Next: or Needs from you:. " + NARRATE.RULE + " " + CHAIN.RULE + " " + CHAIN.TALK_RULE + " When you're done, call finish_task once with the "
+                "short points, no IDs, end with Next: or Needs from you:. " + SHOW.SHOW_RESULTS + " " + NARRATE.RULE + " " + CHAIN.RULE + " " + CHAIN.TALK_RULE + " When you're done, call finish_task once with the "
                 "result; for a check, give a verdict. If you can't do it, call finish_task with stuck and say why. Hand on work only "
                 "when the step needs it.")
 

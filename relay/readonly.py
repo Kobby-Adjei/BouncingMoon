@@ -701,7 +701,7 @@ class Page:
         head = self.from_line(c)
         rr = c.get("rerun")
         mark = self.star() if rr and rr["status"] == "running" else self.cross(f"exit code {c['exit_code']}") if failed else self.tick(c.get("seconds"))
-        body = (self.code_box(c["code"], c["by"], head) + self.output(c.get("stdout"))
+        body = (self.code_box(c["code"], c["by"], head) + run_charts_html(c) + self.output(c.get("stdout"))
                 + (self.output(c.get("stderr"), "errtext") if failed or not (c.get("stdout") or "").strip() else ""))
         if rr and rr["status"] != "running":
             body += (f"<div class=checks><span>{self.m('pass' if rr['same'] else 'fail')} "
@@ -727,7 +727,7 @@ class Page:
         live = ""
         if going and not (c.get("log") or "").strip():
             live = f"<div class=live role=status><span class=spin aria-hidden=true>●</span><span>{'Waiting for the machine…' if c['status'] == 'approved' else 'Running…'}</span></div>"
-        body = (self.code_box(c["code"], c["by"], head) + keys + facts + live + self.output(c.get("log"))
+        body = (self.code_box(c["code"], c["by"], head) + keys + facts + live + run_charts_html(c) + self.output(c.get("log"))
                 + (f"<pre class='out wrap errtext'>{esc(c['error'])}</pre>" if c.get("error") and not going else ""))
         return self.cell(c["id"], body + self.versions(c), "", n, mark)
 
@@ -1509,6 +1509,12 @@ def show_scatter(b: dict) -> str:
                        + (f"<td>{at(p['x2'], p['y2'])}</td>" if paired else "") + "</tr>" for i, p in enumerate(pts)) + "</table>")
     return (f"<div class='sb sb-fig sb-wide sb-scatterbox' role=figure aria-label='{esc(say)}'>{fig_head(b.get('title'), legend)}"
             + "<div class=sb-plane>" + "".join(out) + "</div>" + (f"<p class=sb-cap>{esc(b['caption'])}</p>" if b.get("caption") else "") + table + "</div>")
+
+
+def run_charts_html(c: dict) -> str:
+    """The hub's own charts of a run's METRIC lines (show.run_charts), as the app draws them, all of them: nothing here opens."""
+    return ("<div class=runcharts>" + "".join(f"<div class='sb sb-chartbox'>{show_chart(b)}</div>" for b in c["charts"]) + "</div>"
+            if c.get("charts") else "")
 
 
 def show_block(b: dict, page=None) -> str:

@@ -621,6 +621,15 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
     tick("order")
     tree = lineage_view(shown, ideas, labels, task_rows, seeds, measured)
     tick("lineage")
+    from .show import run_charts                     # each run's METRIC lines, charted by the hub itself: no agent draws them
+    tests = {o["id"]: o.get("test") for o in ideas}
+    for x in shown:
+        for v in [x, *(x.get("versions") or [])] if x["kind"] in ("run", "experiment") else []:
+            if measured.get(v["ref"]):
+                charts = run_charts(measured[v["ref"]], tests.get(v.get("idea")))
+                if charts:
+                    v["charts"] = charts
+    tick("charts")
     for x in shown:                                  # a run on a question of the chain is exploring: it counts toward no verdict
         if x["kind"] in ("run", "experiment") and x.get("task") in exploring and not x.get("idea"):
             x["explore"] = True

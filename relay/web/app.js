@@ -5070,6 +5070,18 @@ function errLine(text, err) {
   const e = [...ls].reverse().find((l) => /^[\w.]*(Error|Exception|Interrupt|Exit)\b/.test(l)) || String(err || "").trim().split("\n")[0] || ls[ls.length - 1] || "";
   return short(e.replace(TMP_PATH, ""), 160);
 }
+// the hub's own charts of a run's METRIC lines (show.py run_charts): one per metric, the idea's metric first, drawn as an
+// agent's chart is. Two sit side by side under the table; the others wait behind one press, so the cell stays short
+const CHARTS_SHOWN = 2;
+function runCharts(c) {
+  const all = c.charts || [];
+  if (!all.length) return null;
+  const k = "rcharts-" + c.id, open = ui.open.has(k), extra = all.length - CHARTS_SHOWN;
+  const box = h("div", { class: "runcharts", "data-k": k }, ...(open ? all : all.slice(0, CHARTS_SHOWN)).map((b) => h("div", { class: "sb sb-chartbox" }, showChart(b))));
+  const more = extra > 0 ? h("button", { class: "link", type: "button", "data-k": k + "-more", "aria-expanded": String(open),
+    onclick: () => { open ? ui.open.delete(k) : ui.open.add(k); draw(); } }, open ? "Fewer charts" : plural(extra, "more chart")) : null;
+  return { box, more };
+}
 function runResult(c, { out, err, code, ok, word, failed }) {
   const n = c.narration, said = n && n.outcome_given ? n.outcome : null;
   const all = [c.kept, out].filter(Boolean).join("\n");        // kept: the result lines of a printout too long to carry whole (notebook.py)
@@ -5082,11 +5094,14 @@ function runResult(c, { out, err, code, ok, word, failed }) {
   const nLines = printed ? printed.split("\n").length : 0;
   const kc = "rcode-" + c.id, ko = "rout-" + c.id, oc = ui.open.has(kc), oo = ui.open.has(ko);
   const tone = failed ? "fail" : ok ? "ok" : "dim";
+  const ch = runCharts(c);
   return [h("div", { class: "runres", "data-lift": "", "data-k": "runres-" + c.id },
     h("p", { class: "rhead" }, h("span", { class: "rdot " + tone, "aria-hidden": "true" }), h("span", null, ...tidy(head))),
     mt ? mt.table : null,
     cap ? h("p", { class: "rcap" }, ...tidy(cap)) : null,
+    ch ? ch.box : null,
     h("div", { class: "rlinks" },
+      ch ? ch.more : null,
       code ? h("button", { class: "link", type: "button", "data-k": kc, "aria-expanded": String(oc), onclick: () => { oc ? ui.open.delete(kc) : ui.open.add(kc); draw(); } }, oc ? "Hide the code" : "Code") : null,
       nLines ? h("button", { class: "link", type: "button", "data-k": ko, "aria-expanded": String(oo), onclick: () => { oo ? ui.open.delete(ko) : ui.open.add(ko); draw(); } }, oo ? "Hide the printout" : `Printout (${plural(nLines, "line")})`) : null)),
     oc ? h("div", { "data-lift": "", class: "runopen" }, ...codeBox(code, c.by, c.id, null, 400)) : null,

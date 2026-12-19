@@ -492,6 +492,71 @@ def validate(blocks) -> list:
     return out
 
 
+# ------------------------------------------------------------------ the hub's own charts of a run's numbers
+# A run's METRIC lines, as the hub recorded them (hypotheses.record_metrics), drawn on its cell with no agent's help: one
+# small chart per metric, the idea's declared metric first. Each is an ordinary chart block, checked by block() like any
+# an agent sends, so the app and the shared page draw it as they draw one (showChart, readonly.show_chart).
+RUN_CHARTS = 4                           # charts on one run's cell; the rest of its numbers stay in its table
+RUN_ARMS = 8                             # arms (columns) in one chart
+SHOW_RESULTS = ("Show results as a chart, a table or a metric with `show`, not as prose or a picture file nobody opens: the "
+                "hub already charts each run's METRIC lines on its cell, so show what those don't (runs side by side, a summary).")
+
+
+def _label(v, n: int = 24) -> str:
+    v = str(v)
+    return v if len(v) <= n else v[:n - 1] + "…"
+
+
+def run_charts(rows: list, test: Optional[dict] = None, cap: int = RUN_CHARTS) -> list:
+    """The charts of one run's numbers, at most `cap`: rows are {name, value, seed, arm} in the order printed. The first value
+    per (arm, seed) stands, as the gates count it. Two or more arms: a strip, one column per arm and a dot per seed (the
+    declared test's baseline, then its arm, first). One arm, every value with its own seed: a strip with a column per
+    seed. Else a line in the order printed. One value alone is no chart: the run's table has it."""
+    by = {}
+    for m in rows or []:
+        if m.get("name") and isinstance(m.get("value"), (int, float)):
+            by.setdefault(m["name"], []).append(m)
+    names = list(by)
+    if test and test.get("metric") in by:
+        names.remove(test["metric"])
+        names.insert(0, test["metric"])
+    out = []
+    for name in names:
+        if len(out) >= cap:
+            break
+        seen, ms = set(), []
+        for m in by[name]:
+            k = (m.get("arm") or "", m.get("seed"))
+            if m.get("seed") is not None and k in seen:
+                continue
+            seen.add(k)
+            ms.append(m)
+        if len(ms) < 2:
+            continue
+        declared = bool(test and test.get("metric") == name)
+        arms = list(dict.fromkeys(m.get("arm") or "" for m in ms))
+        if declared:
+            first = [a for a in (test.get("baseline"), test.get("arm")) if a in arms]
+            arms = first + [a for a in arms if a not in first]
+        seeds = [m.get("seed") for m in ms]
+        if len(arms) > 1:
+            arms = arms[:RUN_ARMS]
+            pts = [[_label(m.get("arm") or "no arm"), m["value"]] for a in arms for m in ms if (m.get("arm") or "") == a][:POINTS_MAX]
+            b = {"type": "chart", "kind": "strip", "x_label": "arm", "series": [{"points": pts}]}
+        elif all(s is not None for s in seeds) and len(set(seeds)) == len(seeds) <= 24:
+            b = {"type": "chart", "kind": "strip", "x_label": "seed" + (f" · arm {_label(arms[0], 40)}" if arms[0] else ""),
+                 "series": [{"points": [[_label(m["seed"]), m["value"]] for m in ms]}]}
+        else:
+            b = {"type": "chart", "kind": "line", "x_label": "in the order printed" + (f" · arm {_label(arms[0], 30)}" if arms[0] else ""),
+                 "series": [{"points": [[i + 1, m["value"]] for i, m in enumerate(ms[:POINTS_MAX])]}]}
+        b["title"] = _label(name, 80) + ((", higher is better" if test.get("higher", True) else ", lower is better") if declared else "")
+        try:
+            out.append(block(b, 0))
+        except ShowError:                      # a name or a number a chart can't carry: the table still has it
+            continue
+    return out
+
+
 def public(blocks: list) -> list:
     """What the shared read-only page draws: the blocks that need no click."""
     return [b for b in blocks if b["type"] not in INTERACTIVE]
