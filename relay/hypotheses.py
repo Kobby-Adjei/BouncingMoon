@@ -79,7 +79,10 @@ PRETEND_BAR = re.compile(r"(?i)bar(?:[\s_]+|-)?([+-]?\d+(?:\.\d+)?)%?")    # bar
 # receipt names its version, and a new one would make every receipt already issued fail to verify. 1: a grouped test's line
 # without group= can't count; no run prints more groups than recordings it read; every data format goes through the data
 # gate; a test declared after a linked task saw a result can't pass; a file written in the lab can't back an idea as a source
-GATE_RULES = "1"
+# 2: a run counts only when it was linked before it ran (proposed for a task testing the idea, or linked to it: named at
+# proposal, measured by its locked test, counted by the head); citing a run in a claim adds no numbers; a pilot's and a
+# question chain's runs (exploring) never count
+GATE_RULES = "2"
 RIVAL_RULE = "5"             # the rival gate's rule alone: 2 = every counted run needs a rival who opened it (or, on the
                              # own-server branch, every task that backs it needs its own check); 3 = and each replication
                              # the test needs, a runner is a producer, a citation isn't, checks are listed; 4 = both 2s;
@@ -1102,8 +1105,10 @@ class Hypotheses:
 
     def test_rows(self, c, r, tasks: list, run_refs: list) -> list:
         """The numbers a declared test may use: recorded after the test was declared, by any task linked to the hypothesis
-        (whatever it concluded: a losing run can't be dropped by calling it inconclusive) or by the runs they cite, in
-        the order they were recorded."""
+        (whatever it concluded: a losing run can't be dropped by calling it inconclusive) or by the runs linked to it
+        before they ran (run_refs: hypothesis_runs with no task), in the order they were recorded. Never a pilot's (its
+        proposer said its numbers count toward nothing), nor a run of a question chain's task (exploring, chain.py)
+        unless that task was itself given to test this idea."""
         since = r["declared_at"] if "declared_at" in r.keys() and r["declared_at"] is not None else 0
         q, args = [], []
         if tasks:
@@ -1120,6 +1125,15 @@ class Hypotheses:
             early = {x["id"] for x in c.execute("SELECT id FROM experiments WHERE created<=? AND (started IS NULL OR started<=?)",
                                                 (since, since))}
             rows = [m for m in rows if m["run"] not in early]
+        has = lambda t: c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (t,)).fetchone()
+        if rows and has("experiments") and "pilot" in {x["name"] for x in c.execute("PRAGMA table_info(experiments)")}:
+            ids = sorted({m["run"] for m in rows if m["run"]})
+            pilots = {x["id"] for x in c.execute(f"SELECT id FROM experiments WHERE pilot=1 AND id IN ({','.join('?' * len(ids))})", ids)} if ids else set()
+            rows = [m for m in rows if m["run"] not in pilots]
+        if rows and has("questions"):
+            from .chain import Chain
+            exploring = Chain.task_set(c, r["lab"]) - set(tasks)   # a task given to test it stays its, even if a question took it in later
+            rows = [m for m in rows if m["task"] not in exploring]
         return rows
 
     def for_agent(self, c, lab_id: str) -> list:
@@ -1316,7 +1330,10 @@ class Hypotheses:
         failed = [why for ref in run_refs if prov for why in [prov.run_failed(c, ref)] if why]
         declared = r["metric"] if "metric" in r.keys() else None
         if declared:
-            every = sorted({x["run"] for x in c.execute("SELECT run FROM hypothesis_runs WHERE hypothesis=?", (r["id"],))})
+            # only runs linked to it before they ran (no task: link_run). A run a linked task cites (a row with its task)
+            # stays remembered for the rival gate and the receipt, but adds no numbers: a reading task could otherwise cite
+            # a run it had already seen win (an exploring one, or any other) and turn a loss into a pass
+            every = sorted({x["run"] for x in c.execute("SELECT run FROM hypothesis_runs WHERE hypothesis=? AND task IS NULL", (r["id"],))})
             rows = self.test_rows(c, r, [t["id"] for t in linked], every)
             planned = r["seeds"] if "seeds" in r.keys() and r["seeds"] else None     # None: declared before seed plans: every seed
             d = directed_test(rows, r["arm"], r["baseline"], bool(r["higher"]), planned, fixed_bar(r))

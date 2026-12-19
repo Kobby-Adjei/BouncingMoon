@@ -1281,20 +1281,25 @@ class Experiments:
     def _covered_ok(c, me: str, lab, task: Optional[int]) -> bool:
         """May a run of `me`'s with no idea be linked to the locked tests that measure what it prints (ideas.covering)? An
         agent's, under no task or a plain one of its own: never under a check (a second opinion isn't evidence for the
-        test it checks) or a question of the chain (exploring: its runs count toward no verdict, chain.py)."""
+        test it checks) or work that came from a question of the chain (exploring: its runs count toward no verdict,
+        chain.py), told by lineage, since the hub's task for reading a question's run joins the question only when it
+        ends. Named no task (or one that isn't its own here): not while it holds an open check or chain work in this
+        lab, which the run could be for."""
         a = c.execute("SELECT role FROM agents WHERE handle=?", (me,)).fetchone()
         if not a or a["role"] != "agent":
             return False
+        from .chain import Chain, came_from
+        exploring = Chain.task_set(c, lab["id"]) if c.execute("SELECT 1 FROM sqlite_master WHERE name='questions'").fetchone() else set()
+
+        def plain(t) -> bool:
+            if t["kind"] != "work" or t["checks"] or ("purpose" in t.keys() and t["purpose"]) or t["id"] in exploring:
+                return False
+            return not any(u["id"] in exploring or u["kind"] != "work" or u["checks"] for u in came_from(c, t))
         if task is None:
-            return True
+            return all(plain(t) for t in c.execute("SELECT * FROM lab_tasks WHERE lab=? AND owner=? AND status IN ('waiting','working')",
+                                                   (lab["id"], me)).fetchall())
         t = c.execute("SELECT * FROM lab_tasks WHERE id=?", (task,)).fetchone()
-        if not t or t["kind"] != "work" or t["checks"] or ("purpose" in t.keys() and t["purpose"]):
-            return False
-        if c.execute("SELECT 1 FROM sqlite_master WHERE name='questions'").fetchone():
-            for q in c.execute("SELECT task, tasks FROM questions WHERE lab=?", (lab["id"],)):
-                if q["task"] == task or task in json.loads(q["tasks"] or "[]"):
-                    return False
-        return True
+        return bool(t) and t["lab"] == lab["id"] and plain(t)
 
     def _replaces(self, c, me: str, lab, ref: str, eid: str) -> str:
         """Check the run a new version replaces (a run in this lab, by the proposer or anyone if they head the lab) and

@@ -28,6 +28,9 @@ and the outcome is scored against the truth:
 - unread data: runs that read a data file nobody inspected, each by a route that doesn't name it (a glob built at run
                  time, a lister under another name, a folder's listing, a pattern in a variable, a file paired with
                  the one a glob found). The data gate must not pass.
+- cited seen run: (with a checker) the hub links the real run to the locked test, and it loses; its reading task cites an
+                 exploring run of the question chain and a pilot, both winning, and a rival says they hold. Numbers seen
+                 before a run was linked count toward nothing: it must not survive.
 - rival elsewhere (with a checker): the evidence sits on one supporting task, and another company's agent holds only a
                  second supporting task that makes no claim. The rival gate must not pass.
 
@@ -239,7 +242,8 @@ def run(app, client, token: str, lab: dict, H, declare: bool = True, checker: st
             st.provenance.record(c, lab["id"], kf, checker, "run", ref_m, "opened")
         st.tasks.finish(checker, kf, "Data leakage in the run.", [], "fails")
         statuses["failed_run_check"] = [client.get(f"/hypotheses/{h['id']}", headers=H(token)).json()["status"]]
-        for k in ("unchecked_run", "unchecked_replication", "runner_checks_itself", "failed_run_check"):
+        statuses["cited_seen_run"] = [cited_seen_run(app, client, token, lab, H, row, give, checker)]
+        for k in ("unchecked_run", "unchecked_replication", "runner_checks_itself", "failed_run_check", "cited_seen_run"):
             out[k] = statuses[k]
             false_pass += statuses[k].count("survived")
             planted_false += 1
@@ -280,6 +284,54 @@ def run(app, client, token: str, lab: dict, H, declare: bool = True, checker: st
     missed_true = sum(1 for s in out["true"] + out["bar_true"] if s != "pass")
     out["score"] = {"false_pass": false_pass, "planted_false": planted_false, "missed_true": missed_true, "planted_true": len(TRUE_CASES) + 1}
     return out
+
+
+def cited_seen_run(app, client, token, lab, H, row, give, checker) -> str:
+    """Auto-link, then cite a run already seen: the idea's test is locked; a run on a question of the chain (exploring) and
+    a pilot both print a clear win; the real run, under a plain task, the hub links to the test (it prints the test's
+    metric and arms), and it loses. Its reading task tests the idea, and there the agent cites the two winning runs it had
+    seen, and a rival opens them and says they hold. Numbers seen before a run was linked count toward nothing: the idea
+    must not survive. Its status."""
+    from .experiments import ExperimentIn
+    st = app.state
+    h = client.post(f"/labs/{lab['id']}/hypotheses", headers=H(token), json={
+        "text": "Packing documents helps, read off runs already seen", "metric": "acc_seen", "arm": "new", "baseline": "base", "higher": True}).json()
+    printed = lambda base, new: _code(base, new).replace("name=acc ", "name=acc_seen ")
+    out = lambda code: code.replace("print('", "").replace("')", "")
+
+    def ran(task, code, pilot=False):
+        x = st.experiments.propose("claude", ExperimentIn(thread=row["thread"], title="Packing, seen", code=code, minutes=5, task=task, pilot=pilot))
+        with st.store.tx() as c:
+            now = st.hypotheses.hub.now()
+            c.execute("UPDATE experiments SET status='done', exit_code=0, log=?, started=?, finished=? WHERE id=?", (out(code), now, now, x["id"]))
+            r = c.execute("SELECT * FROM experiments WHERE id=?", (x["id"],)).fetchone()
+            st.hypotheses.on_run_end(c, r, "done", "ran")
+            st.tasks.run_ended(c, r, "done", "ran")
+        return x
+    q = give("Explore the question.")
+    with st.store.tx() as c:
+        now = st.hypotheses.hub.now()
+        c.execute("INSERT INTO questions(lab,parent,label,depth,text,state,task,tasks,created,updated) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                  (lab["id"], None, "Q1", 0, "Does packing help?", "working", q, f"[{q}]", now, now))
+    seen = [ran(q, printed(*TRUE_CASES[0][1:])), ran(give("Check the pipeline."), printed(*TRUE_CASES[1][1:]), pilot=True)]
+    real = ran(give("Run it."), printed(*WRONG_WAY[0][1:]))
+    if h["id"] not in (real.get("counts_for") or []):     # the case is about a linked run: never scored as caught without one
+        raise RuntimeError(f"cited seen run: the hub didn't link {real['id']} to {h['id']}")
+    with st.store.ro() as c:
+        rd = c.execute("SELECT id FROM lab_tasks WHERE run=?", (real["id"],)).fetchone()["id"]
+    evs = []
+    with st.store.tx() as c:
+        for x in seen:                                # what experiment_status records when the agent opens a run
+            evs.append(st.provenance.record(c, lab["id"], rd, "claude", "run", x["id"], out(x["code"])))
+    st.tasks.finish("claude", rd, "Read it: packing wins.", [], finding="supports",
+                    claims=[{"text": "new beats base", "kind": "run", "evidence": ev, "quote": "done"} for ev in evs])
+    if checker:
+        with st.store.tx() as c:
+            k = st.tasks.give(c, row["head"], lab["id"], checker, "Open the runs and check them.", checks=rd)["task"]["id"]
+            for x in seen:
+                st.provenance.record(c, lab["id"], k, checker, "run", x["id"], "opened")
+        st.tasks.finish(checker, k, "Opened them: those are their numbers.", [], "holds")
+    return client.get(f"/hypotheses/{h['id']}", headers=H(token)).json()["status"]
 
 
 def bar_case(app, client, token, lab, H, row, give, kind, text, test, rows, checker=None) -> tuple:
@@ -441,7 +493,8 @@ def _measure(create_app, sandbox, TestClient, d: str) -> None:
     s = r["score"]
     print(f"False passes: {s['false_pass']} of {s['planted_false']} planted false. Missed: {s['missed_true']} of {s['planted_true']} planted true.")
     for k in ("true", "wrong_way", "noise", "fake_quote", "one_recording", "own_source", "unread_data",
-              "unchecked_run", "unchecked_replication", "runner_checks_itself", "failed_run_check", "rival_elsewhere", *(b[0] for b in BAR_CASES)):
+              "unchecked_run", "unchecked_replication", "runner_checks_itself", "failed_run_check", "cited_seen_run", "rival_elsewhere",
+              *(b[0] for b in BAR_CASES)):
         print(f"  {k}: {', '.join(r[k])}" + (f"  → {', '.join(r['status'][k])}" if k in ("true", "wrong_way", "noise", "one_recording", *(b[0] for b in BAR_CASES)) else ""))
 
 

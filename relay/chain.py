@@ -293,7 +293,8 @@ class Chain:
     def of_task(self, c, n: int):
         return c.execute("SELECT * FROM questions WHERE task=? ORDER BY id DESC LIMIT 1", (n,)).fetchone()
 
-    def task_set(self, c, lab_id: str) -> set:
+    @staticmethod
+    def task_set(c, lab_id: str) -> set:
         """Every task that worked on a question in this lab: their runs are exploring."""
         out = set()
         for r in c.execute("SELECT task, tasks FROM questions WHERE lab=?", (lab_id,)):

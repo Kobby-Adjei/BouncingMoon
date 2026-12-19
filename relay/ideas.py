@@ -619,7 +619,7 @@ def superseded(c, lab_id: str, run: str, metric: Optional[str]) -> Optional[str]
     """A test the hub drafted from a run that already ran, and the work moved on since: a later version or variant of the
     run, a later run in the same task, its task closed, or a test locked since on the same metric. Then "lock the drafted
     test, then run it again" is yesterday's advice: the draft stays a cell, and leaves Needs you. What moved on, in
-    words, or None (a run still waiting for its OK is never moot: locking its draft is how it runs)."""
+    words, or None (a run that hasn't started is never moot: locking its draft is how its numbers count)."""
     def has(t):
         return bool(c.execute("SELECT 1 FROM sqlite_master WHERE name=?", (t,)).fetchone())
     if run.startswith("code_run:"):
@@ -634,10 +634,10 @@ def superseded(c, lab_id: str, run: str, metric: Optional[str]) -> Optional[str]
         if not x:
             return None
         status, task, created = x["status"], x["task"], x["created"]
-        if status == "proposed":
-            return None
         if status in ("declined", "superseded"):
             return "That run was declined" if status == "declined" else "A newer version of that run took its place"
+        if status in ("proposed", "approved"):
+            return None                               # it hasn't started: approved, it still runs, its draft locked first
         k = x.keys()
         newer = c.execute("SELECT 1 FROM experiments WHERE replaces=? OR from_run=?" if "from_run" in k else "SELECT 1 FROM experiments WHERE replaces=?",
                           (run, run) if "from_run" in k else (run,)).fetchone() if "replaces" in k else None
@@ -1251,16 +1251,26 @@ class Ideas:
         code_loss_10x" beside the locked "qwen beats own on code_loss_10x", for the run that locked test was for)."""
         if not c.execute("SELECT 1 FROM sqlite_master WHERE name='hypotheses'").fetchone():
             return []
-        metrics, arms = names_in(code, output)
+        metrics, _ = names_in(code, output)
         if not metrics:
             return []
+        from .hypotheses import parse_metrics
+        printed = parse_metrics(output or "")
+        _, f_arms, f_per = metric_names(code)
+
+        def arms_on(metric):                          # only the arms printed on that metric: a run comparing qwen with
+            seen = {m["arm"] for m in printed if m["name"] == metric and m.get("arm")}     # random that prints `own` on
+            seen |= set(literal_arms(code, metric)) | set(f_per.get(metric, []))           # another metric doesn't test qwen
+            if len(metrics) == 1:                     # against own. One metric only: every arm it prints is on that one
+                seen |= set(metric_line_arms(code)) | set(f_arms)
+            return seen
         out = []
         q = ",".join("?" * len(metrics))
         for h in c.execute(f"SELECT * FROM hypotheses WHERE lab=? AND status IN ('untested','testing') AND declared_at IS NOT NULL "
                            f"AND metric IN ({q}) ORDER BY declared_at", (lab["id"], *metrics)).fetchall():
             if c.execute("SELECT 1 FROM hypotheses WHERE from_idea=? AND status!='withdrawn'", (h["id"],)).fetchone():
                 continue                              # a newer idea refines it: that one is the test now
-            seen = set(arms) | set(literal_arms(code, h["metric"]))
+            seen = arms_on(h["metric"])
             fixed = "pass_bar" in h.keys() and h["pass_bar"] is not None
             if h["arm"] and h["arm"] in seen and (fixed or (h["baseline"] and h["baseline"] in seen)):
                 out.append(h["id"])

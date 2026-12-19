@@ -24,13 +24,14 @@ def test_with_a_rival_checker_nothing_planted_false_gets_through(board):
     c, app, kobby, labx = board
     _cloud(c, app, kobby, labx)
     r = P.run(app, c, kobby, labx, H, checker="gpt")
-    assert r["score"] == {"false_pass": 0, "planted_false": 29, "missed_true": 0, "planted_true": 4}, r
+    assert r["score"] == {"false_pass": 0, "planted_false": 30, "missed_true": 0, "planted_true": 4}, r
     assert r["bar_true"] == ["pass"] and r["status"]["bar_true"] == ["survived"]          # one arm clears a fixed bar
     assert r["bar_spread"] == r["pretend_arm"] == r["bar_named_arm"] == ["fail"]
     assert r["status"]["true"] == ["survived"] * 3 and r["status"]["wrong_way"] == ["falsified"] * 3
     assert r["rival_elsewhere"] == ["waiting"] and r["status"]["rival_elsewhere"] == ["testing"]   # the wrong task was checked
     assert r["unchecked_run"] == r["unchecked_replication"] == r["runner_checks_itself"] == ["testing"]
     assert r["failed_run_check"] == ["inconclusive"]
+    assert r["cited_seen_run"] == ["inconclusive"]          # the linked run lost; the winning runs it cited were seen first
 
 
 def test_without_a_declared_test_nothing_passes_the_code_gate(board):
@@ -295,14 +296,25 @@ def test_a_check_that_carries_the_losing_numbers_still_counts(board):
     assert x["gates"]["code"]["why"] == "wrong_way" and x["status"] != "survived"
 
 
-def test_a_cited_run_stays_counted_after_its_claim_is_replaced(board):
+def test_a_cited_run_counts_only_if_it_was_linked_before_it_ran(board):
     c, app, kobby, labx = board
     from relay.tests.test_hypotheses import give
     h = _declared(c, kobby, labx, "Warmup helps").json()
     n = give(app, labx["id"], "claude", "Run it.", hypothesis=h["id"])
-    with app.state.store.tx() as cx:                    # an experiment with no task: its numbers are linked only by the citation
+    with app.state.store.tx() as cx:                    # an experiment with no task, linked only by the citation: its numbers
+        app.state.hypotheses.record_metrics(cx, labx["id"], None, "ex_seen", _seeds([58.0, 58.1, 57.9], [61.0, 61.2, 60.8]).replace("print('", "").replace("')", ""))
+        ev = app.state.provenance.record(cx, labx["id"], n, "claude", "run", "ex_seen", "done")      # could have been seen first
+    app.state.tasks.finish("claude", n, "It helps.", [], finding="supports", claims=[{"text": "ran", "kind": "run", "evidence": ev, "quote": "done"}])
+    x = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
+    assert x["gates"]["code"]["state"] != "pass" and x["gates"]["code"]["test"]["runs"] == []
+    with app.state.store.ro() as cx:                    # remembered as cited (the rival gate and the receipt), with its task
+        assert cx.execute("SELECT task FROM hypothesis_runs WHERE hypothesis=? AND run='ex_seen'", (h["id"],)).fetchone()["task"] == n
+    # a run linked to it before it ran (link_run: no task) counts, and stays counted after its claim is replaced
+    with app.state.store.tx() as cx:
+        app.state.hypotheses.link_run(cx, "kobby", app.state.labs.row(cx, labx["id"]), h["id"], "ex_lost")
         app.state.hypotheses.record_metrics(cx, labx["id"], None, "ex_lost", _seeds([61.0, 61.2, 60.8], [58.0, 58.1, 57.9]).replace("print('", "").replace("')", ""))
         ev = app.state.provenance.record(cx, labx["id"], n, "claude", "run", "ex_lost", "done")
+    app.state.tasks.back("kobby", n, "Redo it.")
     app.state.tasks.finish("claude", n, "Unclear.", [], finding="inconclusive", claims=[{"text": "ran", "kind": "run", "evidence": ev, "quote": "done"}])
     assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["gates"]["code"]["why"] == "wrong_way"
     app.state.tasks.back("kobby", n, "Redo it.")
@@ -722,11 +734,11 @@ def test_a_check_of_a_reading_task_moves_every_idea_that_counts_its_run(board):
         rt = cx.execute("SELECT id, hypothesis FROM lab_tasks WHERE run=?", (xid,)).fetchone()
     assert rt["hypothesis"] is None
     app.state.tasks.finish("claude", rt["id"], "It helped.", [], finding="inconclusive")
-    s = give(app, labx["id"], "claude", "Use that run.", hypothesis=h["id"])
+    # the head counts the finished run toward h (proposed after h's test was locked): a link, not a citation, which
+    # counts nothing (GATE_RULES 2)
     with app.state.store.tx() as cx:
-        e = app.state.provenance.record(cx, labx["id"], s, "claude", "run", xid, log)
-    # (inconclusive: a supporting task with claims would need its own rival check, a separate rule)
-    app.state.tasks.finish("claude", s, "It ran.", [], finding="inconclusive", claims=[{"text": "ran", "kind": "run", "evidence": e, "quote": "done"}])
+        app.state.hypotheses.link_run(cx, "kobby", app.state.labs.row(cx, labx["id"]), h["id"], xid)
+        app.state.hypotheses.safe_evaluate(cx, h["id"])
     assert _hyp(c, kobby, h)["status"] != "survived" and _fresh(app, h) == _hyp(c, kobby, h)["status"]
     kr = _open_and_hold(app, labx, rt["id"], xid, "gpt")
     assert _hyp(c, kobby, h)["status"] == "survived" == _fresh(app, h)
@@ -795,7 +807,7 @@ def test_the_command_runs_and_lets_nothing_false_through(capsys, monkeypatch):
     monkeypatch.setattr(P, "sweep", lambda: sweep(seeds=(3,), effects=(0.0,), draws=50))     # the bar's simulation, kept short
     P.main()
     out = capsys.readouterr().out
-    assert "False passes: 0 of 29 planted false. Missed: 0 of 4 planted true." in out, out
+    assert "False passes: 0 of 30 planted false. Missed: 0 of 4 planted true." in out, out
     assert "3 seeds, effect 0 SD" in out
 
 
@@ -867,10 +879,9 @@ def test_a_failing_check_on_a_counted_runs_task_blocks_survival(board):
     assert rt_row["hypothesis"] is None
     rt = rt_row["id"]
     app.state.tasks.finish("claude", rt, "It helped.", [], finding="inconclusive")
-    s2 = give(app, labx["id"], "claude", "Use that run.", hypothesis=h2["id"])
-    with app.state.store.tx() as cx:
-        er = app.state.provenance.record(cx, labx["id"], s2, "claude", "run", xid, log)
-    app.state.tasks.finish("claude", s2, "Cited run.", [], finding="inconclusive", claims=[{"text": "ran", "kind": "run", "evidence": er, "quote": "done"}])
+    with app.state.store.tx() as cx:                 # counted by the head, as above
+        app.state.hypotheses.link_run(cx, "kobby", app.state.labs.row(cx, labx["id"]), h2["id"], xid)
+        app.state.hypotheses.safe_evaluate(cx, h2["id"])
     _open_and_hold(app, labx, rt, xid, "gpt")
     assert _hyp(c, kobby, h2)["status"] == "survived"
     kfr = give(app, labx["id"], "gemini", "Check the reading task.", checks=rt)

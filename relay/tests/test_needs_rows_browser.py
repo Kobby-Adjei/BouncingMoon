@@ -1,6 +1,7 @@
 """Needs you, in Chrome against a hub served here, as the owner saw it on Dec 19 (lab_beddd498f4):
 
 - a run's Approve says which locked test the run counts toward, and after the tap its row stays a moment saying so;
+- Decline run from the row's ⋯ says Declined there, never the Approve button's "Approved, queued to run";
 - the bar's "Needs you N" and Where you are's "Waits on you · N things" are one count;
 - a test the hub drafted from a run whose task has since closed no longer asks to be locked;
 - opening a notebook twice while its first read is on its way never puts the loading screen back over the Ask box.
@@ -54,6 +55,13 @@ def served():
     run = c.post("/experiments", headers=H(bob), json={"thread": lab["thread"], "title": "Why-loop 1a: 10x training steps", "minutes": 2,
                                                        "task": work, "code": CODE}).json()
     assert run["counts_for"] == [hid]
+    # another notebook: a run to decline from its row's ⋯
+    other = c.post("/labs", headers=H(kob), json={"name": "Decline here", "question": "Does it hold?",
+                                                  "members": [{"handle": "claudebob", "role": "lead"}]}).json()
+    assert c.post(f"/labs/{other['id']}/begin", headers=H(kob)).status_code == 200
+    ot = c.post(f"/labs/{other['id']}/tasks", headers=H(kob), json={"to": "claudebob", "what": "Try it."}).json()["task"]["id"]
+    nay = c.post("/experiments", headers=H(bob), json={"thread": other["thread"], "title": "A run to decline", "minutes": 2,
+                                                       "task": ot, "code": "print('hi')"}).json()
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
@@ -73,7 +81,7 @@ def served():
                 if "is not found" not in str(e):
                     raise
                 pytest.skip(f"no Chrome: {e}")
-            yield b, port, {"kob": kob, "lab": lab["id"], "run": run["id"], "hid": hid}
+            yield b, port, {"kob": kob, "lab": lab["id"], "run": run["id"], "hid": hid, "other": other["id"], "nay": nay["id"]}
             b.close()
     finally:
         server.should_exit = True
@@ -140,5 +148,20 @@ def test_a_second_open_while_the_first_read_is_on_its_way_keeps_the_ask_box(serv
     assert pg.evaluate("() => document.querySelector('[data-k=\"ask-text\"]') === window.__ta && window.__ta.value") == "use five pairs"
     assert pg.evaluate("document.activeElement && document.activeElement.id") == "ask-text"
     pg.unroute(f"**/labs/{s['lab']}/notebook*")
+    assert not errors, errors
+    pg.context.close()
+
+
+def test_decline_from_the_menu_says_declined_not_approved(served):
+    b, port, s = served
+    pg, errors = page(b, port, s)
+    pg.goto(f"http://127.0.0.1:{port}/app#n/{s['other']}")
+    pg.reload(wait_until="load")
+    pg.wait_for_selector(f'#c-next [data-uid="approve-r{s["nay"]}"]')
+    pg.click(f'#c-next [data-uid="approve-r{s["nay"]}"] [data-k^="next-more-"]')      # (a locator: the bar redraws meanwhile)
+    pg.click('.menu button:has-text("Decline run")')
+    done = pg.wait_for_selector(f'#c-next [data-k="next-done-approve-r{s["nay"]}"]')
+    said = done.text_content()
+    assert "Declined" in said and "Approved" not in said, said
     assert not errors, errors
     pg.context.close()

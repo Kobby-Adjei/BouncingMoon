@@ -337,6 +337,31 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                     asked_last[t["owner"]] = max(asked_last.get(t["owner"], 0), t["finished"])
         col = lambda t, k: t[k] if k in t.keys() else None
         idea_of = lambda t: col(t, "hypothesis") or (col(by_id[t["checks"]], "hypothesis") if t["checks"] in by_id else None)
+        # what a run's numbers count toward, as the gate reads them (hypotheses.test_rows): the idea its own task tests, or
+        # one it was linked to before it ran; only an idea with a locked test, never a pilot's, nor exploring work's. Not
+        # idea_of: a check's runs don't count toward the idea of the work it checks. The app's "Counts toward" line says
+        # only this (app.js countsLine)
+        locked = {h["id"]: h["declared_at"] for h in c.execute(
+            "SELECT id, declared_at FROM hypotheses WHERE lab=? AND metric IS NOT NULL AND declared_at IS NOT NULL AND status!='withdrawn'",
+            (r["id"],))} if has("hypotheses") else {}
+        before = {}
+        if locked and has("hypothesis_runs"):
+            for u in c.execute("SELECT u.run, u.hypothesis FROM hypotheses h JOIN hypothesis_runs u ON u.hypothesis=h.id "
+                               "WHERE h.lab=? AND u.task IS NULL ORDER BY u.rowid", (r["id"],)):
+                before.setdefault(u["run"], []).append(u["hypothesis"])
+        from .chain import Chain
+        explores = Chain.task_set(c, r["id"]) if locked and has("questions") else set()
+
+        def counts_of(ref, t, pilot=False, created=None, started=None):
+            if pilot or not locked:
+                return []
+            own = col(t, "hypothesis") if t else None
+            hs = [own] if own else []
+            if not (t and t["id"] in explores):
+                hs += [h for h in before.get(ref, []) if h != own]
+            # a run that started before the test was locked could have been watched first (test_rows)
+            return [h for h in hs if h in locked and not (created is not None and started is not None
+                                                         and created <= locked[h] and started <= locked[h])]
         asks = {}                                        # idea -> open prior-work searches; paper -> open source questions
         pre = tk.prefetch(c, r["id"]) if hasattr(tk, "prefetch") else None      # every task's files, checks and runs, at once
         claimed = prov.of_lab(c, r["id"]) if prov and has("claims") else {}       # every task's claims, at once
@@ -373,6 +398,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                     "seconds": round(t["finished"] - (t["started"] or t["created"])) if t["finished"] else None,
                     "doing": o.get("doing"), "progress": _tail(o.get("progress"), 2000) if t["status"] == "working" else None,
                     "quiet": o["quiet"], "reach": o["reach"], "cost": o.get("cost") or 0, "idea": idea_of(t), "purpose": purpose,
+                    "counts": counts_of(None, t) if t["kind"] == "work" else [],      # what a run it proposes would count toward, by its task alone
                     "step": t["step"], "thread": said_on.get(t["id"], []), "asking": None if public else o.get("asking"),
                     "model": o.get("model"), "model_label": o.get("model_label"), "model_mode": o.get("model_mode"),
                     "model_pick": None if public else o.get("model_pick"), "model_usual": o.get("model_usual"),
@@ -456,6 +482,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                 manifest = json.loads(x["manifest"] or "{}") if whole_output else {}
                 cells.append({"kind": "run", "id": f"r{x['id']}", "run": x["id"], "ref": f"code_run:{x['id']}", "time": x["created"], "by": x["by"],
                               "task": x["task"], "idea": counts, "check": bool(t and t["kind"] == "check"),
+                              "counts": counts_of(f"code_run:{x['id']}", t, created=x["created"], started=x["created"]),
                               "pilot": bool(not counts and measures(x["stdout"]) and not (t and t["kind"] == "check")),
                               **code_of(x["code"]), "stdout": output(x["stdout"]), "stderr": output(x["stderr"], 3000),
                               **({"kept": k} if not whole_output and (k := _kept(x["stdout"])) else {}),
@@ -488,6 +515,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                               "seconds": e["seconds"], "runner": e["runner"], "error": e["error"], "exit_code": e["exit_code"],
                               "approved_by": e["approved_by"], "network": e["network"], "gpu": e["gpu"],
                               "task": e["task"], "idea": counts,
+                              "counts": counts_of(e["id"], t, e.get("pilot"), e["created"], e.get("started")),
                               **({"ideas": linked_all[e["id"]]} if len(linked_all.get(e["id"], [])) > 1 else {}),     # counts toward more than one
                               "stop_requested": e["stop_requested"], "replaces": e.get("replaces"), "from_run": e.get("from_run"), "quiet": e.get("quiet"),
                               **({"warnings": e["warnings"]} if e.get("warnings") and e["status"] == "proposed" else {}),

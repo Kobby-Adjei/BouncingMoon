@@ -1698,7 +1698,7 @@ class Tasks:
         orig = c.execute("SELECT hypothesis FROM lab_tasks WHERE id=?", (x["task"],)).fetchone() if "task" in x.keys() and x["task"] else None
         hid = orig["hypothesis"] if orig and "hypothesis" in orig.keys() else None
         if not hid and c.execute("SELECT 1 FROM sqlite_master WHERE name='hypothesis_runs'").fetchone():
-            linked = c.execute("SELECT h.id FROM hypothesis_runs r JOIN hypotheses h ON h.id=r.hypothesis WHERE r.run=? AND h.status!='withdrawn' "
+            linked = c.execute("SELECT h.id FROM hypothesis_runs r JOIN hypotheses h ON h.id=r.hypothesis WHERE r.run=? AND r.task IS NULL AND h.status!='withdrawn' "
                                "ORDER BY r.created LIMIT 1", (x["id"],)).fetchone()     # locked with its idea: reading it tests that idea
             hid = linked["id"] if linked else None
         try:

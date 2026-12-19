@@ -209,15 +209,24 @@ if ("serviceWorker" in navigator) {
   }).catch(() => {});
   let had = !!navigator.serviceWorker.controller, stale = false;
   // a field in use (typed in, or just clicked into to type: the first keys come a moment later), or a sheet open: wait
-  // until the tab is hidden. Dec 19: the page loaded itself again a few seconds after opening, as the Ask box was typed in
-  const busy = () => { const a = document.activeElement;
-    const typing = a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));
-    return !!typing || !!document.querySelector("dialog.sheet[open]"); };
+  // until the tab is hidden, or the focus leaves a field nothing was typed in. Dec 19: the page loaded itself again a few
+  // seconds after opening, as the Ask box was typed in
+  const field = (a) => a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));
+  const busy = () => field(document.activeElement) || !!document.querySelector("dialog.sheet[open]");
+  const empty = (a) => !(a.isContentEditable ? a.textContent : a.value || "").trim();
+  const reload = () => {                            // the Ask box had the focus: it gets it back after the load (askBar)
+    try { const a = document.activeElement; if (a && a.id === "ask-text" && LAB) sessionStorage.setItem("bm_ask_focus", LAB); } catch {}
+    location.reload(); };
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (!had) { had = true; return; }               // its first worker on this device: the page is already the new one
-    if (document.hidden || !busy()) { try { const a = document.activeElement; if (a && a.id === "ask-text" && LAB) sessionStorage.setItem("bm_ask_focus", LAB); } catch {}
-      location.reload(); } else stale = true; });
-  document.addEventListener("visibilitychange", () => { if (stale && document.hidden) location.reload(); });
+    if (document.hidden || !busy()) reload(); else stale = true; });
+  document.addEventListener("visibilitychange", () => { if (stale && document.hidden) reload(); });
+  document.addEventListener("focusout", (e) => {    // clicked into, then left with nothing typed: nothing to lose now
+    if (stale && field(e.target) && empty(e.target)) setTimeout(() => { if (stale && !busy() && !document.hidden) reload(); }, 0); });
+  let keyAt = 0;                                    // or left in an empty field for half a minute: it loads, the focus kept
+  document.addEventListener("keydown", () => { keyAt = Date.now(); }, true);
+  setInterval(() => { const a = document.activeElement;
+    if (stale && field(a) && empty(a) && !document.querySelector("dialog.sheet[open]") && Date.now() - keyAt > 30000) reload(); }, 10000);
 }
 function forgetKept() {                       // signing out: what was kept on this device goes too
   try { caches.keys().then((ks) => ks.filter((k) => k.startsWith("relay-data")).forEach((k) => caches.delete(k))); } catch {}
@@ -1524,7 +1533,7 @@ const press = (fn) => async (e) => {
   const was = b ? [...b.childNodes] : null;
   pressing();
   const bar = row && row.closest(".needs"), at = bar ? [...bar.querySelectorAll(".nrow")].indexOf(row) : -1;
-  const was_ = row ? rowWas(row) : null;       // its words, before the redraw takes the row away
+  const was_ = row ? rowWas(row, !!(b && b.dataset.main)) : null;       // its words, before the redraw takes the row away
   let said = null, ok = false;
   try { said = await fn(); ok = true; await refresh(true); }
   catch (x) { toast(x.message || "That didn't work."); }
@@ -1542,8 +1551,10 @@ const press = (fn) => async (e) => {
 // ("Approved, queued to run · claudebob's run …"), so a row never just vanishes under the finger that pressed it
 const DONE_FOR = 8000;
 const doneKey = (x) => x.uid ? `${x.k}-${x.uid}` : x.at ? `${x.k}@${x.at}` : null;      // a row, the same across redraws (its data-uid)
-const rowWas = (row) => { const d = row.dataset, key = d.uid || (d.at ? `${d.need}@${d.at}` : null), t = row.querySelector(".ntext");
-  return !key ? null : { uid: key, lab: LAB, word: d.done || null, at: [...row.parentNode.children].filter((k) => k.matches(".nrow, details")).indexOf(row),
+// main: the row's own button was pressed. Its done word is that button's ("Approved, queued to run"); anything from ⋯ or
+// beside it (Decline run) says what the hub said it did
+const rowWas = (row, main = true) => { const d = row.dataset, key = d.uid || (d.at ? `${d.need}@${d.at}` : null), t = row.querySelector(".ntext");
+  return !key ? null : { uid: key, lab: LAB, word: main && d.done || null, at: [...row.parentNode.children].filter((k) => k.matches(".nrow, details")).indexOf(row),
     words: ((t && [...t.children].find((k) => !k.classList.contains("ic"))) || t || row).textContent.replace(/\s*(It )?waits for [^.]*?(OK|answer)( to run)?\.?/i, "").trim() }; };
 function leaveDone(was, said) {
   if (!was || was.lab !== LAB || (barPick()?.needs || []).some((x) => doneKey(x) === was.uid)) return false;     // still there: nothing to stand in for
@@ -5109,10 +5120,11 @@ function headLine(head, key) {
 const pilotMark = (c) => c.explore ? h("span", { class: "pilot", title: "A run on a question of the chain: it explores, and its numbers count toward no verdict.", text: "exploring · counts toward no verdict" })
   : c.pilot ? h("span", { class: "pilot", title: "This run tests no idea with a locked test, so its numbers count toward no verdict.", text: "tests no idea yet · Lock one to count it" }) : null;
 // which locked test a run's numbers will count toward, in one short line beside its Approve in Needs you: the test's own
-// words ("Counts toward H53: qwen beats own on code_loss_10x"), or that it counts toward none
+// words ("Counts toward H53: qwen beats own on code_loss_10x"), or that it counts toward none. Only what the hub says its
+// numbers count toward (cell.counts, relay/notebook.py counts_of): a check's run shows its checked idea, and counts toward none
 function countsLine(r) {
   if (!r || r.kind !== "experiment") return null;
-  const tests = (r.ideas && r.ideas.length ? r.ideas : r.idea ? [r.idea] : []).map(idea).filter(Boolean);
+  const tests = (r.counts || []).map(idea).filter(Boolean);
   if (tests.length) return "Counts toward " + tests.map((x) => `${x.label ? x.label + " " : ""}(${short(x.test && x.test.words || iname(x), 70)})`).join(" and ");
   return r.explore ? "Counts toward no test: it explores a question of the chain" : "Counts toward no locked test";
 }
@@ -7631,7 +7643,7 @@ function askBar() {
   if (!NB || !isPerson() || !NB.me.member) return null;
   // the box is built once per notebook and only repainted: a line above it that can't be drawn this time never swaps the
   // box (and what is being typed in it) for an error cell
-  if (askNode && askLab === LAB) { try { askNode.paint(); askNode.live(); } catch (e) { console.error(e); } return askNode; }
+  if (askNode && askLab === LAB) { try { askNode.paint(); askNode.live(); } catch (e) { askNode.failed(e); } return askNode; }
   askLab = LAB; askState.idea = null; askState.open = false; askState.pin = null; askState.lock = null; askState.thread = null; askState.report = null;
   const ta = h("textarea", { class: "askta", rows: "1", maxlength: "1000", id: "ask-text", "data-k": "ask-text", placeholder: ASK_REST,
     "aria-label": "Ask or tell an agent", role: "combobox", "aria-autocomplete": "list", "aria-expanded": "false", "aria-controls": "ask-list", "aria-describedby": "ask-to" });
@@ -7890,7 +7902,10 @@ function askBar() {
   askNode.paint = paint; askNode.ta = ta; askNode.fit = fit; askNode.live = () => liveLines(lines);
   askNode.follow = () => { const r = route(), sig = `${r.answer ? r.answer.key : ""}|${r.skipped ? r.skipped.key : ""}`; if (sig !== askState.sig) paint(); };   // scrolled: the target may have changed
   if (window.ResizeObserver) new ResizeObserver(() => { measureAsk(); placeNow(); }).observe(askNode);
-  try { paint(); askNode.live(); } catch (e) { console.error(e); }
+  // a line that can't be drawn says so where the box says what went wrong (its error line), as a broken cell does
+  askNode.failed = (e) => { try { console.error("BouncingMoon couldn't draw the Ask box's lines", e); } catch {}
+    err.textContent = `The lines above this box couldn't be drawn (${e && e.message ? e.message : "something in them wasn't as expected"}). What you type here still sends.`; };
+  try { paint(); askNode.live(); } catch (e) { askNode.failed(e); }
   // the page loaded itself again (a new version took over) while the box had the focus: it gets it back, with what was typed
   try { if (sessionStorage.getItem("bm_ask_focus") === askLab) { sessionStorage.removeItem("bm_ask_focus");
     requestAnimationFrame(() => { if (ta.isConnected) { ta.focus({ preventScroll: true }); ta.setSelectionRange(ta.value.length, ta.value.length); } }); } } catch {}
@@ -8441,7 +8456,8 @@ function nextSteps() {
       continue;
     }
     out.push({ why: `${nm(c.by)} proposes: “${short(c.closing_ask.text.replace(/^Needs from you:\s*/i, ""), 120)}”`, full: `${nm(c.by)} proposes: “${c.closing_ask.text.replace(/^Needs from you:\s*/i, "")}”`, label: can ? "Approve" : null, k: "proposal", at: cid, since: c.finished || c.time,
-      counts: c.closing_ask.run && c.idea ? countsLine({ kind: "experiment", idea: c.idea }) : null,      // the run isn't made yet: only its task's own test is known done: `Approved, ${nm(c.by)} goes ahead`,
+      counts: c.closing_ask.run && (c.counts || []).length ? countsLine({ kind: "experiment", counts: c.counts }) : null,      // the run isn't made yet: only its task's own test is known
+      done: `Approved, ${nm(c.by)} goes ahead`,
       run: here(id, press(async () => { const x = await api("POST", `/tasks/${task}/reply`, approveBody(c.closing_ask)); return x.said || "Approved"; })),
       alt: can ? [{ label: "Not yet", k: "notyet", run: () => markNotYet(id, task) }, { label: "See it", k: "see", run: () => jump(cid) }] : null });
   }
@@ -8645,7 +8661,7 @@ function needsBar(pick) {
     return h("div", { class: "nrow", "data-hold": holdKey(x), "data-need": x.k, "data-at": x.at || null, "data-uid": x.uid ? `${x.k}-${x.uid}` : null, "data-done": x.done || null, "data-tasks": x.relief ? (x.relief.tasks || []).join(" ") : null, tabindex: "0", "aria-keyshortcuts": m ? "Enter" : null, onkeydown: keys },
       x.at ? h("button", { class: "ntext", type: "button", "data-k": i ? `next-open-${i}` : "next-open", title: "Go to it", tabindex: "-1", onclick: () => jump(x.at) }, ...words) : h("span", { class: "ntext" }, ...words),
       m || x.faces.length || x.more.length || x.link ? h("span", { class: "nacts" },
-        m ? h("button", { class: "btn small" + (icon ? " ibtn" : "") + (i === 0 ? " primary" : ""), type: "button", "data-k": mk, title: icon ? m.label : null, "aria-label": icon ? m.label : null, onclick: m.run },
+        m ? h("button", { class: "btn small" + (icon ? " ibtn" : "") + (i === 0 ? " primary" : ""), type: "button", "data-k": mk, "data-main": "1", title: icon ? m.label : null, "aria-label": icon ? m.label : null, onclick: m.run },
           icon ? IC[icon]() : x.k === "model" || x.k === "proposal" ? [IC.check(), m.label] : m.label) : null,
         ...(x.shown || []).map((s) => h("button", { class: "btn small", type: "button", "data-k": s.k, onclick: s.run }, s.label)),
         x.link ? h("button", { class: "link", type: "button", "data-k": `next-${x.k}-${x.link.k}`, onclick: x.link.run }, x.link.label) : null,
