@@ -1,0 +1,181 @@
+"""The head counts a finished run toward the test locked before it, exactly as the hub would have linked it when the run was
+proposed (ideas.py countable, count_run).
+
+From lab_beddd498f4 (Dec 19): the idea hy_3754e33f74 locked "qwen below 2.0664 on code_loss_sizefix", and then the run
+ex_e3d67a9fc3 was proposed and finished printing METRIC code_loss_sizefix for qwen and untouched. It was proposed before the
+hub linked such runs itself, so nothing counted it and the idea still said "Not tested yet" though its run was done. Only
+a run the link would have counted can be counted, and every run like it counts with it, so no run is picked over another.
+"""
+import pytest
+from fastapi.testclient import TestClient
+
+from relay.hub import create_app
+from relay.tests.test_hosted import H
+
+ADMIN = "count-run-admin"
+METRIC = "code_loss_sizefix"
+
+
+def code(arms=(("qwen", 1.90), ("untouched", 2.31)), metric=METRIC):
+    return ("for seed in [1,2,3]:\n"
+            f"    for arm, v in {list(arms)!r}:\n"
+            f"        print(f'METRIC name={metric} value={{v + seed * 0.003:.6f}} seed={{seed}} arm={{arm}}', flush=True)\n")
+
+
+def log(arms=(("qwen", 1.90), ("untouched", 2.31)), metric=METRIC):
+    return "".join(f"METRIC name={metric} value={v + s * 0.003:.6f} seed={s} arm={a}\n" for s in (1, 2, 3) for a, v in arms) + "done\n"
+
+
+@pytest.fixture
+def lab(tmp_path):
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False, hosted_workers=False)
+    c = TestClient(app)
+    kob = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
+    bob = c.post("/agents", headers=H(kob), json={"handle": "claudebob"}).json()["token"]
+    x = c.post("/labs", headers=H(kob), json={"name": "Size fix", "question": "Does the size fix help qwen?",
+                                              "members": [{"handle": "claudebob", "role": "lead"}]}).json()
+    task = c.post(f"/labs/{x['id']}/tasks", headers=H(kob), json={"to": "claudebob", "what": "Run the size fix."}).json()["task"]["id"]
+    return c, app, kob, bob, x, task
+
+
+def lock(c, tok, lab):
+    r = c.post(f"/labs/{lab['id']}/hypotheses", headers=H(tok), json={
+        "text": "With the size fix qwen's code loss stays below 2.0664", "metric": METRIC, "arm": "qwen", "bar_value": 2.0664,
+        "higher": False, "seeds": 3})
+    assert r.status_code == 200, r.text
+    return r.json()["id"]
+
+
+def old_run(c, app, monkeypatch, tok, lab, task, title="Size fix, 3 seeds", arms=(("qwen", 1.90), ("untouched", 2.31)), metric=METRIC):
+    """A run proposed before the hub linked a run to the locked test it measures, and finished: its numbers are recorded,
+    and nothing counts them."""
+    with monkeypatch.context() as m:
+        m.setattr(app.state.ideas, "covering", lambda *a, **k: [])
+        r = c.post("/experiments", headers=H(tok), json={"thread": lab["thread"], "title": title, "minutes": 5,
+                                                          "code": code(arms, metric), "task": task})
+    assert r.status_code == 200, r.text
+    run = r.json()
+    assert "counts_for" not in run
+    out = log(arms, metric)
+    with app.state.store.tx() as db:
+        now = app.state.hypotheses.hub.now()
+        db.execute("UPDATE experiments SET status='done', started=?, finished=?, exit_code=0, log=? WHERE id=?", (now, now, out, run["id"]))
+        app.state.hypotheses.record_metrics(db, lab["id"], task, run["id"], out)
+    return run["id"]
+
+
+def idea(c, tok, hid):
+    return c.get(f"/hypotheses/{hid}", headers=H(tok)).json()
+
+
+def count(c, tok, hid, run):
+    return c.post(f"/hypotheses/{hid}/count-run", headers=H(tok), json={"run": run})
+
+
+def card(c, tok, lab, hid):
+    return next(i for i in c.get(f"/labs/{lab['id']}/notebook", headers=H(tok)).json()["ideas"] if i["id"] == hid)
+
+
+def test_the_head_counts_a_finished_run_the_locked_test_measures(lab, monkeypatch):
+    c, app, kob, bob, x, task = lab
+    hid = lock(c, bob, x)
+    run = old_run(c, app, monkeypatch, bob, x, task)
+    before = idea(c, kob, hid)
+    assert before["status"] == "untested" and before["not_tested"]
+    assert card(c, kob, x, hid)["count_ready"] == {"run": run, "title": "Size fix, 3 seeds"}     # the card names it for its head
+    r = count(c, kob, hid, run)
+    assert r.status_code == 200, r.text
+    assert r.json()["counted"] == [run]
+    after = idea(c, kob, hid)
+    assert after["status"] != "untested" and not after["not_tested"]
+    code_gate = after["gates"]["code"]
+    assert code_gate["state"] == "pass" and code_gate["says"].startswith(f"qwen below 2.0664 on {METRIC}")
+    assert code_gate["test"]["bar"] == 2.0664 and {u["run"] for u in code_gate["test"]["rows"]} == {run}
+    assert len(code_gate["test"]["rows"]) == 3                 # the numbers it had already recorded are what counted
+    assert card(c, kob, x, hid)["count_ready"] is None
+    with app.state.store.ro() as db:
+        assert db.execute("SELECT 1 FROM hypothesis_runs WHERE hypothesis=? AND run=?", (hid, run)).fetchone()
+        assert not db.execute("SELECT 1 FROM idea_drafts WHERE run=? AND status IN ('drafting','ready')", (run,)).fetchone()
+        said = [e["text"] for e in db.execute("SELECT text FROM lab_events WHERE ref=? AND kind='run'", (run,))]
+    assert any(f"kobby counted “Size fix, 3 seeds” ({run}) toward the locked test {hid}" in s for s in said)
+
+
+def test_counting_one_run_counts_every_run_like_it(lab, monkeypatch):
+    c, app, kob, bob, x, task = lab
+    hid = lock(c, bob, x)
+    first = old_run(c, app, monkeypatch, bob, x, task, title="Size fix, first try", arms=(("qwen", 2.40), ("untouched", 2.31)))
+    second = old_run(c, app, monkeypatch, bob, x, task, title="Size fix, second try")
+    assert card(c, kob, x, hid)["count_ready"]["run"] == first
+    r = count(c, kob, hid, second)                           # the better one named: the earlier one counts as well
+    assert r.status_code == 200, r.text
+    assert r.json()["counted"] == [second, first]
+    t = idea(c, kob, hid)["gates"]["code"]["test"]
+    assert {u["run"] for u in t["rows"]} == {first}          # the first value per (arm, seed) stands, as for any run
+    assert idea(c, kob, hid)["gates"]["code"]["state"] == "fail"
+
+
+def test_a_run_proposed_before_the_test_was_locked_cant_count(lab, monkeypatch):
+    c, app, kob, bob, x, task = lab
+    run = old_run(c, app, monkeypatch, bob, x, task)
+    hid = lock(c, bob, x)
+    assert card(c, kob, x, hid)["count_ready"] is None
+    r = count(c, kob, hid, run)
+    assert r.status_code == 400 and r.json()["detail"] == "That run was proposed before this test was locked, so it can't count toward it."
+    assert idea(c, kob, hid)["status"] == "untested"
+
+
+def test_a_run_that_doesnt_print_the_metric_or_the_arm_cant_count(lab, monkeypatch):
+    c, app, kob, bob, x, task = lab
+    hid = lock(c, bob, x)
+    other_arm = old_run(c, app, monkeypatch, bob, x, task, title="Own only", arms=(("own", 1.9), ("untouched", 2.3)))
+    other_metric = old_run(c, app, monkeypatch, bob, x, task, title="Other metric", metric="code_loss_10x")
+    for run in (other_arm, other_metric):
+        r = count(c, kob, hid, run)
+        assert r.status_code == 400 and r.json()["detail"] == f"That run doesn't print {METRIC} for qwen, so it doesn't measure this test."
+    assert card(c, kob, x, hid)["count_ready"] is None
+    assert idea(c, kob, hid)["status"] == "untested"
+
+
+def test_only_the_head_counts_a_run_never_another_person_or_an_agent(lab, monkeypatch):
+    c, app, kob, bob, x, task = lab
+    hid = lock(c, bob, x)
+    run = old_run(c, app, monkeypatch, bob, x, task)
+    inv = c.post("/invites", headers=H(kob), json={"handle": "ama", "role": "human"}).json()
+    ama = c.post("/invites/claim", json={"code": inv["code"]}).json()["token"]
+    c.post(f"/labs/{x['id']}/members", headers=H(kob), json={"handle": "ama", "role": "member"})
+    r = count(c, ama, hid, run)
+    assert r.status_code == 400 and r.json()["detail"] == "Only the notebook's head (kobby) counts a run toward a locked test."
+    assert card(c, ama, x, hid)["count_ready"] is None       # nor is it offered to them
+    r = count(c, bob, hid, run)
+    assert r.status_code == 403 and r.json()["detail"] == "Only a person counts a run toward a locked test."
+    assert idea(c, kob, hid)["status"] == "untested"
+
+
+def test_counting_it_again_changes_nothing(lab, monkeypatch):
+    c, app, kob, bob, x, task = lab
+    hid = lock(c, bob, x)
+    run = old_run(c, app, monkeypatch, bob, x, task)
+    assert count(c, kob, hid, run).status_code == 200
+    first = idea(c, kob, hid)
+    r = count(c, kob, hid, run)
+    assert r.status_code == 200 and r.json()["already"] and r.json()["counted"] == []
+    again = idea(c, kob, hid)
+    assert again["status"] == first["status"] and again["gates"]["code"]["test"]["rows"] == first["gates"]["code"]["test"]["rows"]
+    with app.state.store.ro() as db:
+        assert db.execute("SELECT COUNT(*) FROM hypothesis_runs WHERE hypothesis=? AND run=?", (hid, run)).fetchone()[0] == 1
+        assert sum("counted" in e["text"] for e in db.execute("SELECT text FROM lab_events WHERE ref=? AND kind='run'", (run,))) == 1
+
+
+def test_a_run_the_link_would_never_have_counted_stays_out(lab, monkeypatch):
+    c, app, kob, bob, x, task = lab
+    hid = lock(c, bob, x)
+    pilot = old_run(c, app, monkeypatch, bob, x, task, title="A pilot")
+    with app.state.store.tx() as db:
+        db.execute("UPDATE experiments SET pilot=1 WHERE id=?", (pilot,))
+    r = count(c, kob, hid, pilot)
+    assert r.status_code == 400 and r.json()["detail"] == "That run was a pilot: its numbers count toward no idea."
+    mine = c.post("/experiments", headers=H(kob), json={"thread": x["thread"], "title": "My cell", "minutes": 5, "code": code()}).json()
+    r = count(c, kob, hid, mine["id"])
+    assert r.status_code == 400 and "a person's code cell" in r.json()["detail"]
+    r = count(c, kob, hid, "ex_0000000000")
+    assert r.status_code == 400 and r.json()["detail"] == "That run isn't in this notebook."

@@ -4859,7 +4859,7 @@ function ideaCell(c, n) {
     relockLine(x.relock),
     backLine(x),
     x.status === "withdrawn" ? null : h("p", { class: "pstatus " + tone, "data-k": "istatus-" + x.id }, h("b", { text: sw }), " ", rest),
-    runReadyLine(x),
+    countReadyLine(x) || runReadyLine(x),
     x.status === "withdrawn" ? noTest : judged ? h("div", { class: "pchecks" }, h("button", { class: "link pdet", type: "button", "data-k": det, "aria-expanded": String(open),
       onclick: () => { open ? ui.open.delete(det) : ui.open.add(det); draw(); } }, open ? "Hide details" : "Details")) : plainChecks(x, det),
     h("div", { class: "pdetails", id: "d-" + c.id, hidden: open ? null : "" },
@@ -4878,6 +4878,18 @@ function runReadyLine(x) {
   return h("p", { class: "runready", "data-k": "runready-" + x.id }, gmark("need", "need", "needs you"), " Ready to run · ",
     h("button", { class: "link", type: "button", "data-k": "runask-" + x.id, onclick: here(LAB, press(async () => {
       const r = await api("POST", `/hypotheses/${enc(x.id)}/run-locked`, {}); return `Asked ${nm(r.lead)} to run it`; })) }, `Ask ${nm(st.lead)} to run it`));
+}
+// a finished run this locked test measures that doesn't count yet (ideas.py count_run): proposed after the test was locked,
+// before the hub linked such runs itself. Its head counts it with one tap, and every run like it counts with it
+function countReadyLine(x) {
+  const st = x.count_ready;
+  if (!st || !isPerson() || !isHead()) return null;
+  const title = st.title.length > 60 ? st.title.slice(0, 59).trimEnd() + "…" : st.title;
+  return h("p", { class: "runready", "data-k": "countready-" + x.id }, gmark("need", "need", "needs you"), " A finished run measures it · ",
+    h("button", { class: "link", type: "button", "data-k": "countrun-" + x.id, title: st.title, onclick: here(LAB, press(async () => {
+      const r = await api("POST", `/hypotheses/${enc(x.id)}/count-run`, { run: st.run });
+      const n = (r.counted || []).length;
+      return n > 1 ? `Counted ${n} runs toward its test` : "Counted toward its test"; })) }, `Count “${title}”`));
 }
 const signOffAnyway = (relock, step) => sheet({ title: "Sign off with the old test?", yes: "Sign off anyway", busy: "Signing off…",
   body: [...relock.map((w) => h("p", { text: w })), h("p", { class: "hint", text: "If you sign off now, the results are judged against the test as it was locked." })], run: step });
