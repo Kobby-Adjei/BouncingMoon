@@ -1643,14 +1643,15 @@ class Experiments:
                 raise ExperimentError(f"No experiment {eid}.")
             if r["status"] != "proposed":
                 raise ExperimentError(f"This experiment is {r['status']}.")
+            talk = getattr(hub, "talk", None)
+            about = talk.asks_about(c, eid, r["task"] if "task" in r.keys() else None) if talk is not None else set()   # "Start it?"
             self.supersede(c, [o for o in earlier_versions(c, r) if self.may_decide(c, me, o)], eid)   # declining the newest declines the run
             now = hub.now()
             c.execute("UPDATE experiments SET status='declined', approved_by=?, decided=?, finished=?, updated=? WHERE id=?",
                       (me["handle"], now, now, now, eid))
             hub.labs.event_in(c, r["thread"], "run", f"{me['handle']} declined “{r['title']}”.", by=me["handle"], ref=eid)
-            talk = getattr(hub, "talk", None)
-            if talk is not None:                       # the question whose button would start exactly this run: answered by this press
-                talk.run_decided(c, self.row(c, eid), me["handle"], "declined", skip=answering)
+            if talk is not None:                       # the question that only asked to start exactly this run: answered by this press
+                talk.run_decided(c, self.row(c, eid), me["handle"], "declined", skip=answering, about=about)
             ended(hub, c, self.row(c, eid), "declined", f"was declined by {me['handle']}")
             hub.lab_changed(c, r["thread"])
             return self.out(self.row(c, eid))

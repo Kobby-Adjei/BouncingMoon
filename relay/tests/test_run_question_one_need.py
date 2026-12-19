@@ -136,3 +136,38 @@ def test_a_question_that_asks_more_than_go_stays_its_own(lab, question, options)
     c, app, t, thread = lab
     c.post(f"/tasks/{n}/reply", headers=H(t["kobby"]), json={"text": (options or ["yes"])[0], "ask": q["id"]})
     assert run(lab, eid)["status"] == "proposed"                  # an answer to a choice never starts the run by itself
+
+
+@pytest.mark.parametrize("question,options", [("Shall I run the full sweep? Or the small pilot first?", None),
+                                              ("Start it? Also, which plot style do you want?", None),
+                                              ("Run the sweep as is?", ["Approve and run", "No, cut it to 3 seeds first"])])
+def test_a_question_with_another_way_in_it_is_never_folded_or_answered_by_the_run(lab, question, options):
+    n, eid = asked(lab, options, question)
+    c, app, t, thread = lab
+    assert any(x["id"].startswith("question:") for x in needs(lab)["items"])    # its own item: the other way is in view
+    assert not ask_of(lab, n)[0].get("for_run")
+    assert c.post(f"/experiments/{eid}/approve", headers=H(t["kobby"]), json={}).json()["status"] == "approved"
+    q, said = ask_of(lab, n)
+    if not options:                                              # words that offer another way: still waits for the person
+        assert q["open"] and not said
+    else:                                                        # an Approve-style button: the press at the run is its answer, as before
+        assert said == ["Approved: “Same-width check” runs."]
+
+
+def test_declining_another_run_of_the_task_leaves_the_question_about_the_first(lab):
+    n, a = asked(lab, None, "Shall I start the pilot?")
+    c, app, t, thread = lab
+    b = tool(c, t["bob"], "run_experiment", {"lab": thread, "task": n, "title": "Big sweep B", "code": "print('METRIC name=loss value=2')"})
+    b = b["structuredContent"]["id"]
+    assert c.post(f"/experiments/{b}/decline", headers=H(t["kobby"]), json={}).status_code == 200
+    q, said = ask_of(lab, n)
+    assert q["open"] and not said and run(lab, a)["status"] == "proposed"
+
+
+@pytest.mark.parametrize("words", ["Nope, start it", "No, run it", "No, try the small model first"])
+def test_a_no_that_says_something_else_never_declines(lab, words):
+    n, eid = asked(lab, ["Start it", "Not now"])
+    c, app, t, thread = lab
+    q, _ = ask_of(lab, n)
+    c.post(f"/tasks/{n}/reply", headers=H(t["kobby"]), json={"text": words, "ask": q["id"]})
+    assert run(lab, eid)["status"] == "proposed"
