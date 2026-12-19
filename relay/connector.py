@@ -234,7 +234,7 @@ TOOLS = [
             "attach": {"type": "array", "description": "Files to add with it: ids of files in a lab of yours (m_…), or of bytes you uploaded to the hub", "items": {"type": "string"}},
             "then": {"type": "array", "description": "Up to 3 next tasks: {to, what, checks}", "items": {"type": "object"}},
             "wait_for": {"type": "string", "description": "A run (ex_…) this task needs that hasn't ended: instead of checking it again "
-                         "and again, pass it (with no result) and stop. Nothing is finished: the task waits for the run, and you're "
+                         "and again, send only task and wait_for, then stop. Nothing is finished: the task waits for the run, and you're "
                          "woken with it when the run ends."},
             "raises": CHAIN.RAISES_SCHEMA,
             "dead_end": CHAIN.DEAD_END_SCHEMA,
@@ -884,6 +884,11 @@ def mount(app, hub) -> None:
     def tool_finish_task(me, args):
         from .tasks import TaskError
         if args.get("wait_for") not in (None, ""):      # it needs a run that hasn't ended: it waits, nothing is finished (Tasks.park)
+            extra = [k for k in ("result", "files", "attach", "then", "claims", "verdict", "finding", "lesson", "raises", "dead_end", "ask", "options")
+                     if args.get(k) not in (None, "", [], False)]
+            if extra:                                   # nothing of a finish goes with a wait: said, never dropped
+                raise ToolError(f"wait_for puts the task aside and finishes nothing, so {', '.join(extra)} would be lost. Keep "
+                                "them for when the run ends and send only task and wait_for, or finish the task now without wait_for.")
             try:
                 x = hub.tasks.finish(me, int(args.get("task")), "", [], stuck=bool(args.get("stuck")), wait_for=str(args["wait_for"]))
             except (TaskError, LabError) as e:
