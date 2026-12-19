@@ -51,6 +51,107 @@ def models_unnamed_words(unnamed: list) -> str:
             f"folder in full in the code, like 'data/models/{unnamed[0]}', and propose it again.")
 
 
+# ---------------------------------------------------------------- what a run will find on its machine, said at proposal
+# an import's module and the pip names that bring it, where they differ (normalised: lower case, - for _ and .)
+PIP_OF = {"sklearn": ("scikit-learn",), "cv2": ("opencv-python", "opencv-python-headless", "opencv-contrib-python"),
+          "pil": ("pillow",), "yaml": ("pyyaml",), "bs4": ("beautifulsoup4",), "skimage": ("scikit-image",),
+          "attr": ("attrs",), "dateutil": ("python-dateutil",), "crypto": ("pycryptodome",), "jwt": ("pyjwt",),
+          "dotenv": ("python-dotenv",), "docx": ("python-docx",), "pptx": ("python-pptx",), "fitz": ("pymupdf",),
+          "umap": ("umap-learn",), "faiss": ("faiss-cpu", "faiss-gpu"), "mpl-toolkits": ("matplotlib",),
+          "pkg-resources": ("setuptools",), "levenshtein": ("levenshtein", "python-levenshtein"), "magic": ("python-magic",),
+          "serial": ("pyserial",), "google": ("protobuf",), "sentencepiece": ("sentencepiece",), "torch": ("torch",)}
+# what the lab's cloud machine has before its requirements (sandbox.PACKAGES, and what they bring with them)
+CLOUD_HAS = ("numpy", "pandas", "scipy", "matplotlib", "seaborn", "sklearn", "statsmodels", "librosa", "soundfile", "PIL", "cv2",
+             "imageio", "imageio_ffmpeg", "mpl_toolkits", "dateutil", "pytz", "tzdata", "six", "packaging", "joblib", "threadpoolctl",
+             "patsy", "numba", "llvmlite", "audioread", "soxr", "lazy_loader", "pooch", "requests", "urllib3", "certifi",
+             "charset_normalizer", "idna", "platformdirs", "msgpack", "decorator", "cffi", "pycparser", "kiwisolver", "cycler",
+             "pyparsing", "fontTools", "contourpy", "typing_extensions", "pkg_resources", "setuptools", "pip", "wheel")
+TORCH_HAS = ("torch", "filelock", "sympy", "mpmath", "networkx", "jinja2", "markupsafe", "fsspec", "triton", "typing_extensions")
+IMAGE_HAS = {"pytorch-gpu": TORCH_HAS + ("torchvision", "torchaudio", "numpy", "PIL", "yaml", "requests", "tqdm")}
+
+
+def and_list(xs: list, most: int = 4) -> str:
+    """a, b and c; past `most`, the first ones and how many more."""
+    xs = [str(x) for x in xs]
+    if len(xs) > most:
+        return ", ".join(xs[:most]) + f" and {len(xs) - most} more"
+    return xs[0] if len(xs) == 1 else ", ".join(xs[:-1]) + " and " + xs[-1]
+
+
+def _norm(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", (name or "").strip().lower())
+
+
+def imports_of(code: str, filename: str = "main.py") -> list:
+    """The top-level modules a run's code imports, in order, leaving out the ones it imports only to try (inside a
+    try that catches ImportError) and its own relative imports. [] when it isn't Python the hub can read."""
+    import ast
+    if filename.endswith(".ipynb"):
+        try:
+            cells = json.loads(code).get("cells") or []
+            code = "\n".join("".join(x.get("source") or "") if isinstance(x.get("source"), list) else str(x.get("source") or "")
+                             for x in cells if isinstance(x, dict) and x.get("cell_type") == "code")
+        except (ValueError, AttributeError):
+            return []
+        code = "\n".join(l for l in code.splitlines() if not l.lstrip().startswith(("!", "%")))
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return []
+    tried = set()                                  # inside try: … except ImportError: a module it can do without
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Try) and any(h.type is None or any(isinstance(x, ast.Name) and x.id in ("ImportError", "ModuleNotFoundError", "Exception")
+                                                                  for x in ([h.type] if not isinstance(h.type, ast.Tuple) else h.type.elts))
+                                          for h in n.handlers):
+            for b in n.body:
+                tried |= {id(x) for x in ast.walk(b)}
+    out = []
+    for n in ast.walk(tree):
+        if id(n) in tried:
+            continue
+        names = [a.name for a in n.names] if isinstance(n, ast.Import) else [n.module] if isinstance(n, ast.ImportFrom) and n.module and not n.level else []
+        for m in names:
+            top = m.split(".")[0]
+            if top and top not in out:
+                out.append(top)
+    return out
+
+
+def packages_missing(code: str, filename: str, requirements: list, preset: str, cloud: bool) -> list:
+    """The modules a run imports that its machine won't have: not Python's own, not on the machine already (the
+    cloud's packages, or its preset's image), and not in its requirements (Dec 18: v7b stopped at its first line
+    because pyarrow and transformers weren't listed). A warning only: a name the hub doesn't know may still be there."""
+    import sys
+    std = set(getattr(sys, "stdlib_module_names", ())) | set(sys.builtin_module_names) | {"__future__"}
+    if not std:
+        return []
+    has = {_norm(x) for x in ((CLOUD_HAS + (TORCH_HAS if PRESETS.get(preset, {}).get("gpu") else ())) if cloud
+                              else (tuple(PRESETS.get(preset, {}).get("packages") or ()) + IMAGE_HAS.get(preset, ())))}
+    has |= {_norm(x) for x in PRESETS.get(preset, {}).get("packages") or ()}
+    reqs = {_norm(re.split(r"[\[<>=!~ ;@]", r, maxsplit=1)[0]) for r in requirements or []}
+    pips = (code or "").lower()
+    out = []
+    for m in imports_of(code, filename):
+        k = _norm(m)
+        if m in std or m == "bm" or k in has or k in reqs or any(p in reqs for p in PIP_OF.get(k, ())):
+            continue
+        if any(r.startswith(k + "-") for r in reqs):     # google-cloud-storage brings google; a plugin brings its base
+            continue
+        if re.search(r"pip[\w\s\"',\-\[\]]*install[^\n]*\b" + re.escape(m.lower()) + r"\b", pips):
+            continue                                    # it installs that itself
+        out.append(m)
+    return out
+
+
+def packages_words(missing: list, cloud: bool) -> str:
+    """Said to the agent that proposed the run, and on the run for its approver."""
+    many = len(missing) > 1
+    return (f"It imports {and_list(missing, 6)}, which "
+            f"{'are' if many else 'is'}n't in its requirements or already on the machine"
+            + (" (the cloud has numpy, pandas, scipy, matplotlib, scikit-learn and the audio and image packages; a GPU run adds torch)"
+               if cloud else "") + f". Add {'them' if many else 'it'} to requirements, or the run stops at the import.")
+
+
 def ended(hub, c, row, status: str, said: str) -> None:
     """Tell whoever listens (tasks.py) that a run is over, so its proposer gets to read the result."""
     hook = getattr(hub, "on_run_end", None)
@@ -224,14 +325,46 @@ def still_waiting_words(c, thread: int, me: str, eid: str) -> str:
             + ". If this one replaces one of them, withdraw the old one with stop_experiment: it never runs.")
 
 
+# a run that says it is a new version of a waiting one, in its title or its why: "v2", "replaces the first submission"
+SAYS_VERSION = re.compile(r"\b(?:v\d+[a-z]?|version\s*\d+|new\s+version|attempt\s*\d+|re-?submi(?:t\w*|ssion)"
+                          r"|(?:replac|supersed)(?:es|ing)\s+(?:the\s+|my\s+|this\s+|that\s+|an?\s+)?(?:(?:first|earlier|previous|last|old|waiting|other)\s+)?"
+                          r"(?:run|submission|version|proposal|one|ex_[0-9a-f]+)"
+                          r"|instead\s+of\s+(?:the|my)\s+(?:first|earlier|previous|last|old)|(?:first|earlier|previous|last|old)\s+(?:submission|version|proposal))\b", re.I)
+VERSION_MARK = re.compile(r"\(?\b(?:v|ver|version|attempt|take)\s*\.?\s*#?\d+[a-z]?\b\)?", re.I)
+
+
+def title_core(title: str, head: bool = False) -> str:
+    """A run's title with its version marks and its (asides) taken out: "Fit control v2: same maps (paths in full)" and
+    "Fit control: same maps (5 hosts)" are one run's. head: only the part before its first ':' or ' - '."""
+    t = re.sub(r"\([^)]*\)", " ", VERSION_MARK.sub(" ", " ".join((title or "").split())))
+    if head:
+        t = re.split(r":|\s[-–—]\s", t, maxsplit=1)[0]
+    return " ".join(re.sub(r"[^\w\s'-]", " ", t).split()).lower()
+
+
 def earlier_versions(c, r) -> list:
     """The runs still waiting for an OK that this one is a newer version of (version_key). An agent that proposes v8
-    without saying it replaces v7 leaves one run to decide on, not three."""
+    without saying it replaces v7 leaves one run to decide on, not three. A run for a task that says it is a new version
+    ("v2 … replaces the first submission", Dec 18) under a reworded title replaces its proposer's waiting run for that task
+    with the same title but for its version mark and asides, else the only one whose title starts the same (title_core);
+    never one that is approved, running or over."""
     key = version_key(c, r)
-    return [o for o in c.execute("SELECT * FROM experiments WHERE thread=? AND proposed_by=? AND status='proposed' AND id!=? "
-                                 "AND (created < ? OR (created = ? AND rowid < (SELECT rowid FROM experiments WHERE id=?))) "
-                                 "ORDER BY created, rowid", (r["thread"], r["proposed_by"], r["id"], r["created"], r["created"], r["id"]))
-            if version_key(c, o) == key]
+    waiting = c.execute("SELECT * FROM experiments WHERE thread=? AND proposed_by=? AND status='proposed' AND id!=? "
+                        "AND (created < ? OR (created = ? AND rowid < (SELECT rowid FROM experiments WHERE id=?))) "
+                        "ORDER BY created, rowid", (r["thread"], r["proposed_by"], r["id"], r["created"], r["created"], r["id"])).fetchall()
+    keys = {o["id"]: version_key(c, o) for o in waiting}
+    same = [o for o in waiting if keys[o["id"]] == key]
+    task = r["task"] if "task" in r.keys() else None
+    if same or task is None or not SAYS_VERSION.search(f"{r['title'] or ''} {r['why'] or ''}"):
+        return same
+    loose = [o for o in waiting if keys[o["id"]][:-1] == key[:-1]]    # all but the title the same: proposer, task, machine, ideas
+    core = title_core(r["title"])
+    full = [o for o in loose if core and title_core(o["title"]) == core]
+    if full:
+        return full[-1:]
+    head = title_core(r["title"], head=True)          # else the one waiting run whose title starts the same, never a guess between two
+    heads = [o for o in loose if head and title_core(o["title"], head=True) == head]
+    return heads if len(heads) == 1 else []
 
 
 def twin_paid_run(c, proposer: str, thread: int, task: Optional[int], code: str, inputs: list, models: list,
@@ -569,6 +702,8 @@ class Experiments:
                 c.execute("ALTER TABLE experiments ADD COLUMN model_ids TEXT")
             if "pilot" not in cols:                   # said to be a pilot by its proposer: it never counts toward an idea
                 c.execute("ALTER TABLE experiments ADD COLUMN pilot INTEGER NOT NULL DEFAULT 0")
+            if "warnings" not in cols:                # what it will miss on its machine, said when proposed: packages, models
+                c.execute("ALTER TABLE experiments ADD COLUMN warnings TEXT")
             from . import lineage
             lineage.setup(c)                          # where each run came from: versions, variants, builds-on, checks
         self._last_news: dict = {}
@@ -664,6 +799,7 @@ class Experiments:
              "model_ids": json.loads(r["model_ids"]) if "model_ids" in r.keys() and r["model_ids"] else None,
              "cloud_by": r["cloud_by"] if "cloud_by" in r.keys() else None,
              "pilot": bool(r["pilot"]) if "pilot" in r.keys() else False,
+             "warnings": json.loads(r["warnings"]) if "warnings" in r.keys() and r["warnings"] else [],
              # a running run: seconds since its last output (or its start), so a run that went silent can say so
              "quiet": round(self.hub.now() - r["last_beat"]) if r["status"] == "running" and r["last_beat"] else None}
         if files:
@@ -887,6 +1023,30 @@ class Experiments:
             return []
         return [model_folder(repo) for repo in have if not code_names_model(code, repo)]
 
+    def models_over_cap(self, c, lab, code: str) -> tuple:
+        """(the lab's models the code names that won't fit on a cloud machine, GB they come to): sandbox.stage_models
+        copies them in the lab's order until the 3 GB one machine gets, and leaves the rest out (Dec 18: v7b's two hosts)."""
+        dc = getattr(self.hub, "datachecks", None)
+        if not dc or not lab or not code or "data/models" not in code:
+            return [], 0.0
+        from .datasources import code_names_model, model_folder
+        from .sandbox import MODELS_STAGE_MAX
+        try:
+            have = dc.models(c, lab["id"])
+        except Exception:
+            return [], 0.0
+        used, total, over = 0, 0, []
+        for repo, mdl in have.items():
+            if not code_names_model(code, repo):
+                continue
+            size = sum(p[3] for p in mdl["files"])
+            total += size
+            if used + size > MODELS_STAGE_MAX:
+                over.append(model_folder(repo))
+            else:
+                used += size
+        return over, total / 2 ** 30
+
     def propose(self, me: str, body: ExperimentIn, again_of: Optional[str] = None) -> dict:
         title = " ".join(body.title.split())
         if len(body.code) > CODE_MAX:
@@ -1042,7 +1202,7 @@ class Experiments:
             if "METRIC" in body.code and not tested and not body.pilot and not again_of:
                 ideas = getattr(hub, "ideas", None)       # it measures the question with no idea: the hub drafts one to lock with it
                 if ideas:
-                    drafted = ideas.for_run(c, me, lab, eid, body.code, title)
+                    drafted = ideas.for_run(c, me, lab, eid, body.code, title, replaces=body.replaces)
             where = f" on {runner}" if runner else ""
             text = ((f"New version of “{old_title}” ({body.replaces}): the earlier run stays in the record. " if body.replaces else "")
                     + (f"A variant of “{parent['title']}” ({parent['ref']}): its own run; the first stays as it was. " if parent else "")
@@ -1056,6 +1216,24 @@ class Experiments:
             short = self.cloud_short(c, lab, self.row(c, eid))
             if short is not None:                     # told now, not first when its approver taps Approve
                 text += " " + short_words(short, body.minutes, lab["head"]) + f" Ask for {short} or fewer to run sooner."
+            # what it will miss on its machine: said now to its proposer and on the run, never a reason to refuse it
+            in_cloud = CLOUD_RUNNER in pool and runner in (None, CLOUD_RUNNER)
+            warns, said_warns = [], ""
+            missing = packages_missing(body.code, body.filename, reqs, body.preset, in_cloud)
+            if missing:
+                warns.append(f"{and_list(missing)} {'are' if len(missing) > 1 else 'is'}n't installed and not in its requirements")
+                said_warns += " Careful: " + packages_words(missing, in_cloud)
+            over, gb = self.models_over_cap(c, lab, body.code) if in_cloud else ([], 0.0)
+            if over:
+                from .sandbox import MODELS_STAGE_MAX
+                cap = MODELS_STAGE_MAX // 2 ** 30
+                warns.append(f"{and_list(over)} won't fit in the {cap} GB of models a machine gets")
+                said_warns += (f" Careful: the models it names come to {gb:.1f} GB, over the {cap} GB one machine gets, so "
+                               f"{and_list(over)} {'are' if len(over) > 1 else 'is'} left out of data/models/. Use fewer models in "
+                               "one run, or split it.")
+            if warns:
+                c.execute("UPDATE experiments SET warnings=? WHERE id=?", (json.dumps(warns), eid))
+                text += " Careful: " + "; ".join(warns) + "."
             hub.labs.event(c, lab, "run", text + (f" (for {approver} to approve)" if approver and approver != me else ""), by=me, ref=eid)
             hub.lab_changed(c, thread)
             out = self.out(self.row(c, eid))
@@ -1069,6 +1247,8 @@ class Experiments:
             still = still_waiting_words(c, thread, me, eid)
             if still:
                 out["still_waiting"] = still
+            if said_warns:
+                out["warned"] = said_warns
         hook = getattr(hub, "on_proposed", None)      # an overnight run may approve it under its lease (campaigns.py)
         if hook:
             try:
@@ -1079,7 +1259,7 @@ class Experiments:
                 out = {**self.out(self.row(c, eid)), "idea_draft": drafted,
                        **({"cloud_minutes_left": short} if short is not None else {}),
                        **({"models_not_named": unnamed, "models_said": models_unnamed_words(unnamed)} if unnamed else {}),
-                       **({"still_waiting": still} if still else {})}
+                       **({"still_waiting": still} if still else {}), **({"warned": said_warns} if said_warns else {})}
         return out
 
     def _replaces(self, c, me: str, lab, ref: str, eid: str) -> str:

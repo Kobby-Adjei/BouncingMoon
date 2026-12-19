@@ -4963,8 +4963,11 @@ function draftIdeaCell(c) {
         : nx.task ? `Locked. ${nm(nx.lead)} runs its test next` : "Locked. Numbers from before now can't count toward it."); })) },
     waitsRun ? "Lock this test and run" : "Lock this test") : null;
   const GUESS_WORDS = { metric: "the metric", arm: "the way that should win", baseline: "what it should beat" };
+  // a part the run's code doesn't name is left empty for the person: said as a pick, not as a guess
+  const unnamed = guessed.filter((k) => !f[k] && !(k === "baseline" && f.fixed != null)), guessedSome = guessed.filter((k) => !unnamed.includes(k));
   const weakNote = weak ? h("p", { class: "hint need", "data-k": "guessed-" + id }, gmark("need", "need", "needs you"),
-    ` The hub guessed ${listWords(guessed.map((k) => GUESS_WORDS[k]))} from ${c.run ? "the run's code" : "your words"}: pick ${guessed.length > 1 ? "them" : "it"} above before you lock it.`) : null;
+    guessedSome.length ? ` The hub guessed ${listWords(guessedSome.map((k) => GUESS_WORDS[k]))} from ${c.run ? "the run's code" : "your words"}: pick ${guessedSome.length > 1 ? "them" : "it"} above before you lock it.` : "",
+    unnamed.length ? ` Pick ${listWords(unnamed.map((k) => GUESS_WORDS[k]))} above: ${c.run ? "the run's code doesn't name" : "your words don't say"} ${unnamed.length > 1 ? "them" : "it"}.` : "") : null;
   // the test counts the unusual way round (a higher damage wins): said before the lock, with the one-tap way round
   const backNote = c.backwards && may && !drafting ? h("p", { class: "hint need", "data-k": "backwards-" + id }, gmark("need", "need", "needs you"), ` ${c.backwards} `,
     h("button", { class: "link", type: "button", "data-k": "flip-" + id, onclick: here(lab, press(async () => { await api("PUT", `/idea-drafts/${enc(id)}`, { higher: !c.fields.higher }); await refresh(true); return c.fields.higher ? "A lower number wins now" : "A higher number wins now"; })) },
@@ -5243,6 +5246,7 @@ function experimentCell(c, n) {
   const facts = waiting ? h("div", { class: "checks", "data-lift": "" },
     h("span", { text: mine ? "Waits for your OK" : `Waits for ${c.runner && AGENTS[c.runner] ? AGENTS[c.runner].person : lab.head}'s OK` }),
     c.held ? h("span", { class: "need", "data-k": "held-" + c.id, text: `Autopilot left this for you: ${c.held}` }) : null,
+    ...(c.warnings || []).map((w, i) => h("span", { class: "warn", "data-k": `run-warn-${i}-${c.id}`, text: w })),     // it will miss a package or a model
     h("span", { text: `up to ${c.minutes} min` }), h("span", { class: c.network || hfRun(c) ? "warn" : "", text: c.network ? "needs the internet" : c.models ? "reaches only the hub" : hfRun(c) ? hfRun(c) : "no internet" }), lamRun(c) ? lamAsk(c) : c.gpu ? h("span", { text: "needs a GPU" }) : null,
     mine ? h("button", { class: "btn small primary", type: "button", "data-k": "approve-" + c.id, onclick: press(async () => { const x = await api("POST", `/experiments/${enc(c.id)}/approve`, {}); return x.said || "Approved"; }) }, approveWords(c, "Approve and run")) : null,
     mine && isHead() && taken().length ? h("button", { class: "link", type: "button", "data-k": "approve-on-" + c.id, "aria-haspopup": "menu", "aria-expanded": "false",

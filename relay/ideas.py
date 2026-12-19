@@ -19,6 +19,7 @@ counts toward anything until it is locked.
 """
 from __future__ import annotations
 
+import ast
 import json
 import math
 import re
@@ -253,7 +254,7 @@ def from_note(fields: dict, note: str) -> dict:
         out[k] = f[k]
     if "higher" not in found and "metric" in found and f["metric"] != fields.get("metric"):
         out["higher"] = not lower_better(f["metric"])   # a new metric brings its own direction, unless the note said one
-    if out.get("arm") == out.get("baseline"):
+    if out.get("arm") and out.get("arm") == out.get("baseline"):
         out["arm"] = fields.get("arm") or "new"
     return out
 
@@ -349,6 +350,126 @@ def clean(f: dict) -> dict:
 BASELINE_WORDS = re.compile(r"base|control|chance|random|silen|current|old|none|null|default|no[-_]?audio|empty", re.I)
 
 
+FIELD_NAME = r"[A-Za-z0-9_][\w.\-]*"
+
+
+def _values(e, scope: dict, depth: int = 0) -> Optional[list]:
+    """The strings an expression can be, when the code spells them out: a literal, a list or tuple of them, a name
+    bound to one (by an assignment or the for loop it sits in), lists added together. None when it can't be told."""
+    if depth > 6:
+        return None
+    if isinstance(e, ast.Constant) and isinstance(e.value, (str, int)) and not isinstance(e.value, bool):
+        return [str(e.value)]
+    if isinstance(e, (ast.List, ast.Tuple, ast.Set)):
+        out = []
+        for x in e.elts:
+            v = _values(x, scope, depth + 1)
+            if v is None:
+                return None
+            out += v
+        return out
+    if isinstance(e, ast.Dict):                         # for k in {"a": …, "b": …}: its keys
+        return _values(ast.List(elts=[k for k in e.keys if k is not None]), scope, depth + 1) if None not in e.keys else None
+    if isinstance(e, ast.BinOp) and isinstance(e.op, ast.Add):
+        a, b = _values(e.left, scope, depth + 1), _values(e.right, scope, depth + 1)
+        return a + b if a is not None and b is not None else None
+    if isinstance(e, ast.Call) and isinstance(e.func, ast.Name) and e.func.id in ("list", "tuple", "sorted", "set") and len(e.args) == 1:
+        return _values(e.args[0], scope, depth + 1)
+    if isinstance(e, ast.Name) and e.id in scope:
+        out = []
+        for x in scope[e.id]:
+            v = _values(x, scope, depth + 1)
+            if v is None:
+                return None
+            out += v
+        return out
+    return None
+
+
+def metric_names(code: str) -> tuple:
+    """(metrics, arms, arms by metric) the code's METRIC lines can print, read from its f-strings in the order they come:
+    `arm={k}` inside `for k in ['own_tuned', 'real_stitched']` is those two arms, `arm={k}_stitched` their names with
+    _stitched. A name takes its values from the loop it sits in, else from what it is assigned. Only names the code
+    spells out: a part it works out at run time leaves that line's name out."""
+    try:
+        tree = ast.parse(code or "")
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return [], [], {}
+    binds, parent = {}, {}
+    for n in ast.walk(tree):
+        for ch in ast.iter_child_nodes(n):
+            parent[ch] = n
+        if isinstance(n, ast.Assign):
+            for t in n.targets:
+                if isinstance(t, ast.Name):
+                    binds.setdefault(t.id, []).append(n.value)
+    metrics, arms, per = [], [], {}
+    strs = sorted((n for n in ast.walk(tree) if isinstance(n, ast.JoinedStr)), key=lambda n: (n.lineno, n.col_offset))
+    for n in strs:
+        text = "".join(v.value for v in n.values if isinstance(v, ast.Constant) and isinstance(v.value, str))
+        if "METRIC" not in text:
+            continue
+        scope, p = {}, parent.get(n)                    # the loops it sits in, nearest first
+        while p is not None:
+            gens = [p] if isinstance(p, ast.For) else list(p.generators) if isinstance(p, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)) else []
+            for g in gens:
+                if isinstance(g.target, ast.Name) and g.target.id not in scope:
+                    scope[g.target.id] = [g.iter]
+            p = parent.get(p)
+        for k, v in binds.items():
+            scope.setdefault(k, v)
+        ms, as_ = _field(n.values, "name", scope) or [], _field(n.values, "arm", scope) or []
+        for m in ms:
+            if m not in metrics:
+                metrics.append(m)
+            for a in as_:
+                if a not in per.setdefault(m, []):
+                    per[m].append(a)
+        for a in as_:
+            if a not in arms:
+                arms.append(a)
+    return metrics[:20], arms[:20], per
+
+
+def literal_arms(code: str, metric: str) -> list:
+    """The arms a run's code prints for one metric as plain text: `METRIC name=<metric> … arm=<name>` on one line."""
+    out = []
+    for line in (code or "").splitlines():
+        if "METRIC" in line and re.search(r"\bname=" + re.escape(metric) + r"(?![\w.\-])", line):
+            for a in re.findall(r"\barm=([A-Za-z0-9_][\w.\-]*)", line):
+                if a not in out:
+                    out.append(a)
+    return out
+
+
+def _field(values: list, key: str, scope: dict) -> Optional[list]:
+    """The values `key=` can take in an f-string's parts: text and {names} up to the next space."""
+    opts, on = None, False
+    for v in values:
+        if isinstance(v, ast.Constant) and isinstance(v.value, str):
+            t = v.value
+            if not on:
+                m = re.search(r"(?:^|\s)" + key + r"=(\S*)", t)
+                if not m:
+                    continue
+                on, opts = True, [m.group(1)]
+                if m.end() < len(t):                  # a space after it: the value ended in this text
+                    break
+                continue
+            m = re.match(r"\S*", t)
+            opts = [o + m.group(0) for o in opts]
+            if m.end() < len(t):
+                break
+        elif on:
+            vals = _values(v.value, scope) if isinstance(v, ast.FormattedValue) and v.format_spec is None and v.conversion in (-1, 115) else None
+            if vals is None or len(opts) * len(vals) > 40:
+                return None
+            opts = [o + x for o in opts for x in vals]
+    if not opts:
+        return None
+    return [o for o in opts if re.fullmatch(FIELD_NAME, o)]
+
+
 def from_code(code: str, output: str = "") -> dict:
     """A test read from a run: the metric its METRIC lines name, the arms they print (from the code's literals, and the
     output when it already ran), which looks like the baseline, and how many seeds. Deterministic; only what it finds."""
@@ -357,18 +478,24 @@ def from_code(code: str, output: str = "") -> dict:
     ms = parse_metrics(output or "")
     names = [m["name"] for m in ms]
     lit = re.findall(r"METRIC[^\n\"']*?\bname=([A-Za-z_][\w.\-]*)", code or "")
-    metric = (names[0] if names else None) or (lit[0] if lit else None)
+    f_metrics, f_arms, f_per = metric_names(code)
+    metric = (names[0] if names else None) or (lit[0] if lit else None) or (f_metrics[0] if f_metrics else None)
     if not metric:
         return out
     out["metric"] = metric[:80]
     for m in ms:
         if m["name"] == metric and m.get("arm") and m["arm"] not in arms:
             arms.append(m["arm"])
-    for a in re.findall(r"\barm=([A-Za-z0-9_][\w.\-]*)", code or ""):
+    # and the ones its code prints for that metric (all it prints, when no line ties an arm to a metric)
+    in_code = literal_arms(code, metric) + f_per.get(metric, [])
+    for a in in_code or (re.findall(r"\barm=([A-Za-z0-9_][\w.\-]*)", code or "") + f_arms):
         if a not in arms:
             arms.append(a)
     if len(arms) >= 2:
-        base = next((a for a in arms if BASELINE_WORDS.search(a)), arms[-1])
+        base = next((a for a in arms if BASELINE_WORDS.search(a)), None)
+        if base is None:                              # no name says it's the baseline: which one wins is a guess
+            out["picked"] = False
+        base = base or arms[-1]
         out["baseline"] = base[:80]
         out["arm"] = next(a for a in arms if a != base)[:80]
     elif arms:
@@ -404,10 +531,11 @@ def names_in(code: str, output: str = "") -> tuple:
             metrics.append(m["name"])
         if m.get("arm") and m["arm"] not in arms:
             arms.append(m["arm"])
-    for n in re.findall(r"METRIC[^\n\"']*?\bname=([A-Za-z_][\w.\-]*)", code or ""):
+    f_metrics, f_arms, _ = metric_names(code)
+    for n in re.findall(r"METRIC[^\n\"']*?\bname=([A-Za-z_][\w.\-]*)", code or "") + f_metrics:
         if n not in metrics:
             metrics.append(n)
-    for a in re.findall(r"\barm=([A-Za-z0-9_][\w.\-]*)", code or ""):
+    for a in re.findall(r"\barm=([A-Za-z0-9_][\w.\-]*)", code or "") + f_arms:
         if a not in arms:
             arms.append(a)
     return metrics[:20], arms[:20]
@@ -444,6 +572,9 @@ def auto_text(f: dict, question: str = "", words: Optional[dict] = None) -> str:
     w = lambda n: (words or {}).get(n) or humanise(n)
     from .hypotheses import bar_words
     than = f"a fixed bar of {bar_words(f['fixed'])}" if f.get("fixed") is not None else w(f.get("baseline") or "")
+    if not f.get("arm") or not than:                  # the run names no arms: the person picks them
+        return (f"The run's {w(f.get('metric') or '')}: pick the way that should win and what it should beat"
+                + (f" ({question[:200]})" if question else ""))[:600]
     return (f"{w(f.get('arm') or '')} gets a {'higher' if f.get('higher', True) else 'lower'} {w(f.get('metric') or '')} than {than}"
             + (f" ({question[:200]})" if question else ""))[:600]
 
@@ -961,10 +1092,12 @@ class Ideas:
             return self.out(c, self.row(c, did))
 
     # ------------------------------------------------------------ a run that measures the question, with no idea
-    def for_run(self, c, by: str, lab, run: str, code: str, title: str = "", output: str = "") -> Optional[str]:
+    def for_run(self, c, by: str, lab, run: str, code: str, title: str = "", output: str = "", replaces: Optional[str] = None) -> Optional[str]:
         """An agent submitted a run that prints METRIC lines without testing an idea: the hub drafts the idea and its
         test from the run's own metric and arms (from its code, and its output when it already ran), for the person to
-        lock with the run as one approval. One open draft per notebook and metric: a later run takes its place."""
+        lock with the run as one approval. One open draft per notebook and metric: a later run takes its place, as a new
+        version (`replaces`) takes its old version's. Arms the run doesn't name are left for the person to pick: never
+        a made-up "new" and "current" (Dec 18)."""
         f = from_code(code, output)
         if not f.get("metric"):
             return None
@@ -972,18 +1105,17 @@ class Ideas:
                 c.execute("SELECT 1 FROM hypothesis_runs WHERE run=?", (run,)).fetchone():
             return None                               # it counts toward an idea already: a second draft would be a copy
         q = " ".join(str(lab["question"] or "").split()) if "question" in lab.keys() else ""
-        fields = {"metric": f["metric"], "arm": f.get("arm") or "new", "baseline": f.get("baseline") or "current",
+        fields = {"metric": f["metric"], "arm": f.get("arm") or "", "baseline": f.get("baseline") or "",
                   "higher": f.get("higher") if f.get("higher") in (True, False) else not lower_better(f["metric"], (code or "") + "\n" + (output or "")),
                   "seeds": f.get("seeds") or SEEDS, "predicted": None}
-        if fields["arm"] == fields["baseline"]:
-            fields["arm"] = "new"
-        guessed = [k for k in ("arm", "baseline") if not f.get(k) or fields[k] != f.get(k)]
-        text = auto_text(fields, q, plain_words(code, [fields["arm"], fields["baseline"], fields["metric"]]))
+        # what the person picks first: a part the run doesn't name, and which of two arms wins when no name says baseline
+        guessed = [k for k in ("arm", "baseline") if not fields[k] or not f.get("picked", True)]
+        text = auto_text(fields, q, plain_words(code, [x for x in (fields["arm"], fields["baseline"], fields["metric"]) if x]))
         now = self.hub.now()
-        old = c.execute("SELECT id FROM idea_drafts WHERE lab=? AND status IN ('drafting','ready') AND run IS NOT NULL", (lab["id"],)).fetchall()
-        for o in old:
+        old = c.execute("SELECT id, run FROM idea_drafts WHERE lab=? AND status IN ('drafting','ready') AND run IS NOT NULL", (lab["id"],)).fetchall()
+        for o in sorted(old, key=lambda o: o["run"] != replaces):     # the old version's own draft first
             r = self.row(c, o["id"])
-            if json.loads(r["fields"] or "{}").get("metric") == fields["metric"]:
+            if (replaces and o["run"] == replaces) or json.loads(r["fields"] or "{}").get("metric") == fields["metric"]:
                 c.execute("UPDATE idea_drafts SET run=?, fields=?, text=?, guessed=?, updated=? WHERE id=?",
                           (run, json.dumps(clean(fields)), text, json.dumps(guessed), now, o["id"]))
                 return o["id"]

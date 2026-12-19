@@ -63,4 +63,37 @@ def test_asking_the_person_for_a_runs_id_in_other_words_is_refused_with_the_runs
     assert r["isError"] and "Don't ask a person for a run id" in r["content"][0]["text"] and V2 in r["content"][0]["text"]
 
 
+def test_a_new_version_for_the_same_task_under_another_title_replaces_the_waiting_one(hub):
+    """Dec 18: the lead proposed "Wikitext-fit control: …", found a bug, and proposed "Wikitext-fit control v2: …",
+    "Replaces the first submission". Nothing linked them, so both waited for the person. Now the second replaces the first."""
+    c, t = hub
+    lab = new_lab(c, t)
+    n = c.post(f"/labs/{lab['id']}/tasks", headers=H(t["kobby"]), json={"to": "claude", "what": "Run the control."}).json()["task"]["id"]
+    tool(c, t["claude"], "start_task", {"task": n})
+
+    def run(title, why=""):
+        r = tool(c, t["claude"], "run_experiment", {"lab": lab["id"], "title": title, "code": "print(1)", "task": n, "why": why})
+        assert not r["isError"], r
+        return r["content"][0]["text"].split()[1]
+    get = lambda x: c.get(f"/experiments/{x}", headers=H(t["kobby"])).json()
+    v1 = run("Wikitext-fit control: same maps around the own layer vs real GPT-2 layer (5 hosts x 12 layers)")
+    other = run("Shuffled-text check of the same maps")             # another run for the task, no word of a version: both wait
+    assert get(v1)["status"] == "proposed" and get(other)["status"] == "proposed"
+    v2 = run("Wikitext-fit control v2: same maps around the own layer vs real GPT-2 layer (model paths written in full)",
+             "Replaces the first submission, whose model folders were built in code.")
+    assert get(v2)["replaces"] == v1 and get(v2)["status"] == "proposed"
+    assert get(v1)["status"] == "stopped" and get(v1)["error"] == f"Replaced by a new version ({v2}) before it ran."
+    assert get(other)["status"] == "proposed"                       # of two waiting, only the one whose title starts the same
+    # an approved run is never replaced, whatever the new one says
+    with c.app.state.store.tx() as db:
+        db.execute("UPDATE experiments SET status='approved', approved_by='kobby' WHERE id=?", (other,))
+    v3 = run("Shuffled-text check v2", "Replaces the earlier run.")
+    assert get(other)["status"] == "approved" and get(v3)["replaces"] is None
+    assert get(v2)["status"] == "proposed"                          # and a waiting run whose title starts otherwise stays
+    # two waiting runs whose titles only start the same: the hub doesn't guess which one a new version is of
+    a, b = run("Locked test: real layer vs removed"), run("Locked test: real layer vs shuffled")
+    c3 = run("Locked test v2: real layer vs never-trained", "Replaces the first submission.")
+    assert get(a)["status"] == get(b)["status"] == "proposed" and get(c3)["replaces"] is None
+
+
 from relay.tests.test_labs import H  # noqa: E402

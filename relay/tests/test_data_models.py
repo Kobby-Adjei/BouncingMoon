@@ -953,3 +953,46 @@ def test_a_model_named_in_pieces_still_goes_in_and_one_not_named_is_said_at_prop
     said = app.state.hosted.call("claude", row(labx), "run_experiment", {"lab": labx["id"], "title": "Load it by name", "code":
                                  "import os\nprint(os.listdir('data/models/acme--tiny-clap'))"}, n)
     assert "Careful" not in said, said
+
+
+def test_a_run_missing_a_package_or_over_the_model_cap_is_told_when_proposed(board, net, monkeypatch):
+    """Dec 18, v7b: it stopped at its first line because pyarrow and transformers weren't in its requirements (only torch
+    comes with a GPU run), and its machine left two models out, over the 3 GB one machine gets. Both are said when the
+    run is proposed, to its agent and on the run: a warning, never a refusal."""
+    from relay import experiments as EX
+    code = ("import os, json, re\nimport numpy as np, pandas as pd\nimport pyarrow.parquet as pq\nimport transformers\n"
+            "from transformers import AutoModel\nfrom sklearn.linear_model import Ridge\nfrom PIL import Image\nimport bm\n"
+            "try:\n    import wandb\nexcept ImportError:\n    wandb = None\nfrom . import helpers\n")
+    assert EX.imports_of(code) == ["os", "json", "re", "numpy", "pandas", "pyarrow", "transformers", "sklearn", "PIL", "bm"]
+    assert EX.packages_missing(code, "main.py", [], "pytorch-gpu", True) == ["pyarrow", "transformers"]
+    assert EX.packages_missing(code, "main.py", ["transformers>=4.40", "PyArrow==15.0"], "pytorch-gpu", True) == []
+    assert EX.packages_missing("import torch", "main.py", [], "pytorch-gpu", True) == []          # a GPU run has torch
+    assert EX.packages_missing("import torch", "main.py", [], "data", True) == ["torch"]
+    assert EX.packages_missing("import cv2, yaml", "main.py", ["pyyaml"], "data", True) == []
+    assert EX.packages_missing("import subprocess, sys\nsubprocess.run([sys.executable, '-m', 'pip', 'install', 'pyarrow'])\n"
+                               "import pyarrow", "main.py", [], "data", True) == []                 # it installs it itself
+    assert EX.packages_missing("this isn't python (", "main.py", [], "data", True) == []
+    c, app, kobby, labx = board
+    net.routes = model_routes()
+    cloud(c, kobby, labx)
+    n = give(app, labx["id"], "claude", "Get CLAP.")
+    app.state.hosted.call("claude", row(labx), "fetch_model", {"id": "acme/tiny-clap"}, n)
+    net.routes = {k.replace("acme/tiny-clap", "acme/other-clap"): v for k, v in model_routes().items()}
+    app.state.hosted.call("claude", row(labx), "fetch_model", {"id": "acme/other-clap"}, n)
+    with app.state.store.ro() as cx:
+        one = sum(p[3] for p in app.state.datachecks.models(cx, labx["id"])["acme/tiny-clap"]["files"])
+    monkeypatch.setattr(S, "MODELS_STAGE_MAX", one + 10)                          # room for one of the two
+    said = app.state.hosted.call("claude", row(labx), "run_experiment", {"lab": labx["id"], "title": "Stitch it", "preset": "pytorch-gpu",
+                                 "code": "import pyarrow.parquet as pq\nimport transformers\nimport torch\n"
+                                         "a = 'data/models/acme--tiny-clap'\nb = 'data/models/acme--other-clap'"}, n)
+    assert "It imports pyarrow and transformers, which aren't in its requirements" in said, said
+    assert "acme--other-clap is left out of data/models/" in said and "acme--tiny-clap is left" not in said, said
+    ex = c.get("/experiments", params={"lab": labx["id"]}, headers=H(kobby)).json()[0]
+    assert ex["status"] == "proposed" and ex["warnings"] == [
+        "pyarrow and transformers aren't installed and not in its requirements", "acme--other-clap won't fit in the 0 GB of models a machine gets"]
+    nb = c.get(f"/labs/{labx['id']}/notebook", headers=H(kobby)).json()
+    assert next(k for k in nb["cells"] if k["kind"] == "experiment" and k["id"] == ex["id"])["warnings"] == ex["warnings"]
+    said = app.state.hosted.call("claude", row(labx), "run_experiment", {"lab": labx["id"], "title": "Stitch it right", "preset": "pytorch-gpu",
+                                 "requirements": ["pyarrow", "transformers"], "code": "import pyarrow\nimport transformers\nimport torch\n"
+                                 "a = 'data/models/acme--tiny-clap'"}, n)
+    assert "It imports" not in said and "left out of data/models/" not in said, said

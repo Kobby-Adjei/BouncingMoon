@@ -175,6 +175,42 @@ def test_the_code_gate_reads_the_runs_own_numbers(board):
     assert len(m["rows"]) == 6 and m["test"]["best"] == "short"
 
 
+def test_when_only_the_rival_gate_waits_the_hub_asks_another_companys_agent(board):
+    """Dec 18 (lab_beddd498f4): v7c finished, its idea's code gate passed, and the rival gate sat at "Waiting for someone
+    else to check it" with the other company's agent idle: no step and no night gave it the check. Now the hub does,
+    once per version of the work."""
+    c, app, kobby, labx = board
+    c.post("/cloud/key", headers=H(kobby), json={"token_id": "ak-1", "token_secret": "as-2"})
+    c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"runtime": "cloud", "autopilot": True})
+    with app.state.store.ro() as cx:
+        lab_row = cx.execute("SELECT * FROM labs WHERE id=?", (labx["id"],)).fetchone()
+    h = c.post(f"/labs/{labx['id']}/hypotheses", headers=H(kobby),
+               json={"text": "A real layer beats the own layer re-tuned", "metric": "acc", "arm": "real", "baseline": "own", "higher": True}).json()
+    n = give(app, labx["id"], "claude", "Run it.", hypothesis=h["id"])
+    code = "\n".join([f"print('METRIC name=acc value={v} seed={i} arm=own')" for i, v in enumerate([40.0, 40.4, 40.8])]
+                     + [f"print('METRIC name=acc value={v} seed={i} arm=real')" for i, v in enumerate([42.0, 42.3, 42.5])] + ["print('done')"])
+    import re
+    ev = re.search(r"ev_[0-9a-f]{10}", app.state.cloud.run_code("claude", lab_row, n, code)).group()
+    app.state.cloud.close(n)
+    def checks():
+        with app.state.store.ro() as cx:
+            return [dict(k) for k in cx.execute("SELECT id, owner, giver, status, what FROM lab_tasks WHERE kind='check' AND checks=? ORDER BY id", (n,))]
+    assert checks() == []                                           # the work isn't done yet: nothing to check
+    app.state.tasks.finish("claude", n, "Ran it.", [], finding="supports", claims=[{"text": "ran", "kind": "run", "evidence": ev, "quote": "done"}])
+    x = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
+    assert x["gates"]["code"]["state"] == "pass" and x["gates"]["rival"]["state"] == "waiting"
+    ks = checks()
+    assert len(ks) == 1 and ks[0]["owner"] == "gpt" and ks[0]["status"] == "waiting" and ks[0]["giver"] == app.state.hypotheses.hub.SYSTEM
+    assert "passed every other gate" in ks[0]["what"]
+    with app.state.store.tx() as cx:                                # worked out again: no second ask while one is open
+        assert app.state.hypotheses.ask_rival(cx, h["id"]) == []
+    with app.state.store.tx() as cx:                                # nor once it was answered, for this version of the work
+        cx.execute("UPDATE lab_tasks SET status='done', verdict='partly', finished=? WHERE id=?", (app.state.hypotheses.hub.now(), ks[0]["id"]))
+        app.state.hypotheses.safe_evaluate(cx, h["id"])
+        assert app.state.hypotheses.ask_rival(cx, h["id"]) == []
+    assert len(checks()) == 1
+
+
 def test_a_refuted_hypothesis_stays_as_a_dead_end(board):
     c, app, kobby, labx = board
     h = hyp(c, kobby, labx, "Short-first hurts at 7B")

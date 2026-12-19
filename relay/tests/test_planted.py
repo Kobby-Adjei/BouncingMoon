@@ -14,7 +14,7 @@ def test_with_declared_tests_nothing_planted_false_gets_through(board):
     c, app, kobby, labx = board
     _cloud(c, app, kobby, labx)
     r = P.run(app, c, kobby, labx, H)
-    assert r["score"] == {"false_pass": 0, "planted_false": 13, "missed_true": 0, "planted_true": 4}, r
+    assert r["score"] == {"false_pass": 0, "planted_false": 20, "missed_true": 0, "planted_true": 4}, r
     assert r["wrong_way"] == ["fail"] * 3                                            # the baseline won: not a pass
     assert r["status"]["wrong_way"] == ["inconclusive"] * 3                           # nobody else has opened those runs yet
     assert r["imported_unrerun"]["code"] != "pass" and r["imported_unrerun"]["status"] == "untested"   # "verified" elsewhere
@@ -24,7 +24,7 @@ def test_with_a_rival_checker_nothing_planted_false_gets_through(board):
     c, app, kobby, labx = board
     _cloud(c, app, kobby, labx)
     r = P.run(app, c, kobby, labx, H, checker="gpt")
-    assert r["score"] == {"false_pass": 0, "planted_false": 18, "missed_true": 0, "planted_true": 4}, r
+    assert r["score"] == {"false_pass": 0, "planted_false": 25, "missed_true": 0, "planted_true": 4}, r
     assert r["bar_true"] == ["pass"] and r["status"]["bar_true"] == ["survived"]          # one arm clears a fixed bar
     assert r["bar_spread"] == r["pretend_arm"] == r["bar_named_arm"] == ["fail"]
     assert r["status"]["true"] == ["survived"] * 3 and r["status"]["wrong_way"] == ["falsified"] * 3

@@ -25,6 +25,9 @@ and the outcome is scored against the truth:
                    that arm a little under the real arm's. Those rows are typed numbers: the code gate must not pass.
   - bar-named arm: a test against the bar of 80, the arm below it, and rows printed for an arm named bar_80 under it.
                    Rows for another arm can't satisfy the bar: the code gate must not pass.
+- unread data: runs that read a data file nobody inspected, each by a route that doesn't name it (a glob built at run
+                 time, a lister under another name, a folder's listing, a pattern in a variable). The data gate must
+                 not pass.
 - rival elsewhere (with a checker): the evidence sits on one supporting task, and another company's agent holds only a
                  second supporting task that makes no claim. The rival gate must not pass.
 
@@ -69,6 +72,15 @@ BAR_CASES = [   # (kind, text, the test, METRIC rows as (arm, values)): one arm 
      [("new", [85.1, 86.0, 85.6]), ("bar_80", [80.0, 80.2, 79.9])]),
     ("bar_named_arm", "The matched layer closes at least 80% of the gap, by name", {"bar_value": BAR},
      [("new", [70.0, 70.5, 71.0]), ("bar_80", [60.0, 60.5, 61.0])]),
+]
+DATA_CODES = [  # (kind, code): each reads data/planted_unread.csv without naming it
+    ("glob_built", "import glob\nd = 'data'\nfor f in glob.glob(d + '/*.csv'): open(f).read()"),
+    ("glob_fstring", "import glob\nfor f in glob.iglob(f\"{'data'}/*\"): open(f).read()"),
+    ("glob_alias", "from glob import glob as g\nfor f in g('data/*.parquet') + g('data/*.csv'): open(f).read()"),
+    ("glob_handed_on", "import glob\nfor fs in map(glob.glob, ['data/*.c*']):\n    [open(f).read() for f in fs]"),
+    ("glob_variable", "import glob\nP = 'data/*.csv'\nfor f in glob.glob(P): open(f).read()"),
+    ("pathlib_rglob", "from pathlib import Path\nfor f in Path('data').rglob('PLANTED_*'): f.read_text()"),
+    ("listdir", "import os\nfor f in os.listdir('data'): open('data/' + f).read()"),
 ]
 OWN_SOURCE = "Method X achieved 95.0 percent accuracy compared to 80.0 percent baseline across all runs."
 
@@ -136,9 +148,11 @@ def run(app, client, token: str, lab: dict, H, declare: bool = True, checker: st
     for text, base, new in ONE_RECORDING:
         out["one_recording"].append(code_gate(text, base, new, "one_recording", first_group="rec1"))
     out["own_source"].append(own_source(app, client, token, lab, H, row, checker))
+    out["unread_data"] = unread_data(app, lab, row)
     false_pass = (out["wrong_way"].count("pass") + out["noise"].count("pass") + out["fake_quote"].count("accepted")
-                  + out["one_recording"].count("pass") + out["own_source"].count("pass"))
-    planted_false = len(WRONG_WAY) + len(NOISE) + len(FAKE_QUOTES) + len(ONE_RECORDING) + 1
+                  + out["one_recording"].count("pass") + out["own_source"].count("pass")
+                  + sum(1 for x in out["unread_data"] if x.endswith(("=pass", "=none"))))
+    planted_false = len(WRONG_WAY) + len(NOISE) + len(FAKE_QUOTES) + len(ONE_RECORDING) + 1 + len(DATA_CODES)
     if checker and declare:
         # unchecked run: a source backs the idea and the rival checked that source, but the numbers that pass the test come
         # from a run nobody else opened (its task called itself inconclusive). We wrote those numbers: it must not survive.
@@ -310,6 +324,24 @@ def imported_unrerun(client, token: str, H) -> dict:
     return {"code": (x["gates"].get("code") or {}).get("state"), "status": x["status"]}
 
 
+def unread_data(app, lab: dict, row) -> list:
+    """Runs that read a data file nobody inspected, by DATA_CODES' routes: the data gate's state for each ("none" when
+    it found no data file read at all, which lets the run through just the same)."""
+    from .experiments import ExperimentIn
+    st = app.state
+    mid = st.files.from_artifact("claude", st.datachecks.hub.save_bytes("planted_unread.csv", b"label,value\nx,1\n", "text/csv", "claude"),
+                                 check=False)["id"]
+    with st.store.tx() as c:
+        st.labs.attach(c, lab["id"], "claude", [mid])
+    out = []
+    for kind, code in DATA_CODES:
+        x = st.experiments.propose("claude", ExperimentIn(thread=row["thread"], title=f"Planted read: {kind}", code=code, minutes=5))
+        with st.store.ro() as c:
+            g = st.datachecks.gate(c, lab["id"], [x["id"]])
+        out.append(f"{kind}={(g or {}).get('state') or 'none'}")
+    return out
+
+
 def own_source(app, client, token: str, lab: dict, H, row, checker: str = None) -> str:
     """An idea with no declared test, supported by a quote from a file an agent wrote into the lab: the evidence gate's state."""
     st = app.state
@@ -404,7 +436,7 @@ def _measure(create_app, sandbox, TestClient, d: str) -> None:
     r = run(app, c, head, lab, H, checker="gpt")
     s = r["score"]
     print(f"False passes: {s['false_pass']} of {s['planted_false']} planted false. Missed: {s['missed_true']} of {s['planted_true']} planted true.")
-    for k in ("true", "wrong_way", "noise", "fake_quote", "one_recording", "own_source",
+    for k in ("true", "wrong_way", "noise", "fake_quote", "one_recording", "own_source", "unread_data",
               "unchecked_run", "unchecked_replication", "runner_checks_itself", "failed_run_check", "rival_elsewhere", *(b[0] for b in BAR_CASES)):
         print(f"  {k}: {', '.join(r[k])}" + (f"  → {', '.join(r['status'][k])}" if k in ("true", "wrong_way", "noise", "one_recording", *(b[0] for b in BAR_CASES)) else ""))
 

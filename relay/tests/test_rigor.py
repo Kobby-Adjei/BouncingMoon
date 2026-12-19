@@ -198,6 +198,43 @@ def test_an_ideas_verdict_waits_for_its_data_to_be_checked(board):
     assert g["why"] == "one_recording" and "n = 1 recording" in g["says"] and "1-1.WAV" in g["says"]
 
 
+def test_a_glob_reads_only_the_files_its_pattern_can_match(board):
+    """Dec 18 (lab_beddd498f4): a run that globbed one parquet was held for 20 csv files it never read, because any
+    glob counted as listing every file. A glob's pattern now names what it reads; a listing it can't narrow still counts all."""
+    c, app, kobby, labx = board
+    from relay.experiments import ExperimentIn
+    pq = upload(c, kobby, labx, "wikitext-2-raw-v1_validation-00000-of-00001.parquet", b"PAR1 not really", "application/octet-stream")
+    csv = upload(c, kobby, labx, "stitch_v6_gpt2_into_pythia160m.csv", b"a,b\n1,2\n", "text/csv")
+    dc = app.state.datachecks
+
+    def reads(code):
+        x = app.state.experiments.propose("claude", ExperimentIn(lab=labx["id"], title="Read", code=code))
+        with app.state.store.ro() as cx:
+            return set(dc.run_files(cx, labx["id"], x["id"]))
+    assert reads("import glob\nf = glob.glob('data/**/*_validation-*parquet', recursive=True)[0]\n"
+                 "ok = lambda p: glob.glob(p + '/*.safetensors') + glob.glob(p + '/*.bin')") == {pq}
+    assert reads("import glob\nd = 'data'\nfor f in glob.glob(d + '/*.csv'): open(f)") == {csv}
+    assert reads("from pathlib import Path\nfor f in Path('data').rglob('*.CSV'): open(f)") == {csv}   # either case
+    # what can't be narrowed counts every file: a folder's listing, a pattern held in a variable, a lister under
+    # another name or handed on, a pattern that matches data/ itself, "glob(" that isn't a call the hub can read
+    for code in ("import os\nfor f in os.listdir('data'): open('data/' + f)",
+                 "import glob\nP = 'data/*.parquet'\nglob.glob(P)",
+                 "from glob import glob as g\ng('data/*.parquet')",
+                 "import glob\nfs = list(map(glob.glob, ['data/*.parquet']))",
+                 "import glob\nglob.glob('data/*')",
+                 "import glob\nglob.glob('data/**', recursive=True)",
+                 "import glob\nexec(\"glob.glob('data/*.csv')\")\nglob.glob('data/*.parquet')",
+                 "!ls data\nimport glob\nglob.glob('data/*.parquet')"):
+        assert reads(code) == {pq, csv}, code
+    for code in ("import glob\nglob.glob('data/*.parquet')", "import glob\nfor f in glob.iglob(f'{root}/data/*.parquet'): pass"):
+        assert reads(code) == {pq}, code
+    # and the gate: the csv it never read no longer holds the idea back; the parquet it did read still does
+    x = app.state.experiments.propose("claude", ExperimentIn(lab=labx["id"], title="Read", code="import glob\nglob.glob('data/*.parquet')"))
+    with app.state.store.ro() as cx:
+        g = dc.gate(cx, labx["id"], [x["id"]])
+    assert g["state"] == "waiting" and "wikitext" in g["says"] and "stitch_v6" not in g["says"] and g["files"] == 1
+
+
 # ---------------------------------------------------------------- runs that measure need an idea
 CODE = ("import random\nfor s in range(5):\n    random.seed(s)\n"
         "    print(f'METRIC name=correct value={0.8 + random.random() / 10} seed={s} arm=gemini')\n"
@@ -460,3 +497,47 @@ def test_a_checker_opens_a_data_check_again_by_its_files_in_any_order(board):
     app.state.hosted.call("claude", lab_row(labx), "inspect_data", {"ids": [twin, quiet, other]}, j)
     with app.state.store.ro() as cx:
         assert prov.same_inspection(cx, j, ev, prov.opened_in(cx, j)) is None              # tap.wav itself still exists: not the same check
+
+
+# Dec 18 (lab_beddd498f4, ex_2212ded3ec): the run's METRIC lines print arm={k} for k in ['own_tuned', 'real_stitched'],
+# and the drafted test offered "new gets a lower damage than current"
+LOOPED_ARMS = ("import pandas as pd\nARMS = ['real_stitched', 'fake_stitched']\n"
+               "for pair in range(1, 6):\n"
+               "    for k in ['own_tuned', 'real_stitched']:\n"
+               "        print(f'METRIC name=damage value={0.1:.6f} seed={pair} arm={k}', flush=True)\n"
+               "        print(f'METRIC name=damage_middle value={0.2:.6f} seed={pair} arm={k}', flush=True)\n"
+               "    for k in ARMS + ['removed']: print(f'METRIC name=damage_v7 value={1} seed={pair} arm={k}')\n"
+               "    for k in ['real', 'fake']: print(f'METRIC name=switch_off value={2} seed={pair} arm={k}_stitched')\n"
+               "    print(f'METRIC name=damage value={3} seed={pair} arm={pick()}')\n")
+
+
+def test_a_drafted_test_offers_only_the_arms_its_run_prints():
+    metrics, arms, per = ID.metric_names(LOOPED_ARMS)
+    assert metrics == ["damage", "damage_middle", "damage_v7", "switch_off"]
+    assert arms == ["own_tuned", "real_stitched", "fake_stitched", "removed"]        # arm={pick()}: worked out at run time, left out
+    assert per["damage"] == ["own_tuned", "real_stitched"] and per["switch_off"] == ["real_stitched", "fake_stitched"]
+    f = ID.from_code(LOOPED_ARMS)
+    assert f["metric"] == "damage" and {f["arm"], f["baseline"]} == {"own_tuned", "real_stitched"} and f["picked"] is False
+    assert "new" not in ID.names_in(LOOPED_ARMS)[1] and "current" not in ID.names_in(LOOPED_ARMS)[1]
+    blank = ID.from_code("m = 'damage'\nfor s in range(5): print('METRIC name=damage value=1 seed=%d arm=%s' % (s, arm_of(s)))")
+    assert blank["metric"] == "damage" and "arm" not in blank and "baseline" not in blank
+
+
+def test_a_runs_draft_never_makes_up_new_and_current(lab):
+    c, app, kobby = lab
+    labx = cloud_lab(c, kobby, app)
+    from relay.experiments import ExperimentIn
+    x = app.state.experiments.propose("claude", ExperimentIn(lab=labx["id"], title="Fit control", code=LOOPED_ARMS))
+    d = c.get(f"/idea-drafts/{x['idea_draft']}", headers=H(kobby)).json()
+    assert d["run"]["id"] == x["id"] and {d["fields"]["arm"], d["fields"]["baseline"]} == {"own_tuned", "real_stitched"}
+    assert set(d["guessed"]) == {"arm", "baseline"}                                 # which one should win: the person picks
+    assert {"new", "current"}.isdisjoint(d["choices"]["arms"]) and "own_tuned" in d["choices"]["arms"]
+    # a run whose arms can't be read from its code: the parts stay empty for the person, and the draft says so
+    y = app.state.experiments.propose("claude", ExperimentIn(lab=labx["id"], title="Other metric", code=(
+        "for s in range(5): print('METRIC name=recall value=1 seed=%d arm=%s' % (s, arm_of(s)))")))
+    d = c.get(f"/idea-drafts/{y['idea_draft']}", headers=H(kobby)).json()
+    assert d["fields"]["arm"] == "" and d["fields"]["baseline"] == "" and not d["complete"] and set(d["guessed"]) == {"arm", "baseline"}
+    assert d["choices"]["arms"] == [] and "new" not in d["text"] and "pick the way that should win" in d["text"]
+    # a note that names neither arm doesn't make one up either
+    d = c.post(f"/idea-drafts/{y['idea_draft']}/change", headers=H(kobby), json={"note": "use 10 runs"}).json()
+    assert d["fields"]["arm"] == "" and d["fields"]["seeds"] == 10
