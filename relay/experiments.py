@@ -1198,11 +1198,22 @@ class Experiments:
                 old_title = self._replaces(c, me, lab, olds[-1]["id"], eid)
                 body = body.model_copy(update={"replaces": olds[-1]["id"]})
                 self.supersede(c, olds[:-1], eid)
-            drafted = None
+            drafted, counts_for = None, []
             tested = body.hypothesis or (task is not None and (c.execute("SELECT hypothesis FROM lab_tasks WHERE id=?", (task,)).fetchone() or {"hypothesis": None})["hypothesis"])
             if "METRIC" in body.code and not tested and not body.pilot and not again_of:
                 ideas = getattr(hub, "ideas", None)       # it measures the question with no idea: the hub drafts one to lock with it
-                if ideas:
+                hy = getattr(hub, "hypotheses", None)
+                # unless a locked test already measures what it prints: then it counts toward that test, and no copy is
+                # drafted. Only an agent's run of its own work: a person's code cell says itself which idea it tests (or
+                # none), a variant counts only when linked (lineage.py), and a check's or a chain question's runs never count
+                for hid in (ideas.covering(c, lab, body.code) if ideas and hy and not parent and self._covered_ok(c, me, lab, task) else []):
+                    try:
+                        hy.link_run(c, me, lab, hid, eid)
+                        counts_for.append(hid)
+                    except Exception as e:
+                        if type(e).__name__ != "HypothesisError":
+                            raise
+                if ideas and not counts_for:
                     drafted = ideas.for_run(c, me, lab, eid, body.code, title, replaces=body.replaces)
             where = f" on {runner}" if runner else ""
             text = ((f"New version of “{old_title}” ({body.replaces}): the earlier run stays in the record. " if body.replaces else "")
@@ -1212,7 +1223,8 @@ class Experiments:
                     + (" C" + models_words(models, cap, lab["head"], model_ids)[1:] + "." if models else "")
                     + (f" {body.why.strip()}" + ("" if body.why.strip()[-1:] in ".!?" else ".") if body.why and body.why.strip() else "")
                     + " Waiting for approval."
-                    + (" Its numbers count once its idea is locked: the hub drafted the test from the run." if drafted else
+                    + (" Its numbers count toward the locked test " + " and ".join(counts_for) + ", which measures what it prints." if counts_for else
+                       " Its numbers count once its idea is locked: the hub drafted the test from the run." if drafted else
                        " A pilot: its numbers don't count toward any idea." if body.pilot else ""))
             short = self.cloud_short(c, lab, self.row(c, eid))
             if short is not None:                     # told now, not first when its approver taps Approve
@@ -1239,6 +1251,8 @@ class Experiments:
             hub.lab_changed(c, thread)
             out = self.out(self.row(c, eid))
             out["idea_draft"] = drafted
+            if counts_for:
+                out["counts_for"] = counts_for
             if short is not None:
                 out["cloud_minutes_left"] = short
             unnamed = self.models_unnamed(c, lab, body.code)
@@ -1257,11 +1271,30 @@ class Experiments:
             except Exception:
                 pass
             with hub.store.ro() as c:
-                out = {**self.out(self.row(c, eid)), "idea_draft": drafted,
+                out = {**self.out(self.row(c, eid)), "idea_draft": drafted, **({"counts_for": counts_for} if counts_for else {}),
                        **({"cloud_minutes_left": short} if short is not None else {}),
                        **({"models_not_named": unnamed, "models_said": models_unnamed_words(unnamed)} if unnamed else {}),
                        **({"still_waiting": still} if still else {}), **({"warned": said_warns} if said_warns else {})}
         return out
+
+    @staticmethod
+    def _covered_ok(c, me: str, lab, task: Optional[int]) -> bool:
+        """May a run of `me`'s with no idea be linked to the locked tests that measure what it prints (ideas.covering)? An
+        agent's, under no task or a plain one of its own: never under a check (a second opinion isn't evidence for the
+        test it checks) or a question of the chain (exploring: its runs count toward no verdict, chain.py)."""
+        a = c.execute("SELECT role FROM agents WHERE handle=?", (me,)).fetchone()
+        if not a or a["role"] != "agent":
+            return False
+        if task is None:
+            return True
+        t = c.execute("SELECT * FROM lab_tasks WHERE id=?", (task,)).fetchone()
+        if not t or t["kind"] != "work" or t["checks"] or ("purpose" in t.keys() and t["purpose"]):
+            return False
+        if c.execute("SELECT 1 FROM sqlite_master WHERE name='questions'").fetchone():
+            for q in c.execute("SELECT task, tasks FROM questions WHERE lab=?", (lab["id"],)):
+                if q["task"] == task or task in json.loads(q["tasks"] or "[]"):
+                    return False
+        return True
 
     def _replaces(self, c, me: str, lab, ref: str, eid: str) -> str:
         """Check the run a new version replaces (a run in this lab, by the proposer or anyone if they head the lab) and

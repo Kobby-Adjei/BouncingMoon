@@ -469,11 +469,12 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
         # ---- runs that wait for an OK (or ran after one), on the lab's machine
         from .modelcalls import summary as calls_summary     # a run's model calls, in one line (modelcalls.py)
         if has("experiments"):
-            linked = {}                                  # a person's own run, done to test an idea
+            linked, linked_all = {}, {}                  # a person's own run, done to test an idea (or a run a locked test covers)
             if has("hypothesis_runs"):
-                linked = {u["run"]: u["hypothesis"] for u in c.execute(
-                    "SELECT h.run, h.hypothesis FROM hypothesis_runs h JOIN experiments x ON x.id=h.run WHERE x.thread=? AND h.task IS NULL",
-                    (r["thread"],))}
+                for u in c.execute("SELECT h.run, h.hypothesis FROM hypothesis_runs h JOIN experiments x ON x.id=h.run WHERE x.thread=? AND h.task IS NULL "
+                                   "ORDER BY h.rowid", (r["thread"],)):
+                    linked[u["run"]] = u["hypothesis"]
+                    linked_all.setdefault(u["run"], []).append(u["hypothesis"])
             for x in c.execute("SELECT * FROM experiments WHERE thread=? ORDER BY created", (r["thread"],)):
                 e = hub.experiments.out(x, full=True, files=False)
                 if e["task"] in hidden:
@@ -487,6 +488,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                               "seconds": e["seconds"], "runner": e["runner"], "error": e["error"], "exit_code": e["exit_code"],
                               "approved_by": e["approved_by"], "network": e["network"], "gpu": e["gpu"],
                               "task": e["task"], "idea": counts,
+                              **({"ideas": linked_all[e["id"]]} if len(linked_all.get(e["id"], [])) > 1 else {}),     # counts toward more than one
                               "stop_requested": e["stop_requested"], "replaces": e.get("replaces"), "from_run": e.get("from_run"), "quiet": e.get("quiet"),
                               **({"warnings": e["warnings"]} if e.get("warnings") and e["status"] == "proposed" else {}),
                               "started": e.get("started"),      # a running run's clock counts from here, not from when it was proposed

@@ -615,6 +615,47 @@ def humanise(name: str) -> str:
     return " ".join(re.sub(r"[_\-.]+", " ", str(name or "")).split())
 
 
+def superseded(c, lab_id: str, run: str, metric: Optional[str]) -> Optional[str]:
+    """A test the hub drafted from a run that already ran, and the work moved on since: a later version or variant of the
+    run, a later run in the same task, its task closed, or a test locked since on the same metric. Then "lock the drafted
+    test, then run it again" is yesterday's advice: the draft stays a cell, and leaves Needs you. What moved on, in
+    words, or None (a run still waiting for its OK is never moot: locking its draft is how it runs)."""
+    def has(t):
+        return bool(c.execute("SELECT 1 FROM sqlite_master WHERE name=?", (t,)).fetchone())
+    if run.startswith("code_run:"):
+        n = run.split(":", 1)[1]
+        x = c.execute("SELECT id, task, created FROM code_runs WHERE id=?", (int(n),)).fetchone() if n.isdigit() and has("code_runs") else None
+        if not x:
+            return None
+        status, task, created = "done", x["task"], x["created"]
+        later = c.execute("SELECT 1 FROM code_runs WHERE task=? AND id>?", (task, x["id"])).fetchone() if task is not None else None
+    else:
+        x = c.execute("SELECT * FROM experiments WHERE id=?", (run,)).fetchone() if has("experiments") else None
+        if not x:
+            return None
+        status, task, created = x["status"], x["task"], x["created"]
+        if status == "proposed":
+            return None
+        if status in ("declined", "superseded"):
+            return "That run was declined" if status == "declined" else "A newer version of that run took its place"
+        k = x.keys()
+        newer = c.execute("SELECT 1 FROM experiments WHERE replaces=? OR from_run=?" if "from_run" in k else "SELECT 1 FROM experiments WHERE replaces=?",
+                          (run, run) if "from_run" in k else (run,)).fetchone() if "replaces" in k else None
+        if newer:
+            return "A newer version of that run took its place"
+        later = c.execute("SELECT 1 FROM experiments WHERE task=? AND created>? AND id!=?", (task, created, run)).fetchone() if task is not None else None
+    if later:
+        return "A later run in the same task took its place"
+    if task is not None and has("lab_tasks"):
+        t = c.execute("SELECT status FROM lab_tasks WHERE id=?", (task,)).fetchone()
+        if t and t["status"] not in ("waiting", "working"):
+            return "Its task is closed"
+    if metric and has("hypotheses") and c.execute(
+            "SELECT 1 FROM hypotheses WHERE lab=? AND metric=? AND declared_at>? AND status!='withdrawn'", (lab_id, metric, created)).fetchone():
+        return f"A test locked since measures {metric}"
+    return None
+
+
 def names_in(code: str, output: str = "") -> tuple:
     """(metrics, arms) a run's METRIC lines name, from its output when it ran and its code's literals, in order."""
     from .hypotheses import parse_metrics
@@ -858,6 +899,7 @@ class Ideas:
                 words[m] = humanise(m)
         gloss = gloss or f.get("gloss") or (GLOSS.get(str(m).lower()) if m else None)
         rev = _rev(r)
+        moot = superseded(c, r["lab"], run, f.get("metric")) if run and r["status"] == "ready" else None
         return {"revision": rev if rev and not rev.get("pending") else None,
                 "redoing": bool(rev and rev.get("pending") and r["status"] == "drafting"),     # a note is being worked in
                 "id": r["id"], "lab": r["lab"], "by": r["by"], "text": r["text"], "bar": bool(r["bar"]), "from": r["refines"],
@@ -865,7 +907,8 @@ class Ideas:
                 "complete": complete(f), "notes": json.loads(r["notes"] or "[]"), "said": r["said"], "hypothesis": r["hypothesis"],
                 "task": r["task"], "task_status": task, "created": r["created"], "updated": r["updated"], "run": run_out,
                 "guessed": guessed_of(r), "choices": {"metrics": metrics, "arms": arms}, "words": words, "gloss": gloss,
-                "backwards": backwards(f, (code or "") + "\n" + (output or "")) if complete(f) else None}
+                "backwards": backwards(f, (code or "") + "\n" + (output or "")) if complete(f) else None,
+                "superseded": moot}
 
     def of_lab(self, c, lab_id: str) -> list:
         """The open drafts of a lab, oldest first: each is a cell in the notebook until it is locked or dropped."""
@@ -1200,6 +1243,29 @@ class Ideas:
             return self.out(c, self.row(c, did))
 
     # ------------------------------------------------------------ a run that measures the question, with no idea
+    def covering(self, c, lab, code: str, output: str = "") -> list:
+        """The locked tests in this notebook a run with no idea already measures: still open (untested or testing), not
+        refined by a newer idea, its metric one the run prints, and both its arm and its baseline (or its fixed bar) among
+        the arms the run prints. A run like that counts toward them: drafting a second test from it would be a copy the
+        person has to tell apart from the one they locked (Dec 19, lab_beddd498f4: the hub drafted "qwen beats random on
+        code_loss_10x" beside the locked "qwen beats own on code_loss_10x", for the run that locked test was for)."""
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='hypotheses'").fetchone():
+            return []
+        metrics, arms = names_in(code, output)
+        if not metrics:
+            return []
+        out = []
+        q = ",".join("?" * len(metrics))
+        for h in c.execute(f"SELECT * FROM hypotheses WHERE lab=? AND status IN ('untested','testing') AND declared_at IS NOT NULL "
+                           f"AND metric IN ({q}) ORDER BY declared_at", (lab["id"], *metrics)).fetchall():
+            if c.execute("SELECT 1 FROM hypotheses WHERE from_idea=? AND status!='withdrawn'", (h["id"],)).fetchone():
+                continue                              # a newer idea refines it: that one is the test now
+            seen = set(arms) | set(literal_arms(code, h["metric"]))
+            fixed = "pass_bar" in h.keys() and h["pass_bar"] is not None
+            if h["arm"] and h["arm"] in seen and (fixed or (h["baseline"] and h["baseline"] in seen)):
+                out.append(h["id"])
+        return out
+
     def for_run(self, c, by: str, lab, run: str, code: str, title: str = "", output: str = "", replaces: Optional[str] = None) -> Optional[str]:
         """An agent submitted a run that prints METRIC lines without testing an idea: the hub drafts the idea and its
         test from the run's own metric and arms (from its code, and its output when it already ran), for the person to

@@ -1187,7 +1187,9 @@ def mount(app, hub) -> None:
             raise ToolError(f"Couldn't propose it: {str(e)[:300]}")
         return (f"Proposed {x['id']} in lab {body.lab or x['thread']}. It runs once a person approves it on a machine "
                 f"they control. Call experiment_status with id {x['id']} to follow it."
-                + (" It tests no idea, so the hub drafted one from its METRIC lines: the person locks the idea and approves the run "
+                + (f" It counts toward the locked test {' and '.join(x['counts_for'])}: it prints that test's metric and arms, so "
+                   "the hub linked it and drafted no new test." if x.get("counts_for") else
+                   " It tests no idea, so the hub drafted one from its METRIC lines: the person locks the idea and approves the run "
                    "with one press, and then its numbers count." if x.get("idea_draft") else
                    " A pilot: its numbers count toward no idea." if x.get("pilot") else "")
                 + x.get("models_said", "") + x.get("warned", "") + x.get("still_waiting", "")), x     # stop_experiment withdraws one (hosted agents have no such tool)
