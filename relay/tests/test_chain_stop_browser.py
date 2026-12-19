@@ -106,7 +106,9 @@ def test_stop_needs_you_limit_and_helper_rows(served):
     pg.reload(wait_until="load")
     # Needs you: the chain paused at its limit, with the numbers and one press
     row = pg.wait_for_selector('[data-need="chain-limit"]')
-    assert "The question chain paused at its 2-hour limit." in row.text_content() and "2 questions wait" in row.text_content()
+    said = row.text_content()
+    assert "The question chain stopped at its own 2-hour time limit." in said and "2 questions wait" in said
+    assert "More time starts the next one now, then one at a time." in said and "paused" not in said.lower()
     assert pg.text_content('[data-k="next-chain-limit-chain-time"]') == "Add 2 hours"
     assert pg.is_visible('[data-k="next-chain-limit-other"]')
     # the lead's split question: one row per part, and who gathers

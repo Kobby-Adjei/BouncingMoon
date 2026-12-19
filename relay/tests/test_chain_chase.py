@@ -97,7 +97,7 @@ def test_a_limit_that_stops_the_chain_shows_in_needs_you_with_one_tap(hub):
     assert v["blocked"]["kind"] == "time" and not any(x["state"] == "working" for x in v["questions"])
     items = c.get("/me/needs", headers=H(head)).json()["items"]
     row = next(x for x in items if x["id"].startswith("chain:"))
-    assert row["text"] == "The question chain paused at its 2-hour limit. 2 questions wait."
+    assert row["text"] == "The question chain stopped at its own 2-hour time limit. 2 questions wait."
     lim = c.get(f"/labs/{lab['id']}/notebook", headers=H(head)).json()["chain"]["limit"]
     assert lim["kind"] == "time" and lim["hours"] == 2 and lim["waiting"] == 2 and lim["minutes"] == 40 and lim["dollars"] == 1.5
     # Add 2 hours is the chain's own keep-going: the next question starts, and the row is gone

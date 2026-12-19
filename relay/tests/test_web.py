@@ -313,6 +313,15 @@ def test_sign_in_and_adding_agents_are_kept():
     # a deploy reaches an open page: it checks for the new copy, and loads again when it takes over (not while you type)
     assert 'addEventListener("controllerchange"' in js and "reg.update()" in js and 'document.querySelector("dialog.sheet[open]")' in js
     assert "a.value.trim()" in js     # an empty focused box isn't typing: the composer is focused on every load
+    # a stale page waiting on a field it was only clicked into: it loads once the focus leaves it empty and the pointer is
+    # up and the page still a moment, or after half a minute untouched in one (keys, pointer, wheel and scroll all count as
+    # use), and every way (the hidden tab's too) brings the Ask box's focus back (bm_ask_focus, askBar)
+    sw = js[js.index('if ("serviceWorker" in navigator) {'):js.index("function forgetKept()")]
+    assert sw.count("reload()") >= 4 and sw.count("location.reload()") == 1 and 'sessionStorage.setItem("bm_ask_focus", LAB)' in sw
+    assert 'document.addEventListener("focusout"' in sw and "field(e.target) && empty(e.target)) whenStill()" in sw
+    assert 'for (const k of ["keydown", "pointermove", "wheel", "scroll"]) document.addEventListener(k, active, { capture: true, passive: true });' in sw
+    assert 'for (const k of ["pointerup", "pointercancel"])' in sw and "if (held || Date.now() - activeAt < STILL) return whenStill();" in sw
+    assert "!held && Date.now() - activeAt > 30000" in sw and "setTimeout(() => { if (stale && !busy()" not in sw
     html = open(os.path.join(WEB, "app.html")).read()
     assert "html:has(dialog:modal), html:has(dialog:modal) body, html:has(.reader), html:has(.reader) body { overflow: hidden;" in html   # nothing scrolls beneath a sheet
     assert "html:has(.viewer.cmpv), html:has(.viewer.cmpv) body { overflow: hidden;" in html
@@ -822,7 +831,7 @@ def test_nothing_pops_up_unasked():
     import re
     js, html = app_files()
     assert "function done(where, text, whole)" in js and ".donemark {" in html and "animation: donefade" in html
-    assert 'if (ok) done(b, typeof said === "string" ? said : said && said.text || "Done"' in js and 'if (typeof said === "string") toast(said)' not in js
+    assert 'if (ok && !stays) done(b, typeof said === "string" ? said : said && said.text || "Done"' in js and 'if (typeof said === "string") toast(said)' not in js
     # pressed stays pressed until the hub has it: the notebook redraws meanwhile, and the press is drawn again each time
     assert "ui.sending.set(k, true)" in js and "\n  pressing();\n  requestAnimationFrame(" in js and ".nrow.sending" in html
     for gone in ('toast("Saved', 'toast("Passkey added")', 'toast("Link turned off")', 'toast(`Copied', 'toast("Notifications on',
@@ -1308,7 +1317,10 @@ def test_each_agent_at_work_says_what_it_is_doing_in_a_faint_line_above_the_ask_
     assert "(c.live && c.live.text) || c.doing" in live and "(c.live && c.live.at) || c.started" in live        # the agent's own words
     assert 'avatar(r.face, "lvav " + r.ring)' in live and 'ring: a.state === "work" ? "busy" : a.state === "stuck" ? "stuck" : "need"' in live
     assert "go: () => jump(cid)" in live and "setInterval" not in live and "setTimeout" not in live
-    assert "askNode.live = () => liveLines(lines);" in js and "askNode.paint(); askNode.live(); return askNode;" in js
+    assert "askNode.live = () => liveLines(lines);" in js and "try { askNode.paint(); askNode.live(); askNode.drawn(); } catch (e) { askNode.failed(e); } return askNode;" in js
+    # a line that can't be drawn: plain words in the box's error line (never the exception's own), gone once they draw again
+    assert 'err.textContent = UNDRAWN; };' in js and 'askNode.drawn = () => { if (err.textContent === UNDRAWN) err.textContent = ""; };' in js
+    assert "couldn't be drawn (${e" not in js
     assert ".lv { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 28px; font-size: 13.5px;" in html and "color: var(--ink2); }" in html
     # a line whose words change fades in, and never with motion for someone who asked for less
     assert 'liveSaid.get(r.key) !== r.text' in live and "@starting-style { .lv.fresh { opacity: 0; } }" in html
@@ -1442,7 +1454,8 @@ def test_needs_you_is_one_row_per_decision_and_the_question_says_where_its_idea_
     bar = cut("function needsBar(pick) {", "// for ⌘K: this notebook's decisions")
     assert 'if (e.key === "Enter") { e.preventDefault(); const b = row.querySelector(".nacts > .btn:not(:disabled)") || row.querySelector(".ntext"); if (b) b.click(); }' in bar
     assert '"data-k": `next-more-${i}`, "aria-haspopup": "menu"' in bar and "menu(e.currentTarget, x.more.map(" in bar and "seeAll" not in js
-    assert 'const count = needCount(LAB);' in bar and 'let needs = pick.needs;' in bar and 'text: String(count)' in bar
+    # its count is its own rows, the count Where you are says too (Dec 19: "Waits on you · 8 things" over "Needs you 1")
+    assert 'const count = needs.length;' in bar and 'let needs = pick.needs;' in bar and 'text: String(count)' in bar and "needCount" not in bar
     assert 'class: "need-group"' in bar and 'grouped.size, "run"' in bar
     assert ".needs.clear { border-left-color: var(--line); }" in html and ".needs.clear h2 { color: var(--ink2); font-weight: 400; }" in html
     # the suggestions the bar no longer shows are commands; so is each decision's main button

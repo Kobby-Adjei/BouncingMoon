@@ -77,11 +77,13 @@ def dollars(v: float) -> str:
 
 
 def chain_line(ch: dict) -> str:
-    """The question chain paused at a limit, in the words Needs you shows (the app says the same, relay/web/app.js)."""
+    """The question chain stopped at one of its own limits, in the words Needs you shows (the app says the same,
+    relay/web/app.js chainLimitRow). "Paused" was the word for the head's own pause too, so a person read two pauses."""
     h = ch["hours"]
     at = (f"{round(h * 60)}-minute" if h < 1 else f"{h:g}-hour") if ch["kind"] == "time" else dollars(ch["budget"])
     n = ch["waiting"]
-    return f"The question chain paused at its {at} limit. {n} question{'' if n == 1 else 's'} wait" + ("s" if n == 1 else "") + "."
+    return (f"The question chain stopped at its own {at} {'time' if ch['kind'] == 'time' else 'spending'} limit. "
+            f"{n} question{'' if n == 1 else 's'} wait" + ("s" if n == 1 else "") + ".")
 
 
 # ------------------------------------------------------------ a person's choices

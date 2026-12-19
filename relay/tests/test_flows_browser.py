@@ -77,9 +77,10 @@ def test_approving_a_run_says_so_where_you_are_and_never_at_the_top(served):
     pg.click('dialog[open] .sacts button.primary, dialog[open] button:has-text("Approve run")')
     pg.wait_for_selector("dialog[open] >> text=Approving…")                       # the sheet says it's sending
     pg.locator("dialog[open]").wait_for(state="detached")
-    mark = pg.locator(".marks .donemark").first                                   # then a ✓ on the page, in sight
+    mark = pg.locator("#c-next .ndone").first                                     # then its row says so, in its own place, in sight
     mark.wait_for()
-    assert "Approved" in mark.text_content()
+    assert "Approved, queued to run" in mark.text_content()
+    assert not pg.locator(".marks .donemark").count()                             # said once: no second ✓ floating over the bar
     box = mark.bounding_box()
     assert box and 0 <= box["y"] <= 900 - box["height"] and 0 <= box["x"] <= 1440, box
     # the other run's row is its own: its button was never handed the first one's Sending…
