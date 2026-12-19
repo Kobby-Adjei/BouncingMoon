@@ -133,12 +133,26 @@ def test_a_second_open_while_the_first_read_is_on_its_way_keeps_the_ask_box(serv
         time.sleep(1.5)
         r.continue_()
     pg.route(f"**/labs/{s['lab']}/notebook*", slow)
+    # the page's own record of its notebook reads, when each was sent and when it came back, and the second route made by
+    # the page itself 0.3 s into its first read (the route above holds this side's thread while it waits, so a route sent
+    # from here would land only once the read is back)
+    pg.add_init_script("""(() => { const f = window.fetch; window.__nb = [];
+      window.fetch = function (u, o) { const s = String(u); if (!/\\/notebook(\\?|$)/.test(s)) return f.apply(this, arguments);
+        const x = { at: performance.now(), end: null }; window.__nb.push(x);
+        const hop = sessionStorage.getItem("hop");
+        if (hop && window.__nb.length === 1) setTimeout(() => { location.hash = hop; }, 300);
+        const p = f.apply(this, arguments); p.then(() => { x.end = performance.now(); }, () => { x.end = performance.now(); }); return p; }; })();""")
+    pg.evaluate("h => sessionStorage.setItem('hop', h)", f"#n/{s['lab']}/c/x")          # a second route to the same notebook, mid-read
     pg.goto(f"http://127.0.0.1:{port}/app#n/{s['lab']}")
     pg.reload(wait_until="load")
-    pg.wait_for_selector(".notebook-load", state="attached")
-    pg.evaluate("lab => { location.hash = '#n/' + lab + '/c/' + 'x'; }", s["lab"])       # a second route to the same notebook, mid-read
+    for _ in range(100):                                                                # (no wait_for_function: the app's CSP has no eval)
+        if pg.evaluate("() => location.hash.endsWith('/c/x')"):
+            break
+        time.sleep(0.1)
     pg.wait_for_selector('[data-k="ask-text"]')
-    assert len(reads) == 1, reads                                                       # the first read was kept, never started over
+    nb = pg.evaluate("window.__nb")
+    assert reads and nb and nb[0]["end"] and not [x for x in nb[1:] if x["at"] < nb[0]["end"]], nb       # the first read was kept, never started over
+    pg.evaluate("() => sessionStorage.removeItem('hop')")
     pg.evaluate("() => { window.__ta = document.querySelector('[data-k=\"ask-text\"]'); }")
     pg.click('[data-k="ask-text"]')
     pg.keyboard.type("use five pairs")
