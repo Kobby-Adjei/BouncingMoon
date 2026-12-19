@@ -119,6 +119,41 @@ def test_needs_counts_all_notebooks_before_truncating_the_palette_items(w, monke
     assert len({x["id"] for x in got["items"]}) == 50
 
 
+def test_each_thing_that_needs_you_says_since_when_it_has_waited(w):
+    """Needs you shows a small time on each row so the person sees what is recent: /me/needs gives each item the moment
+    it started waiting (the task given, the run proposed, the question asked), never the time of the poll. A limit has no
+    time of its own: it is when the hub first saw it, and that stays put between polls."""
+    n = w.give("claude", "kobby", "Pick the clips.")
+    x = mcp(w.c, w.t["claude"], "run_experiment", {"lab": w.lab["id"], "title": "Order judgement", "code": "print(1)"})
+    q = w.give("kobby", "claude", "Choose the clip length.")
+    w.app.state.tasks.start("claude", q)
+    w.app.state.talk.ask("claude", q, "Should the next test use 20 ms or 40 ms clips?", options=["20 ms", "40 ms"])
+    then = time.time()
+    with w.app.state.store.tx() as db:
+        db.execute("UPDATE lab_tasks SET created=? WHERE id=?", (then - 9 * 86400, n))
+        db.execute("UPDATE experiments SET created=? WHERE id=?", (then - 26 * 3600, x["id"]))
+        db.execute("UPDATE task_notes SET at=? WHERE task=?", (then - 240, q))
+    at = lambda: {i["kind"]: i["at"] for i in w.c.get("/me/needs", headers=H(w.t["kobby"])).json()["items"]}
+    got = at()
+    assert got["task"] == pytest.approx(then - 9 * 86400) and got["approval"] == pytest.approx(then - 26 * 3600)
+    assert got["question"] == pytest.approx(then - 240)
+    # the notebook's own rows read the same times off its problems (a run waiting for an OK)
+    lab = w.c.get(f"/labs/{w.lab['id']}", headers=H(w.t["kobby"])).json()
+    assert [p["at"] for p in lab["problems"] if p["kind"] == "approval"] == [pytest.approx(then - 26 * 3600)]
+    # a limit: no time of its own, so the moment the hub first saw it, the same on every poll after
+    assert w.c.put(f"/labs/{w.lab['id']}", headers=H(w.t["kobby"]), json={"budget": 2}).status_code == 200
+    with w.app.state.store.tx() as db:
+        db.execute("UPDATE lab_tasks SET cost=2.5 WHERE id=?", (q,))
+    w.app.state.needs.dirty(w.lab["id"])
+    w.flush()
+    first = at()["limit"]
+    with w.app.state.store.ro() as db:
+        seen = db.execute("SELECT at FROM needs_seen WHERE handle='kobby' AND key LIKE 'limit:%'").fetchone()["at"]
+    assert first == pytest.approx(seen)
+    time.sleep(0.05)
+    assert at()["limit"] == first
+
+
 def test_a_run_that_calls_models_says_its_cap():
     say = lambda **x: N.Needs.line(None, {"kind": "approval", "cell": "ex_1", "title": "Ask the models", **x}, {"ex_1": "run 3"})
     assert say(cap=2.0) == "Run 3 waits for your OK ($2 cap)" and say(cap=0.5) == "Run 3 waits for your OK ($0.50 cap)"

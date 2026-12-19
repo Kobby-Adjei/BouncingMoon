@@ -154,7 +154,8 @@ class Needs:
 
     def collect(self, c, r, p: str) -> list:
         """Everything in lab `r` that is for person `p` now, as they may see it. Each: {kind, key, lab, cell, fix, at,
-        actor, ...what its line needs}."""
+        actor, ...what its line needs}. at: since when it has waited, where the hub keeps that (an ask's, a run's, a task's
+        own time), else None: open_for then says when the hub first saw it (needs_seen)."""
         hub, labs = self.hub, self.hub.labs
         if "archived" in r.keys() and r["archived"]:
             return []
@@ -164,7 +165,7 @@ class Needs:
         agents = {a["handle"]: a for a in c.execute("SELECT * FROM agents")}
         name = lambda h: (agents[h]["display_name"] if h in agents and "display_name" in agents[h].keys() else None) or h
         whose = lambda h: hub.person_of(c, h) if h in agents else None
-        it = lambda kind, key, **kw: {"kind": kind, "key": key, "lab": r["id"], "cell": None, "fix": None, "at": now, "actor": None, **kw}
+        it = lambda kind, key, **kw: {"kind": kind, "key": key, "lab": r["id"], "cell": None, "fix": None, "at": None, "actor": None, **kw}
         tasks = {}
         if has("lab_tasks"):
             tasks = {t["id"]: t for t in c.execute("SELECT * FROM lab_tasks WHERE lab=?", (r["id"],))}
@@ -190,9 +191,9 @@ class Needs:
                     out.append(it("approval", f"approval:{e['id']}", cell=e["id"], at=e["created"], actor=e["proposed_by"],
                                   title=e["title"], cap=cap, ids=ids))
             elif q["kind"] == "join" and head:
-                out.append(it("join", f"join:{r['id']}:{q['who']}", fix="join", who=name(q["who"])))
+                out.append(it("join", f"join:{r['id']}:{q['who']}", fix="join", at=q.get("at"), who=name(q["who"])))
             elif q["kind"] == "offer" and head:
-                out.append(it("offer", f"offer:{r['id']}:{q['machine']}", fix="machine_offer", who=name(q["who"]), machine=q["machine"]))
+                out.append(it("offer", f"offer:{r['id']}:{q['machine']}", fix="machine_offer", at=q.get("at"), who=name(q["who"]), machine=q["machine"]))
             elif q["kind"] in ("budget", "cloud_limit") and head:
                 cap = x["budget"] if q["kind"] == "budget" else x["cloud_limit"]
                 out.append(it("limit", f"limit:{r['id']}:{q['kind']}:{cap}", fix=q["kind"], limit=q["kind"], cap=cap))
@@ -206,7 +207,8 @@ class Needs:
             from .chain import limit_reached
             ch = limit_reached(c, r, now)
             if ch:
-                out.append(it("limit", f"chain:{r['id']}:{ch['kind']}:{ch['started']}", fix="chain", limit="chain_" + ch["kind"], chain=ch))
+                out.append(it("limit", f"chain:{r['id']}:{ch['kind']}:{ch['started']}", fix="chain", limit="chain_" + ch["kind"], chain=ch,
+                              at=ch["started"] + ch["hours"] * 3600 if ch["kind"] == "time" else None))   # its hours ran out then
         if head and not col(r, "paused"):           # autopilot off: a step's first task, or a hand-off, waits for their OK (loop.py);
                                                     # stopped everything: nothing to OK until Resume, so none of it needs them
             for t in tasks.values():
@@ -410,6 +412,7 @@ class Needs:
         """What waits for this person to act, in every notebook of theirs (the app's count): one line per decision, so
         three tasks stuck for one reason count once. here: the notebook they have open (a visit). A line from a notebook
         they left (left) has quiet: true: it is still listed, never dropped, but the app groups it and doesn't count it.
+        Each has at: since when it has waited (the small time on its row in the app).
         Someone asking to join or offering a machine is a person waiting: never quiet."""
         if here:
             self.visited(p, here)
@@ -419,18 +422,19 @@ class Needs:
             if not self.is_person(c, p):
                 return []
             now = self.hub.now()
+            first_seen = {s["key"]: s["at"] for s in c.execute("SELECT key, at FROM needs_seen WHERE handle=? AND gone IS NULL", (p,))}
             for r in self.labs_of(c, p):
                 if self.left(c, r, p, here, now):
                     quiet.add(r["id"])
                 if r["paused"]:
-                    if r["head"] == p:
-                        groups[f"resume:{r['id']}"] = [(r, {"kind": "resume", "lab": r["id"], "cell": None, "fix": None})]
+                    if r["head"] == p:                   # stopped then: the switch writes the notebook's time (loop.py)
+                        groups[f"resume:{r['id']}"] = [(r, {"kind": "resume", "lab": r["id"], "cell": None, "fix": None, "at": r["updated"]})]
                     continue
                 items = [x for x in self.collect(c, r, p) if x["kind"] in OPEN]
                 fetchok = getattr(self.hub, "fetchok", None)
                 if fetchok:
                     for ask in fetchok.open_for(c, p, r["id"]):
-                        groups[f"fetch:{ask['id']}"] = [(r, {"kind": "fetch", "lab": r["id"], "cell": None, "fix": None, "host": ask["host"]})]
+                        groups[f"fetch:{ask['id']}"] = [(r, {"kind": "fetch", "lab": r["id"], "cell": None, "fix": None, "host": ask["host"], "at": ask["at"]})]
                 at = {f"keep:{x['limit']}" for x in items if x["kind"] == "limit"}
                 items = [x for x in items if not (x["kind"] == "stuck" and x.get("cause") in at)]   # stopped at that limit: the limit is the one thing
                 for x in items:
@@ -438,8 +442,11 @@ class Needs:
         out = []
         for key, xs in groups.items():
             r, x = xs[0]
+            # since when it has waited: its own time, else when the hub first saw it, else now (it is new: the next read
+            # of the lab writes it down). A decision several cells share waited from the first of them.
+            at = min((y.get("at") or first_seen.get(y.get("key")) or now for _, y in xs), default=now)
             out.append({"id": key, "kind": x["kind"], "lab": r["id"], "name": r["name"], "cell": x["cell"], "fix": x["fix"], "n": len(xs),
-                        "text": self.group_line(x, len(xs)) if len(xs) > 1 else self.line(x, {}), "url": self.url(x),
+                        "text": self.group_line(x, len(xs)) if len(xs) > 1 else self.line(x, {}), "url": self.url(x), "at": at,
                         "quiet": r["id"] in quiet and x["kind"] not in ("join", "offer")})
         return out
 

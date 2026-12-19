@@ -631,15 +631,17 @@ class Labs:
         """What is keeping the lab from moving, in plain words: the app shows it on the lab with the one button that fixes
         it, agents read it in their briefing. Each is {kind, who, text, fix}; fix names that one thing (key, add_agent,
         run_step, give_task, machine, budget, cloud_limit, approve, start_helper, open_task). Things are named by their own
-        words, never by a number: an agent by its name, a task by what it asks, a run by its title."""
+        words, never by a number: an agent by its name, a task by what it asks, a run by its title. `at`, where the hub knows
+        it: since when it has waited (a run proposed, a task stuck or quiet since its last move), for the small time Needs you
+        shows on its row. A state with no start of its own (no key, no computer) has none."""
         out, hub = [], self.hub
         tk, hosted = getattr(hub, "tasks", None), getattr(hub, "hosted", None)
         if me is not None and me == r["head"]:            # people asking to join: only the head decides, so only the head sees them
-            for a in c.execute("SELECT handle FROM lab_join_asks WHERE lab=? ORDER BY at", (r["id"],)):
-                out.append({"kind": "join", "who": a["handle"], "fix": "join", "text": f"{a['handle']} asks to join this notebook."})
+            for a in c.execute("SELECT handle, at FROM lab_join_asks WHERE lab=? ORDER BY at", (r["id"],)):
+                out.append({"kind": "join", "who": a["handle"], "fix": "join", "at": a["at"], "text": f"{a['handle']} asks to join this notebook."})
             for m in x.get("machines") or []:              # compute a member offers: the head takes it or not
                 if not m["accepted"]:
-                    out.append({"kind": "offer", "who": m["by"], "machine": m["machine"], "fix": "machine_offer",
+                    out.append({"kind": "offer", "who": m["by"], "machine": m["machine"], "fix": "machine_offer", "at": m.get("at"),
                                 "text": f"{m['by']} offers {m['name']} to run this notebook's runs, on their own account."})
         # a blind step: the others' tasks in it (and the runs they asked for) stay out of sight until it ends, here as in the
         # notebook, the briefing and search; the head sees the whole lab
@@ -684,7 +686,7 @@ class Labs:
                 from .narrate import sentences
                 why = sentences(last["result"])
                 to = hosted.fallback(c, last) if hosted else None     # the same choice the hub makes on its own
-                out.append({"kind": "step_stuck", "who": last["owner"], "task": last["id"], "fix": "reassign", "to": to,
+                out.append({"kind": "step_stuck", "who": last["owner"], "task": last["id"], "fix": "reassign", "to": to, "at": last["touched"],
                             "text": f"Step {r['step'] + 1} hasn't moved in {ago(hub.now() - (last['touched'] or hub.now()))}. "
                                     f"{name(last['owner'])} can't {'wrap it up' if last['purpose'] == 'wrapup' else 'start it'}"
                                     + (f": {why}" if why else ".")})
@@ -712,10 +714,10 @@ class Labs:
                         w = c.execute("SELECT what FROM lab_tasks WHERE id=?", (t["checks"],)).fetchone()
                         text = (f"{tries} checks of “{gist(w['what'] if w else '')}” got stuck, so agents won't check it again. "
                                 f"The last, by {name(t['owner'])}" + (f": {why}" if why else ".")) if card.get("action") != "answer" else text
-                    out.append({"kind": "stuck", "who": t["owner"], "task": t["id"], "fix": "open_task", "cause": cause, "text": text,
+                    out.append({"kind": "stuck", "who": t["owner"], "task": t["id"], "fix": "open_task", "cause": cause, "text": text, "at": t["touched"],
                                 "_why": why or f"“{gist(t['what'])}”"})
                 elif hub.now() - (t["touched"] or 0) > QUIET_AFTER and not (getattr(hub, "talk", None) and hub.talk.blocked(c, t["id"])):
-                    out.append({"kind": "quiet", "who": t["owner"], "task": t["id"], "fix": "open_task",
+                    out.append({"kind": "quiet", "who": t["owner"], "task": t["id"], "fix": "open_task", "at": t["touched"],
                                 "text": f"{name(t['owner'])} went quiet on “{gist(t['what'])}”: nothing from it in {ago(hub.now() - t['touched'])}."})
             for t in c.execute("SELECT * FROM lab_tasks WHERE lab=? AND kind!='signoff' AND status='waiting' ORDER BY id", (r["id"],)):
                 if t["id"] in hidden:
@@ -726,13 +728,13 @@ class Labs:
                     listening = a["listener_seen"] and hub.now() - a["listener_seen"] < 150
                     if listening and providers.helper_blocked(a):          # it's on, but its app can't work: say what to fix
                         whose = "your" if me is not None and me == a["person"] else f"{a['person']}'s" if a["person"] else "its"
-                        out.append({"kind": "asleep", "who": t["owner"], "task": t["id"],
+                        out.append({"kind": "asleep", "who": t["owner"], "task": t["id"], "at": t["touched"] or t["created"],
                                     "fix": "open_task" if a["listener_why"] == "limited" else "sign_in", "app": a["listener_app"],
                                     "why": a["listener_why"], "mine": me is not None and me == a["person"],
                                     "text": f"{name(t['owner'])} has “{gist(t['what'])}” waiting. " + providers.helper_trouble(a, whose)})
                         continue
                     if not listening:
-                        out.append({"kind": "asleep", "who": t["owner"], "task": t["id"], "fix": "start_helper", "app": a["listener_app"],
+                        out.append({"kind": "asleep", "who": t["owner"], "task": t["id"], "fix": "start_helper", "app": a["listener_app"], "at": t["touched"] or t["created"],
                                     "text": f"{name(t['owner'])} has “{gist(t['what'])}” waiting, but its computer isn't listening."})
                         continue
                 # an agent the hub doesn't run hasn't picked its task up in a long while (its app is out of usage, or nobody
@@ -740,7 +742,7 @@ class Labs:
                 from .loop import waits
                 if connected and hub.now() - (t["touched"] or t["created"] or hub.now()) > WAITING_AFTER and not waits(c, t) \
                         and not (getattr(hub, "talk", None) and hub.talk.blocked(c, t["id"])):
-                    out.append({"kind": "quiet", "who": t["owner"], "task": t["id"], "fix": "open_task",
+                    out.append({"kind": "quiet", "who": t["owner"], "task": t["id"], "fix": "open_task", "at": t["touched"] or t["created"],
                                 "text": f"{name(t['owner'])} hasn't picked up “{gist(t['what'])}” in {ago(hub.now() - (t['touched'] or t['created']))}."})
         # one agent stuck again and again: it may be going round the same block. Its stuck tasks are one row (each keeps
         # its own way out on its cell); a question it asks, or tasks waiting on the internet, stay their own rows
@@ -752,7 +754,7 @@ class Labs:
             if len(ps) >= REPEAT_AFTER:
                 at = out.index(ps[0])
                 out[:] = [p for p in out if not any(p is q for q in ps)]
-                out.insert(at, {"kind": "repeat", "who": h, "task": ps[-1]["task"], "tasks": [p["task"] for p in ps], "fix": "open_task",
+                out.insert(at, {"kind": "repeat", "who": h, "task": ps[-1]["task"], "tasks": [p["task"] for p in ps], "fix": "open_task", "at": ps[-1].get("at"),
                                 "text": f"{name(h)} got stuck {len(ps)} times. Latest: {ps[-1]['_why']}"})
         for p in out:
             p.pop("_why", None)
@@ -800,7 +802,7 @@ class Labs:
                 ok_by = (hub.person_of(c, e["runner"]) if e["runner"] and e["runner"] != "cloud"
                          else r["head"] if e["runner"] == "cloud" or rt == "cloud"
                          else hub.person_of(c, rt) if rt and ex and ex.is_runner(c, rt) else None) or r["head"]
-                out.append({"kind": "approval", "who": e["proposed_by"], "run": e["id"], "fix": "approve", "by": ok_by,
+                out.append({"kind": "approval", "who": e["proposed_by"], "run": e["id"], "fix": "approve", "by": ok_by, "at": e["created"],
                             "text": f"“{gist(e['title'])}” waits for {ok_by}'s OK to run." + self._calls(e)
                             + (f" Its {older} earlier version{'s' if older > 1 else ''} go{'' if older > 1 else 'es'} with it." if older else "")})
         rt = x["runtime"]
@@ -844,7 +846,7 @@ class Labs:
             for e in c.execute("SELECT * FROM experiments WHERE thread=? AND status='proposed' ORDER BY created", (r["thread"],)).fetchall():
                 short = hub.experiments.cloud_short(c, r, e)
                 if short is not None:                # the head sees it with the one-tap raise, before Approve would refuse it
-                    out.append({"kind": "cloud_limit", "who": None, "fix": "cloud_limit", "run": e["id"],
+                    out.append({"kind": "cloud_limit", "who": None, "fix": "cloud_limit", "run": e["id"], "at": e["created"],
                                 "text": f"“{e['title']}” asks for {e['minutes']} cloud minutes and the lab has {short} left. "
                                         "Raise the limit to approve it."})
                     break
