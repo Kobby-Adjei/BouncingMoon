@@ -1199,7 +1199,7 @@ def test_the_ask_box_is_plain_and_says_where_it_goes_in_one_line():
         assert gone not in box, gone
     assert 'ta.placeholder = w ? (matchMedia("(max-width: 760px), (max-height: 500px)").matches ? `Reply to ${nm(w.c.by)}…` : waits(w) ? "Your answer…" : "Your reply…") : ASK_REST;' in box
     assert 'if (!m.what) { ta.focus(); return; }' in box and "Write what to ask or tell." not in js        # nothing typed: no red, the cursor goes in
-    assert 'h("div", { class: "askhead" }, lines, h("div", { class: "askfoot" }, toLine)), ideaLine, splitLine, h("div", { class: "askrow" }, whoSlot, at, ta, send)' in box          # the line sits above the box, face chip on the row's left
+    assert 'h("div", { class: "askhead" }, lines, h("div", { class: "askfoot" }, toLine)), ideaLine, h("div", { class: "askrow" }, whoSlot, at, ta, send)' in box          # the line sits above the box, face chip on the row's left
     foot = html[html.index("\n.askfoot {"):html.index("\n", html.index("\n.askfoot {") + 1)]
     assert "flex-wrap: nowrap" in foot and "white-space: nowrap" in foot and "overflow: hidden" in foot             # one line, never more
     assert ".asktxt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }" in html
