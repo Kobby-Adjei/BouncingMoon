@@ -24,8 +24,10 @@ JSON and writes the spectrogram's PNG bytes, base64, in it.
 from __future__ import annotations
 
 import array
+import ast
 import base64
 import contextlib
+import fnmatch
 import json
 import math
 import os
@@ -62,8 +64,132 @@ SILENT_DB = -50.0                  # a 50 ms frame quieter than this (dBFS) is s
 BANDS = ((0, 250), (250, 500), (500, 1000), (1000, 2000), (2000, 4000), (4000, 8000))
 IDS_MAX = 12                       # files one inspect_data call checks
 LIST_MAX = 40                      # files an agent's file list names (the rest are counted)
-# a run's code that lists data/ rather than naming files reads every data file there
-LISTS_DIR = re.compile(r"\b(?:listdir|scandir|iterdir|glob|walk)\s*\(")
+# a run's code that lists data/ rather than naming files reads every data file there, or (a glob) every file its pattern
+# can match: listed() works out which
+LISTS_DIR = re.compile(r"(?:listdir|scandir|iterdir|glob|walk|glob0|glob1)\s*\(")
+LISTERS = {"listdir", "scandir", "iterdir", "walk", "glob", "iglob", "rglob", "glob0", "glob1"}
+GLOBS = {"glob", "iglob", "rglob"}
+
+
+def _tail(e) -> Optional[str]:
+    """The end of the path a glob's pattern expression makes, as a pattern: what its last piece of text says, with
+    anything worked out at run time as *. None when nothing at its end is fixed text."""
+    if isinstance(e, ast.Constant) and isinstance(e.value, str):
+        return e.value
+    if isinstance(e, ast.JoinedStr):                  # f"{d}/*.csv": the text after the last {…}
+        t = ""
+        for v in reversed(e.values):
+            if not (isinstance(v, ast.Constant) and isinstance(v.value, str)):
+                return _after_unknown(t)
+            t = v.value + t
+        return t
+    if isinstance(e, ast.BinOp) and isinstance(e.op, (ast.Add, ast.Div)):   # d + "/*.csv", Path(d) / "*.csv"
+        t = _tail(e.right)
+        if t is None:
+            return None
+        return t if isinstance(e.op, ast.Div) else _after_unknown(t)
+    if isinstance(e, ast.Call):                       # os.path.join(d, "*.csv"), Path(d, "*.csv")
+        f = e.func
+        name = f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else ""
+        if name in ("join", "Path", "PurePath", "PosixPath") and e.args and not e.keywords:
+            return _tail(e.args[-1])
+    return None
+
+
+def _after_unknown(t: str) -> Optional[str]:
+    """Fixed text that follows a part worked out at run time, as a pattern: * then the text. None when that text has
+    glob brackets in it, since the unknown part may have opened a [class] the text closes (f"data/[{x}]*.csv")."""
+    if not t or "[" in t or "]" in t:
+        return None
+    return "*" + t
+
+
+def listed(code: str):
+    """What a run's code lists: None when it lists nothing, "all" when it lists a folder or anything that can't be
+    worked out (every data file counts as read), else the patterns its globs match a file name by (the last part of
+    each, and any text in the code ending in a data extension, for a file named from a found one). Code that isn't
+    Python, a lister called by another name or handed on uncalled, a lister's name anywhere else in the text (a comment,
+    a string), a found file's folder or a name put in its place (parent, dirname, with_name) all count as "all": a file
+    the code may have read is never left out."""
+    code = code or ""
+    if not LISTS_DIR.search(code) and not re.search(r"\b(?:i|r)?glob\b|\blistdir\b|\bscandir\b|\biterdir\b|\bwalk\b", code):
+        return None
+    if "data" not in code:                            # as before: a listing that never names data/ isn't of the lab's files
+        return None
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return "all"
+    pats, calls, callees = [], 0, set()
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.Import, ast.ImportFrom)):
+            for a in n.names:                           # from glob import glob as g: g(...) is a lister by another name
+                if a.asname and (a.name.split(".")[-1] in LISTERS or a.name in ("glob", "os", "pathlib", "os.path")):
+                    return "all"
+        if not isinstance(n, ast.Call):
+            continue
+        f = n.func
+        name = f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else None
+        if name not in LISTERS:
+            continue
+        calls += 1
+        callees.add(id(f))
+        if name not in GLOBS:
+            return "all"                                # a folder's whole listing
+        arg = n.args[0] if n.args else next((k.value for k in n.keywords if k.arg in ("pathname", "pattern")), None)
+        t = _tail(arg) if arg is not None else None
+        if t is None:
+            return "all"
+        last = t.rstrip("/").rsplit("/", 1)[-1] if t.rstrip("/") else "*"
+        pats.append(last or "*")
+    for n in ast.walk(tree):                            # a found file's folder, or a name put in its place: anything beside it
+        if isinstance(n, ast.Attribute) and n.attr in ("parent", "parents", "dirname", "with_name", "with_stem"):
+            return "all"
+        if isinstance(n, ast.Name) and n.id == "dirname":
+            return "all"
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "with_suffix" and not (
+                n.args and isinstance(n.args[0], ast.Constant) and isinstance(n.args[0].value, str)):
+            return "all"
+    for n in ast.walk(tree):                            # a lister's name that isn't the function of a call: map(os.listdir, …)
+        if isinstance(n, ast.Attribute) and n.attr in LISTERS and id(n) not in callees:
+            return "all"
+        if isinstance(n, ast.Name) and n.id in LISTERS and id(n) not in callees and not isinstance(n.ctx, ast.Store):
+            if n.id not in ("glob",) or not _module_use(tree, n):
+                return "all"
+    if len(LISTS_DIR.findall(code)) > calls:            # "glob(" in a string, a comment or an exec'd snippet
+        return "all"
+    if any(fnmatch.fnmatchcase("data", p) or fnmatch.fnmatchcase("data", p.lower()) for p in pats):
+        return "all"                                    # a pattern that matches data/ itself: what's under it is listed next
+    if pats:
+        # a name made from a matched one ("x.wav" -> "x.json", f.replace('.csv', '.parquet')): any text in the code that
+        # ends in a data file's extension, or is one, counts as a pattern of its own, so a paired file isn't left out
+        exts = tuple(e.lower() for e in DATA_EXT)
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value.strip():
+                last = n.value.strip().rstrip("/").rsplit("/", 1)[-1].lower()
+                if last.endswith(exts):
+                    pats.append("*" + last)
+                elif "." + last in exts:                # 'json', 'wav': an extension written without its dot
+                    pats.append("*." + last)
+    return pats or None
+
+
+def _module_use(tree, n) -> bool:
+    """`glob` named as the module (glob.glob(…)), not as a function handed on."""
+    for p in ast.walk(tree):
+        if isinstance(p, ast.Attribute) and p.value is n:
+            return True
+    return False
+
+
+def glob_reads(pats: list, name: str, mid: str) -> bool:
+    """Whether a glob's pattern can match a lab file in data/: its name as staged there (sandbox.stage: the last part,
+    / as _, or under its id when two share a name), and each part of its path, since a matched folder can be read next."""
+    safe = os.path.basename(str(name)).replace("/", "_")
+    names = {safe, f"{mid}-{safe}", str(name), mid, *str(name).split("/")}
+    names = {x for x in names if x}
+    # as the machine matches (case kept), and either case besides: a looser match only ever counts more files
+    return any(fnmatch.fnmatchcase(x, p) or fnmatch.fnmatchcase(x.lower(), p.lower()) for p in pats for x in names)
 
 
 # ================================================================ the separate process: decode and measure audio
@@ -823,12 +949,13 @@ class DataChecks:
                 if r["name"] and is_data(r["name"]):
                     files.setdefault(r["name"], r["file"])
         made = {r["file"] for r in c.execute("SELECT file FROM file_sources WHERE run=?", (ref,))}
-        lists = bool(LISTS_DIR.search(code or "")) and "data" in (code or "")
+        lists = listed(code)                             # "all", the patterns its globs match by, or None
         out = [m for m in inputs if c.execute("SELECT 1 FROM lab_files WHERE lab=? AND file=?", (lab_id, m)).fetchone()]
         for name, mid in files.items():
             if mid in made or mid in out:
                 continue
-            if lists or (name in (code or "") and re.search(r"(?<![\w.-])" + re.escape(name) + r"(?![\w-])", code)):
+            if (lists == "all" or (lists and glob_reads(lists, name, mid))
+                    or (name in (code or "") and re.search(r"(?<![\w.-])" + re.escape(name) + r"(?![\w-])", code))):
                 out.append(mid)
         return out
 
@@ -845,8 +972,8 @@ class DataChecks:
 
     # ------------------------------------------------------------ what a run read, and whether it was checked
     def run_files(self, c, lab_id: str, ref: str) -> list:
-        """The lab's data files a run read: its named inputs, and every data file its code names (all of them when the
-        code lists data/ instead of naming files). A name is the file the run's machine had under it: from the cell's own
+        """The lab's data files a run read: its named inputs, every data file its code names, and every one its globs can
+        match (all of them when the code lists data/ in a way that can't be narrowed: listed()). A name is the file the run's machine had under it: from the cell's own
         manifest when it has one, else the latest version of that name the lab had when the run started, as staging does.
         For a code_run cell in a task's persistent /work sandbox, earlier cells in that task share /work so their inputs
         stay attached to the later cell."""

@@ -1190,7 +1190,7 @@ def mount(app, hub) -> None:
                 + (" It tests no idea, so the hub drafted one from its METRIC lines: the person locks the idea and approves the run "
                    "with one press, and then its numbers count." if x.get("idea_draft") else
                    " A pilot: its numbers count toward no idea." if x.get("pilot") else "")
-                + x.get("models_said", "") + x.get("still_waiting", "")), x     # stop_experiment withdraws one (hosted agents have no such tool)
+                + x.get("models_said", "") + x.get("warned", "") + x.get("still_waiting", "")), x     # stop_experiment withdraws one (hosted agents have no such tool)
 
     def open_run_for(me, task: int, rid: str):
         """Open a finished run inside one of your open lab tasks: kept as evidence there, so a check of it can hold. The run
