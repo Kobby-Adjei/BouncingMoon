@@ -815,6 +815,51 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         return res
     app.middleware("http")(session_expiry)
 
+    # A send that may go twice goes once (Dec 19: words typed while BouncingMoon restarted). The app names each send
+    # (X-Relay-Once, a random id per message) and sends it again while the host answers 502-504 or the line drops; a
+    # name already done gets the first answer back instead of a second task or note, and one still going gets a 409.
+    # Per sign-in: the key is the hash of the bearer token and the name. Kept a day.
+    with store.tx() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS sent_once(key TEXT PRIMARY KEY, at REAL NOT NULL, status INTEGER, body BLOB)")
+    ONCE_OK = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+    ONCE_BODY_MAX = 1_000_000
+
+    async def send_once(request: Request, call_next):
+        name, tok = request.headers.get("x-relay-once", ""), bearer(request)
+        if request.method != "POST" or not tok or not ONCE_OK.match(name):
+            return await call_next(request)
+        from starlette.concurrency import run_in_threadpool
+        key, now = _hash(tok + "|" + name), _now()
+
+        def claim():
+            with store.tx() as c:
+                c.execute("DELETE FROM sent_once WHERE at < ?", (now - 86400,))
+                if c.execute("INSERT OR IGNORE INTO sent_once(key, at) VALUES (?, ?)", (key, now)).rowcount:
+                    return None
+                return c.execute("SELECT * FROM sent_once WHERE key=?", (key,)).fetchone()
+        was = await run_in_threadpool(claim)
+        if was is not None:
+            if was["status"] is not None:                    # done already: the same answer, nothing done twice
+                return Response(content=was["body"], status_code=was["status"], media_type="application/json")
+            return JSONResponse({"detail": "That is still being sent. Wait a moment, then look in the notebook."
+                                 if now - was["at"] < 120 else "BouncingMoon restarted while that was being sent, so it may "
+                                 "have arrived. Look in the notebook before you send it again."}, status_code=409)
+
+        def settle(status: Optional[int], body: bytes = b""):
+            with store.tx() as c:
+                if status is None:                           # it didn't go (an error rolls its work back): it may try again
+                    c.execute("DELETE FROM sent_once WHERE key=?", (key,))
+                else:
+                    c.execute("UPDATE sent_once SET status=?, body=? WHERE key=?", (status, body, key))
+        res = await call_next(request)          # (a request cut off midway may still finish: its claim stays, so a
+        # second try gets the 409 above instead of maybe doing it twice)
+        body = b"".join([chunk async for chunk in res.body_iterator])
+        done = res.status_code < 500 and res.status_code != 429       # a 5xx rolled back, a 429 did nothing: either may try again
+        await run_in_threadpool(settle, res.status_code if done else None, body if len(body) <= ONCE_BODY_MAX else b"{}")
+        headers = {k: v for k, v in res.headers.items() if k.lower() != "content-length"}
+        return Response(content=body, status_code=res.status_code, headers=headers)
+    app.middleware("http")(send_once)
+
     # ---------------------------------------------------------------- privacy between people
     # A person and the agents that work for them are one circle. A lab is seen only by circles with someone in
     # it: its head and its members. The admin token, the operator's key, sees everything. A hub nobody has made

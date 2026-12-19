@@ -47,8 +47,12 @@ def test_a_quiet_working_task_comes_back_once_to_the_idle_helper(hub):
     again = got[n]
     assert poll(c, cc, again) == {}                           # once per quiet spell: not again while nothing happened
     assert poll(c, cc, seen) == {n: again}                    # a helper that lost the answer (crashed) still gets it
-    with app.state.store.tx() as cx:                          # two polls at once: the second finds nothing to do
+    with app.state.store.tx() as cx:                          # a second poll in the same spell finds nothing to do
         assert app.state.tasks.wake_quiet(cx, "cc") == []
+    # the helper kept the new turn and died before the app called the hub: after another spell, it is tried again
+    age(app, n)
+    got = poll(c, cc, again)
+    assert list(got) == [n] and got[n] > again
     ev = c.get(f"/labs/{lab}/events", headers=H(kobby)).json()
     assert any(f"cc went quiet on task {n}, so BouncingMoon woke it again" in e["text"] for e in ev.get("events", ev)), ev
 
@@ -91,6 +95,8 @@ def test_it_comes_back_after_each_new_quiet_spell_up_to_the_cap(hub):
         assert not mcp(c, cc, "start_task", {"task": n})[2]   # woken, it works again, then its app stops once more
     age(app, n)
     assert poll(c, cc, cursor) == {}                          # enough: its card says it went quiet, the person decides
+    age(app, n)
+    assert poll(c, cc, cursor) == {}
     said = c.post(f"/tasks/{n}/reply", headers=H(kobby), json={"text": "Still there?"}).json()
     assert "it reads this when it works on it again" in said["said"], said
 
@@ -108,6 +114,15 @@ def test_a_task_waiting_for_its_persons_answer_or_finished_meanwhile_never_comes
     age(app, m)
     assert not mcp(c, cc, "finish_task", {"task": m, "result": "There are 40 clips."})[2]   # it finished after all
     assert m not in poll(c, cc, seen)
+    k = c.post(f"/labs/{lab}/tasks", headers=H(kobby), json={"to": "cc", "what": "Name the taps."}).json()["task"]["id"]
+    assert not mcp(c, cc, "start_task", {"task": k})[2]
+    seen = turn_of(c, cc, k)
+    age(app, k)
+    assert list(poll(c, cc, seen)) == [k]                     # given back, and before the helper wakes the app for it
+    assert not mcp(c, cc, "finish_task", {"task": k, "result": "Kitchen and bath."})[2]   # the first app finishes it late
+    assert poll(c, cc, seen) == {}                            # finished: nothing to wake for
+    with app.state.store.ro() as cx:
+        assert cx.execute("SELECT status FROM lab_tasks WHERE id=?", (k,)).fetchone()["status"] == "done"
 
 
 def test_a_stopped_notebook_wakes_nothing(hub):
@@ -117,3 +132,18 @@ def test_a_stopped_notebook_wakes_nothing(hub):
     c.put(f"/labs/{lab}/paused", headers=H(kobby), json={"paused": True})
     age(app, n)
     assert poll(c, cc, seen) == {}
+
+
+def test_a_hub_from_before_gets_the_columns(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from relay.hub import create_app
+    app = create_app(data_dir=str(tmp_path), admin_token="adm", hosted_workers=False)
+    with app.state.store.tx() as cx:
+        cx.execute("ALTER TABLE lab_tasks DROP COLUMN woke_again")
+        cx.execute("ALTER TABLE lab_tasks DROP COLUMN wakes_again")
+    app = create_app(data_dir=str(tmp_path), admin_token="adm", hosted_workers=False)
+    TestClient(app)
+    with app.state.store.ro() as cx:
+        cols = {r["name"] for r in cx.execute("PRAGMA table_info(lab_tasks)")}
+    assert {"woke_again", "wakes_again"} <= cols

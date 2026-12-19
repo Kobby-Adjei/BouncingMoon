@@ -683,29 +683,22 @@ class Tasks:
         A task of `me`'s that says "working" with no sign of life for QUIET_AFTER (no tool call: alive) had its app
         stop under it, a computer that slept or a helper that crashed (Dec 19), and nothing would wake it again: its
         notes would wait for a tool call that never comes. It gets a new turn, so the helper wakes the app for it, and
-        start_task or my_tasks hands over its notes.
-        Once per quiet spell: woke_again is set, and the task comes back only after the agent shows a sign of life
-        again (touched moves past it) and goes quiet once more; WAKES_AGAIN_MAX times in all, after which its card
-        still says it went quiet and the person decides. Not a task waiting on its person's answer (talk.blocked), held,
-        or one its agent can't start now (not_now), and not one BouncingMoon runs (watchdog.silent restarts those).
-        Inside the caller's transaction; the UPDATE's own WHERE keeps two polls at once from both waking it.
-        Returns the task numbers given back."""
-        from .loop import waits
+        start_task or my_tasks hands over its notes. See quiet_wakeable for when. Inside the caller's transaction; the
+        UPDATE's own WHERE keeps two polls at once from both waking it. Returns the task numbers given back."""
         now = self.hub.now()
-        talk = getattr(self.hub, "talk", None)
-        hosted = getattr(self.hub, "hosted", None)
-        if hosted and hosted.config(c, me):
+        if self._runs_here(c, me):
             return []
         rows = c.execute("SELECT * FROM lab_tasks WHERE owner=? AND status='working' AND COALESCE(touched, started, created) < ?"
-                         " AND (woke_again IS NULL OR woke_again < COALESCE(touched, started, created)) AND wakes_again < ?",
-                         (me, now - QUIET_AFTER, WAKES_AGAIN_MAX)).fetchall()
+                         " AND (woke_again IS NULL OR woke_again < ?) AND wakes_again < ?",
+                         (me, now - QUIET_AFTER, now - QUIET_AFTER, WAKES_AGAIN_MAX)).fetchall()
+        talk = getattr(self.hub, "talk", None)
         out = []
         for r in rows:
-            if (talk and talk.blocked(c, r["id"])) or waits(c, r) or self.not_now(c, r):
+            if not self.quiet_wakeable(c, r, now):
                 continue
             if not c.execute("UPDATE lab_tasks SET turn=?, woke_again=?, wakes_again=wakes_again+1 WHERE id=? AND status='working'"
-                             " AND COALESCE(touched, started, created) < ? AND (woke_again IS NULL OR woke_again < COALESCE(touched, started, created))"
-                             " AND wakes_again < ?", (self._turn(c), now, r["id"], now - QUIET_AFTER, WAKES_AGAIN_MAX)).rowcount:
+                             " AND COALESCE(touched, started, created) < ? AND (woke_again IS NULL OR woke_again < ?) AND wakes_again < ?",
+                             (self._turn(c), now, r["id"], now - QUIET_AFTER, now - QUIET_AFTER, WAKES_AGAIN_MAX)).rowcount:
                 continue
             lab = self.hub.labs.row(c, r["lab"])
             self.hub.labs.event(c, lab, "task", f"{r['owner']} went quiet on task {r['id']}, so BouncingMoon woke it again "
@@ -713,6 +706,28 @@ class Tasks:
             self.hub.lab_changed(c, lab["thread"])
             out.append(r["id"])
         return out
+
+    def _runs_here(self, c, h: str) -> bool:
+        hosted = getattr(self.hub, "hosted", None)
+        return bool(hosted and hosted.config(c, h))
+
+    def quiet_wakeable(self, c, r, now: Optional[float] = None) -> bool:
+        """Would its helper's next idle poll give working task r back to its agent (wake_quiet)? Quiet for QUIET_AFTER,
+        not given back in the last QUIET_AFTER (one try per spell; a try nothing answered, as when the helper took the
+        turn and died before the app called the hub, is tried again after that long), fewer than WAKES_AGAIN_MAX times
+        in all (then its card still says it went quiet and the person decides), not waiting on its person's answer
+        (talk.blocked: the answer wakes it), held or stopped (loop.waits), one its agent can start now (not_now), and not
+        one BouncingMoon runs (watchdog.silent restarts those)."""
+        from .loop import waits
+        now = self.hub.now() if now is None else now
+        k = r.keys()
+        if r["status"] != "working" or now - (r["touched"] or r["started"] or r["created"] or now) <= QUIET_AFTER:
+            return False
+        if ("wakes_again" in k and (r["wakes_again"] or 0) >= WAKES_AGAIN_MAX) or ("woke_again" in k and r["woke_again"]
+                                                                                  and now - r["woke_again"] <= QUIET_AFTER):
+            return False
+        talk = getattr(self.hub, "talk", None)
+        return not ((talk and talk.blocked(c, r["id"])) or waits(c, r) or self.not_now(c, r) or self._runs_here(c, r["owner"]))
 
     # ------------------------------------------------------------ doing
     def _mine(self, c, me: str, n: int):
