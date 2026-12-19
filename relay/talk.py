@@ -615,7 +615,7 @@ class Talk:
                     if r["kind"] == "signoff" or col("purpose") or col("run"):
                         raise TalkError("This task was made by BouncingMoon for one exact answer. Reply to it instead.")
                     got = tasks.give(c, me, lab["id"], to, r["what"], checks=r["checks"] if r["kind"] == "check" else None,
-                                     hypothesis=col("hypothesis"), brief=None if col("hypothesis") else col("brief"))
+                                     hypothesis=col("hypothesis"), brief=None if col("hypothesis") else col("brief"), said_by=r["giver"])
                 else:
                     raise TalkError(f"Task {n} was taken back: there's nothing to reply to.")
                 m = got["task"]["id"]

@@ -1252,7 +1252,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                         continue
                     try:
                         got = tasks.give(c, me["handle"] if me["role"] == "human" else SYSTEM, t["lab"], lead["handle"], t["what"],
-                                         checks=t["checks"] if t["kind"] == "check" else None, hypothesis=t.get("hypothesis"))
+                                         checks=t["checks"] if t["kind"] == "check" else None, hypothesis=t.get("hypothesis"),
+                                         said_by=t["giver"])
                         moved.append({"task": t["id"], "to": lead["handle"], "now": got["task"]["id"]})
                     except Exception:
                         continue

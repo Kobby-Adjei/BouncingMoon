@@ -51,7 +51,8 @@ INSTRUCTIONS = (
     "and quote them in finish_task's claims. A task that tests a hypothesis: read it first with `hypothesis` (its declared "
     "test and what each gate still needs), run code with `run_code` when the lab runs in the cloud (else `run_experiment`), "
     "and cite the run's evidence id in a claim of kind run. To check someone's run, open it inside your check with "
-    "`experiment_status` (id and task). Read a lab file with `read_file`. Longer work (a script, a table, a draft) goes in "
+    "`experiment_status` (id and task). Never wait for a run by checking it again and again: when your task needs a run "
+    "that hasn't ended, call finish_task with `wait_for` (its id) and stop; you're woken with the task when it ends. Read a lab file with `read_file`. Longer work (a script, a table, a draft) goes in "
     "finish_task's `files`, and becomes a file in the lab. A person may write to you while you work: their notes come at "
     "the end of tool results (\"Note from …\"), so follow them. When only the person can decide, pick a sensible default "
     "and propose it with an Approve button (`ask_person` with options, or `show` with choices); use `show` for plans and "
@@ -232,6 +233,9 @@ TOOLS = [
             "files": {"type": "array", "description": "Documents you wrote: each {name, content}. Each becomes a file in the lab", "items": {"type": "object"}},
             "attach": {"type": "array", "description": "Files to add with it: ids of files in a lab of yours (m_…), or of bytes you uploaded to the hub", "items": {"type": "string"}},
             "then": {"type": "array", "description": "Up to 3 next tasks: {to, what, checks}", "items": {"type": "object"}},
+            "wait_for": {"type": "string", "description": "A run (ex_…) this task needs that hasn't ended: instead of checking it again "
+                         "and again, pass it (with no result) and stop. Nothing is finished: the task waits for the run, and you're "
+                         "woken with it when the run ends."},
             "raises": CHAIN.RAISES_SCHEMA,
             "dead_end": CHAIN.DEAD_END_SCHEMA,
             "lesson": CHAIN.LESSON_SCHEMA,
@@ -879,6 +883,14 @@ def mount(app, hub) -> None:
 
     def tool_finish_task(me, args):
         from .tasks import TaskError
+        if args.get("wait_for") not in (None, ""):      # it needs a run that hasn't ended: it waits, nothing is finished (Tasks.park)
+            try:
+                x = hub.tasks.finish(me, int(args.get("task")), "", [], stuck=bool(args.get("stuck")), wait_for=str(args["wait_for"]))
+            except (TaskError, LabError) as e:
+                raise ToolError(str(e))
+            except (TypeError, ValueError):
+                raise ToolError("task: the task number.")
+            return x["said"], x
         media = attachments(me, args)
         cloud = getattr(hub, "cloud", None)
         try:
@@ -1215,7 +1227,8 @@ def mount(app, hub) -> None:
                 if not x or hub.experiments.blind(c, {"handle": me}, x, task):
                     raise ToolError(f"{rid} isn't one of this lab's experiments.")
                 if x["status"] not in ("done", "failed", "stopped", "timed_out"):
-                    raise ToolError(f"{rid} hasn't finished yet: open it in your check once it has.")
+                    raise ToolError(f"{rid} hasn't finished yet ({x['status']}). Don't check it again: call finish_task with task "
+                                    f"{task} and wait_for \"{rid}\", and you're woken with this task when the run ends.")
                 text, title = (x["log"] or "") + (f"\n{x['error']}" if x["error"] else ""), f"Experiment {x['id']}: {x['title']}"
                 outs = json.loads(x["outputs"] or "[]") if "outputs" in x.keys() else []
                 from .modelcalls import summary as calls_summary
@@ -1260,7 +1273,7 @@ def mount(app, hub) -> None:
         try:
             if args.get("id"):
                 x = hub.experiments.get(who, str(args["id"]))
-                said = ex_said(x)
+                said = ex_said(x) + wait_hint(me, x)
                 data = {**{k: v for k, v in x.items() if k != "code"}, "text": said}
                 return with_code(said, data, x) if want else (said, data)
             if args.get("lab") not in (None, "") or args.get("thread") is not None:
@@ -1273,6 +1286,21 @@ def mount(app, hub) -> None:
         except ExperimentError as e:
             raise ToolError(str(e))
         raise ToolError("Pass id (ex_…) or lab.")
+
+    def wait_hint(me, x: dict) -> str:
+        """For a run that hasn't ended, said to an agent with a task working in its lab: how to wait for it without spending
+        turns (finish_task's wait_for). Dec 19: an agent polled a running run for all 60 of its turns, failed, and its
+        helper woke it again for the same task, over and over, until the run ended."""
+        if x.get("status") not in ("proposed", "approved", "running"):
+            return ""
+        with store.ro() as c:
+            ids = [r["id"] for r in c.execute("SELECT t.id FROM lab_tasks t JOIN labs l ON l.id=t.lab JOIN experiments e ON e.thread=l.thread "
+                                              "WHERE e.id=? AND t.owner=? AND t.status='working' ORDER BY t.id", (x["id"], me))]
+        if not ids:
+            return ""
+        which = f"task {ids[0]}" if len(ids) == 1 else "the task that needs it"
+        return (f"\nIt hasn't ended. If your work needs its result, don't check it again and again: call finish_task with {which} "
+                f"and wait_for \"{x['id']}\", then stop. The task waits, and you're woken with it when the run ends.")
 
     def listed(xs: list):
         """A lab's runs as one line each: those waiting or going first, then the newest finished, at most LIST_RUNS.
