@@ -4879,17 +4879,19 @@ function runReadyLine(x) {
     h("button", { class: "link", type: "button", "data-k": "runask-" + x.id, onclick: here(LAB, press(async () => {
       const r = await api("POST", `/hypotheses/${enc(x.id)}/run-locked`, {}); return `Asked ${nm(r.lead)} to run it`; })) }, `Ask ${nm(st.lead)} to run it`));
 }
-// a finished run this locked test measures that doesn't count yet (ideas.py count_run): proposed after the test was locked,
-// before the hub linked such runs itself. Its head counts it with one tap, and every run like it counts with it
+// a run with numbers this locked test measures that doesn't count yet (ideas.py count_run): proposed after the test was
+// locked, and not linked to it then. The test waits for it (hypotheses.py gates); its head counts it with one tap, and
+// every run like it counts with it, so the button says how many
 function countReadyLine(x) {
   const st = x.count_ready;
   if (!st || !isPerson() || !isHead()) return null;
-  const title = st.title.length > 60 ? st.title.slice(0, 59).trimEnd() + "…" : st.title;
-  return h("p", { class: "runready", "data-k": "countready-" + x.id }, gmark("need", "need", "needs you"), " A finished run measures it · ",
+  const title = st.title.length > 60 ? st.title.slice(0, 59).trimEnd() + "…" : st.title, more = (st.runs || 1) - 1;
+  return h("p", { class: "runready", "data-k": "countready-" + x.id }, gmark("need", "need", "needs you"), " A run measures it · ",
     h("button", { class: "link", type: "button", "data-k": "countrun-" + x.id, title: st.title, onclick: here(LAB, press(async () => {
       const r = await api("POST", `/hypotheses/${enc(x.id)}/count-run`, { run: st.run });
       const n = (r.counted || []).length;
-      return n > 1 ? `Counted ${n} runs toward its test` : "Counted toward its test"; })) }, `Count “${title}”`));
+      return n > 1 ? `Counted ${n} runs toward its test` : "Counted toward its test"; })) },
+      `Count “${title}”` + (more > 0 ? ` and ${more} more like it` : "")));
 }
 const signOffAnyway = (relock, step) => sheet({ title: "Sign off with the old test?", yes: "Sign off anyway", busy: "Signing off…",
   body: [...relock.map((w) => h("p", { text: w })), h("p", { class: "hint", text: "If you sign off now, the results are judged against the test as it was locked." })], run: step });
@@ -5930,11 +5932,11 @@ function forestPlot(list, title) {
 }
 
 // ---- the verdict: worked out by the hub from the METRIC lines above it. No model is involved.
-const LEAD = { pass: "beats chance", noise: "could be chance", wrong_way: "went the other way", few_seeds: "needs more seeds", not_run: "hasn't run yet", not_linked: "has no counted run yet", flat: "can't be judged: the seeds changed nothing",
+const LEAD = { pass: "beats chance", noise: "could be chance", wrong_way: "went the other way", few_seeds: "needs more seeds", not_run: "hasn't run yet", not_linked: "has no counted run yet", uncounted: "waits for a run that doesn't count yet", flat: "can't be judged: the seeds changed nothing",
   broken: "can't be judged: its numbers are too extreme", replicate: "beat chance once, and needs a second run on new seeds", run_failed: "can't be judged: a run failed", undeclared: "has no locked test",
   one_group: "can't be judged: n = 1 recording", few_groups: "can't be judged: too few recordings" };
 const CHANCE = { pass: "beats chance", noise: "could be chance", wrong_way: "went the other way", few_seeds: "needs more seeds", not_run: "not run yet", not_linked: "no counted run", flat: "the seeds changed nothing",
-  broken: "numbers can't be compared", replicate: "needs a second run", run_failed: "a run failed", undeclared: "no test locked", one_group: "n = 1 recording", few_groups: "too few recordings" };
+  broken: "numbers can't be compared", replicate: "needs a second run", run_failed: "a run failed", undeclared: "no test locked", uncounted: "a run not counted yet", one_group: "n = 1 recording", few_groups: "too few recordings" };
 function statsText(x) {
   const t = x.gates.code.test, st = x.stats;
   if (!st) return "";
@@ -5988,6 +5990,7 @@ function plainStatus(x) {
   if (x.status === "inconclusive") return ["Not settled.", `${why === "noise" ? "The difference could be chance." : "The checks can't tell yet."}`];
   if (!t) return ["Not tested yet.", "No test is locked, so only sources can settle it."];
   if (why === "not_linked") return ["Not tested yet.", "The runs cited weren't linked to its test before they ran, so their numbers don't count. It needs a run proposed for it."];
+  if (why === "uncounted") return ["Not judged yet.", "A run measures its test and doesn't count yet. Once it counts, with every run like it, the test is judged."];
   if (why === "not_run" || x.status === "untested") return ["Not tested yet.", "It needs a run that tries both versions its locked test compares."];
   const going = { few_seeds: "It needs more runs before chance can be ruled out.", noise: "So far the difference could be chance.", replicate: "It passed once; a second run on fresh seeds must pass too.",
     flat: "Its runs gave the same number every time, so it can't be judged yet.", pass: "Its run beat the comparison. The other checks are still open." };

@@ -82,7 +82,7 @@ def test_the_head_counts_a_finished_run_the_locked_test_measures(lab, monkeypatc
     run = old_run(c, app, monkeypatch, bob, x, task)
     before = idea(c, kob, hid)
     assert before["status"] == "untested" and before["not_tested"]
-    assert card(c, kob, x, hid)["count_ready"] == {"run": run, "title": "Size fix, 3 seeds"}     # the card names it for its head
+    assert card(c, kob, x, hid)["count_ready"] == {"run": run, "title": "Size fix, 3 seeds", "runs": 1}     # the card names it for its head
     r = count(c, kob, hid, run)
     assert r.status_code == 200, r.text
     assert r.json()["counted"] == [run]
@@ -179,3 +179,69 @@ def test_a_run_the_link_would_never_have_counted_stays_out(lab, monkeypatch):
     assert r.status_code == 400 and "a person's code cell" in r.json()["detail"]
     r = count(c, kob, hid, "ex_0000000000")
     assert r.status_code == 400 and r.json()["detail"] == "That run isn't in this notebook."
+
+
+def finish(app, lab, task, run, out):
+    with app.state.store.tx() as db:
+        now = app.state.hypotheses.hub.now()
+        db.execute("UPDATE experiments SET status='done', started=?, finished=?, exit_code=0, log=? WHERE id=?", (now, now, out, run))
+        app.state.hypotheses.record_metrics(db, lab["id"], task, run, out)
+
+
+def test_the_test_waits_for_a_run_it_measures_so_a_losing_one_cant_be_left_out(lab, monkeypatch):
+    """Judged without it, the head could count such runs only when they win: the old run lost, and a new run linked at
+    proposal won on its own. The test isn't judged until the old one counts, and then it's judged on both."""
+    c, app, kob, bob, x, task = lab
+    hid = lock(c, bob, x)
+    loser = old_run(c, app, monkeypatch, bob, x, task, title="Size fix, lost", arms=(("qwen", 2.40), ("untouched", 2.31)))
+    lines = [f"METRIC name={METRIC} value={1.9 + s * 0.003:.6f} seed={s} arm=qwen" for s in (1, 2, 3)]
+    new = c.post("/experiments", headers=H(bob), json={"thread": x["thread"], "title": "Size fix, again", "minutes": 5, "task": task,
+                                                        "code": "".join(f"print('{m}')\n" for m in lines)}).json()["id"]
+    finish(app, x, task, new, "\n".join(lines) + "\n")
+    g = idea(c, kob, hid)["gates"]["code"]
+    assert g["state"] == "waiting" and g["why"] == "uncounted" and loser in g["says"]
+    assert card(c, kob, x, hid)["count_ready"]["run"] == loser
+    assert count(c, kob, hid, loser).status_code == 200
+    g = idea(c, kob, hid)["gates"]["code"]
+    assert g["state"] == "fail" and {u["run"] for u in g["test"]["rows"]} == {loser}     # the first value per (arm, seed) stands
+
+
+def test_a_run_proposed_while_its_agent_held_a_check_stays_out_after_the_check_ends(lab, monkeypatch):
+    c, app, kob, bob, x, task = lab
+    hid = lock(c, bob, x)
+    with app.state.store.tx() as db:
+        now = app.state.hypotheses.hub.now()
+        db.execute("UPDATE lab_tasks SET status='done', finished=? WHERE id=?", (now, task))
+        db.execute("INSERT INTO lab_tasks(lab,step,kind,owner,giver,what,checks,status,created,touched) VALUES (?,1,'check','claudebob',"
+                   "'kobby','Check it',?,'working',?,?)", (x["id"], task, now, now))
+        check = db.execute("SELECT max(id) FROM lab_tasks").fetchone()[0]
+    run = c.post("/experiments", headers=H(bob), json={"thread": x["thread"], "title": "Check's run", "minutes": 5, "code": code()}).json()["id"]
+    finish(app, x, None, run, log())
+    with app.state.store.tx() as db:                         # the check is over: the run was still proposed while it was open
+        db.execute("UPDATE lab_tasks SET status='done', finished=? WHERE id=?", (app.state.hypotheses.hub.now(), check))
+    assert card(c, kob, x, hid)["count_ready"] is None
+    r = count(c, kob, hid, run)
+    assert r.status_code == 400 and r.json()["detail"].startswith("That run was proposed while its agent held a check")
+
+
+def test_a_run_a_task_only_cited_still_counts_with_the_others(lab, monkeypatch):
+    """A linked task's citation leaves a row with its task, which adds no numbers (hypotheses.py gates): that run isn't
+    counted already, so it can't be kept out of the runs that count together."""
+    c, app, kob, bob, x, task = lab
+    hid = lock(c, bob, x)
+    win = old_run(c, app, monkeypatch, bob, x, task, title="Won")
+    lose = old_run(c, app, monkeypatch, bob, x, task, title="Lost", arms=(("qwen", 2.40), ("untouched", 2.31)))
+    with app.state.store.tx() as db:
+        db.execute("INSERT INTO hypothesis_runs(hypothesis, run, task, created) VALUES (?,?,?,?)", (hid, lose, task, 1.0))
+    assert card(c, kob, x, hid)["count_ready"] == {"run": win, "title": "Won", "runs": 2}
+    r = count(c, kob, hid, win)
+    assert r.status_code == 200 and r.json()["counted"] == [win, lose]
+
+
+def test_the_card_finds_the_run_however_many_runs_came_since(lab, monkeypatch):
+    c, app, kob, bob, x, task = lab
+    hid = lock(c, bob, x)
+    run = old_run(c, app, monkeypatch, bob, x, task, title="Size fix, early")
+    for i in range(21):
+        old_run(c, app, monkeypatch, bob, x, task, title=f"Other {i}", metric="code_loss_10x")
+    assert card(c, kob, x, hid)["count_ready"] == {"run": run, "title": "Size fix, early", "runs": 1}
