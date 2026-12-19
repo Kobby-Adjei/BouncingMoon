@@ -1284,7 +1284,8 @@ class Ideas:
     def countable(self, c, lab, h, x) -> Optional[str]:
         """Why the run `x` (an experiments row) can't count toward the locked test `h`, or None when it can. It can exactly
         when the hub would have linked it when it was proposed (experiments.py: an agent's own run that tests no idea,
-        covering): the test locked before the run was proposed, still open, and measured by what the run prints. A run
+        covering, judged by the tasks its agent held then), with the arms read from what it printed as well as its code:
+        the test locked before the run was proposed, still open, and measured by what the run prints. A run
         that finished before that link existed counts the same way, and nothing else does (Dec 19, lab_beddd498f4: the
         test "qwen below 2.0664 on code_loss_sizefix" was locked, then a run printing it finished, and the idea still
         said "Not tested yet")."""

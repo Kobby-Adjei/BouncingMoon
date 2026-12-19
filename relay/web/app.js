@@ -4880,7 +4880,7 @@ function runReadyLine(x) {
       const r = await api("POST", `/hypotheses/${enc(x.id)}/run-locked`, {}); return `Asked ${nm(r.lead)} to run it`; })) }, `Ask ${nm(st.lead)} to run it`));
 }
 // a run with numbers this locked test measures that doesn't count yet (ideas.py count_run): proposed after the test was
-// locked, and not linked to it then. The test waits for it (hypotheses.py gates); its head counts it with one tap, and
+// locked, and not linked to it then. The test waits for it (relay/hypotheses.py); its head counts it with one tap, and
 // every run like it counts with it, so the button says how many
 function countReadyLine(x) {
   const st = x.count_ready;
