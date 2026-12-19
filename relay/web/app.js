@@ -246,20 +246,37 @@ function num(v, digits = 4) {                 // a measured number, at the preci
 const pval = (p) => p == null ? "–" : p < 0.0001 ? p.toExponential(1) : p < 0.01 ? p.toFixed(4) : p.toFixed(2);
 const signed = (v, digits = 4) => v == null ? "–" : (v > 0 ? "+" : "") + num(v, digits);
 
-async function copy(text, btn, label) {
-  label = label || btn.textContent;
-  try { await navigator.clipboard.writeText(text); }
-  catch {
-    const t = h("textarea", { style: "position:fixed;opacity:0" }); t.value = text;
-    document.body.append(t); t.select(); try { document.execCommand("copy"); } catch {} t.remove();
-  }
-  btn.textContent = "Copied";
-  setTimeout(() => { btn.textContent = label; }, 1500);
+// the old way to copy, when the clipboard API says no: a hidden box selected and copied. Inside an open sheet the box
+// goes in the sheet (a modal makes the rest of the page inert, so a box on the page can't be selected), and iPhone
+// needs the range set by hand. True when it copied.
+function legacyCopy(text, near) {
+  const host = (near && near.closest && near.closest("dialog[open]")) || document.body;
+  const t = h("textarea", { readonly: "", "aria-hidden": "true", style: "position:fixed;top:0;left:0;opacity:0;font-size:16px" }); t.value = text;
+  host.append(t); t.focus({ preventScroll: true }); t.select(); try { t.setSelectionRange(0, text.length); } catch {}
+  let ok = false; try { ok = document.execCommand("copy"); } catch {}
+  t.remove(); return ok;
 }
-function copyBlock(text, label = "Copy") {
+// a phone's share sheet for a link (Messages, Mail, Copy): offered where there is one and the screen is touch
+const shareable = () => typeof navigator.share === "function" && (isIOS() || touchOnly());
+async function shareLink(url, btn, label) {
+  try { await navigator.share({ url }); }
+  catch (x) { if (x && x.name === "AbortError") return; return copy(url, btn, label); }      // closed it: nothing to say
+}
+async function copy(text, btn, label, link = false) {
+  label = label || btn.textContent;
+  let ok = false;
+  try { await navigator.clipboard.writeText(text); ok = true; } catch { ok = legacyCopy(text, btn); }
+  if (!ok && link && typeof navigator.share === "function") {          // a link that won't copy here goes out by the share sheet
+    try { await navigator.share({ url: text }); return; } catch (x) { if (x && x.name === "AbortError") return; }
+  }
+  btn.textContent = ok ? "Copied" : "Couldn't copy. Press and hold the text";     // said on the button that was pressed
+  setTimeout(() => { btn.textContent = label; }, ok ? 1500 : 4000);
+}
+function copyBlock(text, label = "Copy", link = false) {
   const b = h("button", { class: "btn small", type: "button" }, label);
-  b.addEventListener("click", () => copy(text, b, label));
-  return h("div", { class: "stack tight" }, h("pre", { class: "cmd", text }), h("div", null, b));
+  b.addEventListener("click", () => copy(text, b, label, link));
+  const sh = link && shareable() ? h("button", { class: "btn small", type: "button", "data-k": "share-link", onclick: (e) => shareLink(text, b, label) }, "Send…") : null;
+  return h("div", { class: "stack tight" }, h("pre", { class: "cmd", text }), h("div", { class: sh ? "row" : null }, b, sh));
 }
 
 // ------------------------------------------------------------------ what floats: a word at the bottom, menus, sheets
@@ -2467,10 +2484,7 @@ async function downloadFile(f, btn) {
   try {
     const r = await fetch(`/files/${enc(f.id)}/original`, { headers: { Authorization: "Bearer " + KEY }, cache: "no-store" });
     if (!r.ok) { let d = null; try { d = await r.json(); } catch {} throw new Error(d && typeof d.detail === "string" ? d.detail : "Couldn't download it."); }
-    const url = URL.createObjectURL(await r.blob());
-    const a = h("a", { href: url, download: f.name || "file" });
-    document.body.append(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    await saveBlob(await r.blob(), f.name || "file");
   } catch (x) { toast(x.message || "Couldn't download it."); }
   finally { if (btn) btn.disabled = false; }
 }
@@ -3654,7 +3668,7 @@ function reportShareSheet(f) {
       url = state.url;
     } catch (x) { return fill(body, h("p", { class: "err", role: "alert", text: x.message })); }
     fill(body, h("p", { class: "hint", text: "This link opens only this report. It does not expose the notebook, its tasks, or its other files. Replacing the report turns the old link off." }),
-      url ? copyBlock(url, "Copy report link") : h("button", { class: "btn primary", type: "button", "data-k": "report-share-on", onclick: async (e) => {
+      url ? copyBlock(url, "Copy report link", true) : h("button", { class: "btn primary", type: "button", "data-k": "report-share-on", onclick: async (e) => {
         e.currentTarget.disabled = true;
         try { await api("POST", `/labs/${enc(LAB)}/report-share`, { markdown: f.id, html: companion.id }); paint(); }
         catch (x) { fill(body, h("p", { class: "err", role: "alert", text: x.message })); }
@@ -3926,7 +3940,9 @@ function readerSelection({ f, art, box, here, canNote, canHear, note, hear }) {
   const hearB = h("button", { type: "button", "data-k": "reader-read-here", onclick: () => { const el = at; hide(); getSelection().removeAllRanges(); hear(el); } }, IC.listen(), "Read from here");
   const linkB = h("button", { type: "button", "data-k": "reader-copy-link", onclick: async () => {
     const url = `${location.origin}/app#n/${enc(LAB)}/report/${enc(f.id)}/${enc(quote.slice(0, 160))}`;
-    try { await navigator.clipboard.writeText(url); word.textContent = "Copied"; } catch { word.textContent = "Couldn't copy"; }
+    let ok = false; try { await navigator.clipboard.writeText(url); ok = true; } catch { ok = legacyCopy(url, linkB); }
+    if (!ok && typeof navigator.share === "function") { try { await navigator.share({ url }); return; } catch (x) { if (x && x.name === "AbortError") return; } }
+    word.textContent = ok ? "Copied" : "Couldn't copy";
     setTimeout(() => { word.textContent = "Copy link"; }, 1400);
   } }, IC.link(), word);
   const bar = h("div", { class: "rdsel", role: "toolbar", "aria-label": "The words you selected", hidden: true, onpointerdown: (e) => e.preventDefault() }, noteB, hearB, here ? linkB : null);
@@ -4319,7 +4335,7 @@ function sayMark(st) {
 // what a step waits for, in words: the question it asked (and whom), the run it proposed
 function needWords(c, held) {
   const q = openAsks(c).slice(-1)[0];
-  if (c.closing_ask && !q) return ["Needs you", `${nm(c.by)} ${(c.closing_ask.choices || []).length ? "asks you to choose" : "proposes"}: ${c.closing_ask.text.replace(/^Needs from you:\s*/i, "")}`];
+  if (liveClose(c) && !q) return ["Needs you", `${nm(c.by)} ${(c.closing_ask.choices || []).length ? "asks you to choose" : "proposes"}: ${c.closing_ask.text.replace(/^Needs from you:\s*/i, "")}`];
   if (q && held && q.to === ME.handle) return ["Needs you", `${nm(c.by)} asks you: “${q.text}”`];    // the question stays here; its buttons are above
   if (q) return q.to === ME.handle ? ["Needs you", q.went_ahead ? "your answer, below. It went ahead without it." : "your answer, below. It waits for it."] : ["Waiting", `on ${nm(q.to)}'s answer.`];
   return ["Needs you", c.narration.outcome || ""];
@@ -4512,7 +4528,7 @@ function asksFor(cells, me) {
   for (const c of cells) {
     if (!["waiting", "working", "done"].includes(c.status)) continue;     // asksLive: a done task's question stays answerable
     for (const q of c.thread || []) {
-      if (q.kind !== "ask" || !q.open || q.to !== me) continue;
+      if (q.kind !== "ask" || !q.open || q.settled || q.to !== me) continue;
       const sh = (c.shows || []).find((s) => s.ask === q.id && s.open), b = sh && sh.blocks.find((k) => k.type === "choices");
       out.push({ cell: c.id, task: c.task, by: c.by, ask: q.id, text: b ? b.prompt : q.text, at: q.at, proposal: q.proposal || null, blocking: !!q.blocking,
         again: q.proposal ? null : answeredBefore(cells, c.by, b ? b.prompt : q.text, q.id),
@@ -4663,9 +4679,15 @@ function markNotYet(lab, task) {
 // a pick among the options a finished task ended with: the option's own words go back to its agent
 const choiceBody = (o) => ({ text: `Go with option ${o.n}: ${o.text}.` });
 const approveBody = (a) => (a && a.handoffs && a.handoffs.length ? { text: "Approve", ok: a.handoffs } : { text: "Approve" });
+// the closing ask leads Needs you while it still asks for something: not when a newer ask of its agent stands for it,
+// nor once every run and hand-off it asks about was decided (relay/talk.py closing_settled)
+const liveClose = (c) => !!(c.closing_ask && !c.closing_ask.older && !c.closing_ask.settled);
+const upper = (t) => String(t || "").replace(/^./, (m) => m.toUpperCase());
 function closingAsk(c) {
   const a = c.closing_ask;
   if (!a || !mayReply(c) || !(isHead() || c.giver === ME.handle)) return null;
+  if (a.settled) return h("p", { class: "answered", "data-k": "settled-" + c.id, title: a.text, "data-lift": "" },     // done detail: grey, a word with it
+    h("span", { class: "dim", text: `Nothing to approve now. ${upper(a.settled)}.` }));
   if (notYet().has(`${LAB}:${c.task}`)) {               // put away: a quiet trace, and a way back
     const at = notYetAt()[`${LAB}:${c.task}`], key = `${LAB}:${c.task}`;
     return h("p", { class: "hint", "data-k": "notyet-" + c.id, "data-lift": "" }, `You said not yet${at ? ` · ${hhmm(at)}` : ""} `,
@@ -5453,9 +5475,9 @@ function cellActs(c) {
   return acts;
 }
 async function copyText(text, what) {
-  try { await navigator.clipboard.writeText(text); }
-  catch { const t = h("textarea", { style: "position:fixed;opacity:0" }); t.value = text; document.body.append(t); t.select(); try { document.execCommand("copy"); } catch {} t.remove(); }
-  done(null, "Copied");
+  let ok = false;
+  try { await navigator.clipboard.writeText(text); ok = true; } catch { ok = legacyCopy(text, document.activeElement); }
+  if (ok) done(null, "Copied"); else toast(`This browser wouldn't copy ${what || "it"}. Select it and copy it by hand.`);
 }
 // one Copy button: the code, or (when there is any) its output, from a small menu
 const copyActs = (c) => { const out = (c.kind === "run" ? c.stdout : c.log) || "";
@@ -5619,7 +5641,44 @@ function savePlot(c, kind) {
   img.onerror = () => toast("This browser couldn't make a PNG. Download the SVG instead.");
   img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(text);
 }
-function saveBlob(blob, name) { const url = URL.createObjectURL(blob), a = h("a", { href: url, download: name }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 10000); }
+// Saving a file. A computer: a link with download, clicked. An iPhone or iPad (Safari, and above all the app on the Home
+// Screen) drops that silently, so there the file goes to the share sheet (Save to Files, AirDrop, Mail). The share
+// sheet needs a fresh tap: after a slow fetch the tap that asked has run out, so one more tap opens it (fileReady).
+// Where files can't be shared, the same sheet holds a link to open the file in a new tab. Several files go as one.
+const phoneSave = () => isIOS() || homeScreen();
+const asFile = (blob, name) => new File([blob], name, { type: blob.type || "application/octet-stream" });
+const filesShareable = (files) => { try { return typeof navigator.share === "function" && !!navigator.canShare && navigator.canShare({ files }); } catch { return false; } };
+function linkSave(blob, name) { const url = URL.createObjectURL(blob), a = h("a", { href: url, download: name }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000); }
+async function saveBlobs(list) {               // [{ blob, name }]: true once it's saved or sent, false if not (yet)
+  if (!list.length) return false;
+  if (!phoneSave()) { for (const x of list) linkSave(x.blob, x.name); return true; }
+  const files = list.map((x) => asFile(x.blob, x.name));
+  if (filesShareable(files)) {
+    try { await navigator.share({ files }); return true; }
+    catch (x) { if (x && x.name === "AbortError") return false; }    // closed the share sheet: that was the answer
+    fileReady(list, files, true);
+    return false;
+  }
+  if (!isIOS()) { for (const x of list) linkSave(x.blob, x.name); return true; }     // a Home Screen app elsewhere downloads as usual
+  fileReady(list, files, false);
+  return false;
+}
+// one tap more, to save: the share sheet, or (where files can't be shared) a link that opens each file in a new tab
+function fileReady(list, files, share) {
+  const urls = list.map((x) => URL.createObjectURL(x.blob));
+  const err = h("p", { class: "err", role: "alert" });
+  const what = list.length === 1 ? list[0].name : plural(list.length, "file");
+  const go = share ? h("button", { class: "btn primary", type: "button", "data-k": "file-share", onclick: async () => {
+    err.textContent = "";
+    try { await navigator.share({ files }); closeSheets(); }
+    catch (x) { if (!x || x.name !== "AbortError") err.textContent = "The share sheet didn't open. Try again, or open the file below."; } } }, "Save or send…") : null;
+  const links = h("ul", { class: "plist" }, ...list.map((x, i) => h("li", null, h("a", { href: urls[i], target: "_blank", rel: "noopener", "data-k": "file-open-" + i, text: x.name }),
+    x.blob.size ? h("span", { class: "dim", text: ` · ${sizeWord(x.blob.size)}` }) : null)));
+  return sheet({ title: list.length === 1 ? "Your file is ready" : "Your files are ready", yes: null, no: "Close",
+    body: [h("p", { text: share ? `Tap Save or send, then Save to Files to keep ${what} on this device.` : `Open ${what} in a new tab, then use Share to save it.` }),
+      go ? h("div", null, go) : null, links, err] }).then(() => setTimeout(() => urls.forEach((u) => URL.revokeObjectURL(u)), 1000));
+}
+const saveBlob = (blob, name) => saveBlobs([{ blob, name }]);
 const saveFile = (text, name, type) => saveBlob(new Blob([text], { type }), name);
 
 // ---- "Saved": what reached the hub, and what is kept on this device until it does
@@ -6702,7 +6761,8 @@ const mayReply = (c) => isPerson() && NB.me.member && c.by !== ME.handle && !["p
   && (isHead() || c.giver === ME.handle || (AGENTS[c.by] && AGENTS[c.by].person === ME.handle));
 // relay/talk.py ASKABLE: a question stays answerable after its task is done; the answer sends the task back
 const asksLive = (c) => ["waiting", "working", "done"].includes(c.status);
-const openAsks = (c) => (c.thread || []).filter((x) => x.kind === "ask" && x.open && asksLive(c));
+// a question whose buttons' runs and ideas were all decided since (relay/talk.py settled_asks) folds: it waits no more
+const openAsks = (c) => (c.thread || []).filter((x) => x.kind === "ask" && x.open && !x.settled && asksLive(c));
 // relay/talk.py's actionish: a reply that asks for something to be done. On a task that can't act (a check, a drafted
 // test) the hub sends it on to one that can; the reply box says where before it's sent.
 const GO_WORDS = new Set(("ok okay yes yeah yep yup sure please now then great cool perfect thanks thank you sounds good fine alright all right "
@@ -6737,7 +6797,8 @@ function threadItem(c, x, can) {
     const mine = can && x.open && asksLive(c);
     return h("li", { class: "tmsg ask" + (x.open ? " open" : "") },
       h("div", { class: "thead" }, h("b", { text: `${nm(x.by)} asks ${x.to === ME.handle ? "you" : nm(x.to)}` }), t,
-        x.open ? h("span", { class: x.to === ME.handle ? "need" : "dim", text: x.went_ahead ? "went ahead without the answer" : "waits for the answer" })
+        x.open && x.settled ? h("span", { class: "dim", text: "nothing to press now" })
+          : x.open ? h("span", { class: x.to === ME.handle ? "need" : "dim", text: x.went_ahead ? "went ahead without the answer" : "waits for the answer" })
           : !x.answer ? h("span", { class: "dim", text: x.effect && /^closed without an answer/.test(x.effect) ? x.effect.replace(/^closed without an answer: /, "closed without an answer, ") : "closed without an answer" }) : null),
       h("p", { class: "ttext" }, ...tidy(x.text)),
       x.went_ahead ? h("p", { class: "tmeta", "data-k": "went-" + x.id, text: `${nm(x.by)} went ahead without ${x.to === ME.handle ? "your" : nm(x.to) + "'s"} answer: ${x.went_ahead}` }) : null,
@@ -6836,6 +6897,8 @@ function showChoices(c, x, b) {
     else if (r.then === "open_cell" && r.ref) jump(/^\d+$/.test(r.ref) ? `t${r.ref}` : r.ref);
     return r.did === "approved the run" ? `Approved, and ${nm(c.by)} has your answer` : `Sent to ${nm(c.by)}: ${o.label}`;
   });
+  if (x.open && x.settled) return h("p", { class: "answered", title: b.prompt, "data-k": `settled-${x.id}`, "data-lift": "" },    // its runs and ideas were decided since
+    h("span", { class: "dim", text: `${short(b.prompt, 120)} · Nothing to press now. ${upper(x.settled)}.` }));
   if (!x.open) return h("p", { class: "answered", title: b.prompt, "data-k": `chose-${x.id}` },     // answered: one line
     chose ? h("span", { class: "smk ok", "aria-hidden": "true" }, IC.check()) : h("span", { class: "smk dim", "aria-hidden": "true", text: "·" }),
     chose ? [h("b", { text: `${nmYou(x.chosen_by)} chose: ` }), h("span", { text: chose.label })] : h("span", { class: "dim", text: `${short(b.prompt, 120)} · answered in words, or the task moved on` }));
@@ -7128,7 +7191,7 @@ function voteShare(b) {
         paint(); voteLoad(b.vote); });
       return h("label", { class: "srow", for: r.id }, r, h("span", { class: "grow" }, h("b", { text: label }), line ? h("span", { class: "sline", text: line }) : null)); };
     const copyB = h("button", { class: "btn small", type: "button", "data-k": "vote-copy" }, "Copy");
-    copyB.addEventListener("click", () => copy(url(), copyB, "Copy"));
+    copyB.addEventListener("click", () => copy(url(), copyB, "Copy", true));
     const t = st.tally;
     fill(body,
       h("div", { class: "vt-linkbox" + (st.mode === "link" ? "" : " off") }, h("span", { class: "mono", text: url().replace(/^https?:\/\//, "") }), copyB),
@@ -7356,7 +7419,7 @@ function waitingList() {
   for (const c of NB.cells) {
     if (c.kind !== "task" && c.kind !== "check") continue;
     for (const q of openAsks(c)) if (q.to === ME.handle && !q.proposal) (c.kind === "check" ? checks : asks).push({ c, q, at: q.at, key: `q${q.id}` });
-    if (c.kind === "task" && c.closing_ask && !c.closing_ask.older && closingAsk(c) && !notYet().has(`${LAB}:${c.task}`)) proposes.push({ c, q: null, at: c.finished || 0, key: `p${c.task}`, proposes: true });
+    if (c.kind === "task" && liveClose(c) && closingAsk(c) && !notYet().has(`${LAB}:${c.task}`)) proposes.push({ c, q: null, at: c.finished || 0, key: `p${c.task}`, proposes: true });
     if (c.status === "stuck" && !c.on_run && mayReply(c) && (lab_head() || c.giver === ME.handle)) stuck.push({ c, q: null, at: c.finished || 0, key: `s${c.task}` });
   }
   return [...asks.sort(newest), ...proposes.sort(newest), ...checks.sort(newest), ...stuck.sort(newest)];
@@ -8165,7 +8228,7 @@ function nextSteps() {
   // stopped everything: nothing to Go yet, the header's Resume comes first (each task then waits here for its Go)
   if (!NB.lab.paused) for (const c of NB.cells.filter(holds)) out.push(holdItem(c, id, can));
   // an agent's result that ends asking to go ahead: its one obvious action, Approve, here as on its cell
-  for (const c of NB.cells) if (c.kind === "task" && c.closing_ask && !c.closing_ask.older && closingAsk(c) && !notYet().has(`${LAB}:${c.task}`)) {
+  for (const c of NB.cells) if (c.kind === "task" && liveClose(c) && closingAsk(c) && !notYet().has(`${LAB}:${c.task}`)) {
     const task = c.task, cid = c.id, picks = c.closing_ask.choices || [];
     if (picks.length) {                                  // a choice: the agent's first option leads, the others beside it
       const pick = (o) => here(id, press(async () => { const x = await api("POST", `/tasks/${task}/reply`, choiceBody(o)); return x.said || `Sent: ${o.label}`; }));
@@ -9451,7 +9514,7 @@ function shareSheet() {
     let url = null;
     try { url = (await api("GET", `/labs/${enc(LAB)}/share`)).url; } catch {}
     fill(body, h("p", { text: isHead() ? "Anyone with this link can read the notebook. Nobody can run or change anything from it." : `${lab.head} shared this notebook with a read-only link.` }),
-      url ? copyBlock(url, "Copy link") : null,
+      url ? copyBlock(url, "Copy link", true) : null,
       isHead() ? h("div", null, h("button", { class: "btn danger", type: "button", onclick: async (e) => { e.currentTarget.disabled = true; try { await api("DELETE", `/labs/${enc(LAB)}/share`); await refresh(true); paint(); done(null, "Link turned off"); } catch (x) { toast(x.message); } } }, "Turn off the link")) : null);
   }
   paint();
@@ -9491,9 +9554,10 @@ async function openSheet() {
       h("button", { type: "button", "aria-pressed": String(showArch), class: showArch ? "on" : null, "data-k": "desk-archived",
         onclick: (e) => { showArch = true; paintTabs(); paint(); tabs.querySelector('[data-k="desk-archived"]').focus(); } }, `Archived (${archCount})`)]);
   };
-  const stateOf = (l, nNeed) => {
+  const stateOf = (l, nNeed, nQuiet) => {
     if (l.archived) return ["Archived", "dim"];
     if (nNeed) return [`Needs you · ${nNeed}`, "need"];
+    if (nQuiet) return [`Waiting from before · ${nQuiet}`, "dim"];      // a notebook you left: grey, said, not counted
     if (l.autopilot) return [`Autopilot${l.current ? " · " + l.current.name : ""}`, ""];      // running by itself: said, not coloured
     if (l.paused) return ["Paused", "dim"];
     if (l.waiting) return ["Not started", "dim"];
@@ -9501,14 +9565,14 @@ async function openSheet() {
     return [[step, l.current && l.current.name].filter(Boolean).join(" · ") || "Active", "dim"];
   };
   const paint = () => {
-    const need = NEEDS.by_lab || {};
+    const need = NEEDS.by_lab || {}, quiet = NEEDS.quiet_by_lab || {};
     const w = q.value.trim().toLowerCase();
     const shown = all.filter((l) => !!l.archived === showArch && (!w || `${l.name} ${l.question} ${l.head}`.toLowerCase().includes(w)))
       .sort((a, b) => (need[b.id] ? 1 : 0) - (need[a.id] ? 1 : 0) || (b.updated || 0) - (a.updated || 0));
     if (!shown.length) return fill(list, h("p", { class: "dim", style: "padding:14px 4px", text: all.length ? "No notebook matches." : "No notebooks yet. Start one with New notebook." }));
     fill(list, shown.map((l) => {
       const open = () => { closeSheets(); go(`n/${l.id}`); };
-      const [stText, stTone] = stateOf(l, need[l.id]);
+      const [stText, stTone] = stateOf(l, need[l.id], quiet[l.id]);
       const by = l.head && l.head !== ME.handle ? ` · ${nm(l.head)}` : "";
       return h("button", { type: "button", class: "desk-row" + (l.id === LAB ? " cur" : "") + (l.archived ? " dim" : ""),
           "aria-current": l.id === LAB ? "true" : null, onclick: open },
@@ -9590,8 +9654,8 @@ async function invitePerson() {
         catch (x) { if (!em || i >= 5 || !/already (exists|has an open invite)/.test(x.message)) throw x; }
       } } });
   if (made && made.email) sheet({ title: `Invited ${made.email}`, yes: null, no: "Done", body: [h("p", { text: `We sent them the link. They'll join as ${made.handle}.` }),
-    h("p", { class: "hint", text: "If it doesn't arrive, send them this yourself." }), copyBlock(`${ORIGIN}/join#${made.code}`, "Copy link")] });
-  else if (made) sheet({ title: `A link for ${made.handle}`, yes: null, no: "Done", body: [h("p", { text: "Send them this. It carries no key of yours." }), copyBlock(`${ORIGIN}/join#${made.code}`, "Copy link"),
+    h("p", { class: "hint", text: "If it doesn't arrive, send them this yourself." }), copyBlock(`${ORIGIN}/join#${made.code}`, "Copy link", true)] });
+  else if (made) sheet({ title: `A link for ${made.handle}`, yes: null, no: "Done", body: [h("p", { text: "Send them this. It carries no key of yours." }), copyBlock(`${ORIGIN}/join#${made.code}`, "Copy link", true),
     LAB && isHead() ? h("p", { class: "hint", text: `Once they've joined, add them to this notebook from Agents.` }) : null] });
 }
 // Feedback: a few words to whoever runs this hub, from Me or at a moment that matters (a report is in). `where` says which.
@@ -9652,9 +9716,7 @@ async function downloadMyData(e) {
     const r = await fetch("/me/export", { headers: { Authorization: "Bearer " + KEY }, cache: "no-store" });
     if (!r.ok) { let d = null; try { d = await r.json(); } catch {} throw new Error(d && typeof d.detail === "string" ? d.detail : "Couldn't make the download."); }
     const name = ((r.headers.get("Content-Disposition") || "").match(/filename="([^"]+)"/) || [])[1] || "bouncingmoon-data.zip";
-    const url = URL.createObjectURL(await r.blob()), a = h("a", { href: url, download: name });
-    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
-    done(null, "Downloaded");
+    if (await saveBlob(await r.blob(), name)) done(null, "Downloaded");
   } catch (x) { sheet({ title: "Download my data", yes: null, no: "Close", body: [h("p", { class: "err", text: x.message || "Couldn't make the download." })] }); }
 }
 // leaving: said plainly, confirmed by typing your name, here in the sheet
@@ -9792,6 +9854,9 @@ function shortcutsSheet() {
 // goes to its cell) and what the selected cell can do. Nothing is listed by hand twice: the list is read off the menus.
 const needLab = (x) => x.lab;
 const needsElsewhere = () => NEEDS.items.filter((x) => needLab(x) !== LAB);
+// the notebooks you left: their waiting things as one line, which opens the list of notebooks
+const quietElsewhere = () => { const q = NEEDS.quiet || {}, n = (q.items || []).filter((x) => needLab(x) !== LAB).length;
+  return n ? [{ key: "need-quiet", label: `${plural(n, "older thing")} ${n === 1 ? "waits" : "wait"} in ${plural(q.labs || 1, "notebook")} you haven't opened lately`, about: "Open…", run: openSheet }] : []; };
 const goNeed = (x) => { const hsh = x.url.split("#")[1]; if (location.hash === "#" + hsh) route(); else location.hash = hsh; };
 function cellCommands() {
   const c = NB && selCell(), acts = c ? cellActions(c) : [], has = (...k) => acts.some((a) => k.includes(a.key));
@@ -9809,6 +9874,7 @@ function commands() {
     seen.add(key); out.push({ label, where, about: it.about, need: it.need, icon: it.check ? "check" : it.icon, danger: !!it.danger, run: it.run }); } };
   walk("Needs you", needCommands());
   walk("Needs you", needsElsewhere().map((x, i) => ({ key: `need-else:${x.lab}:${x.url || i}:${x.text}`, label: x.text, about: x.name, need: true, run: () => goNeed(x) })));
+  walk("Needs you", quietElsewhere());
   walk("What's next", nextCommands());
   walk("Cell", cellCommands());
   for (const [name, items] of MENUS()) walk(name, items());
@@ -9999,8 +10065,9 @@ async function downloadNotebookZip() {
       const body = await response.json().catch(() => null);
       throw new Error(typeof body?.detail === "string" ? body.detail : "Couldn't download the notebook ZIP.");
     }
-    saveBlob(await response.blob(), `${fileName(lab)}.zip`);
+    const saved = await saveBlob(await response.blob(), `${fileName(lab)}.zip`);
     const missing = Number(response.headers.get("X-Relay-Missing-Files"));
+    if (!saved) return;                             // on a phone it waits for one more tap, or was closed (files.json in it lists any missing)
     if (missing) {
       sheet({ title: "Notebook ZIP downloaded", yes: null, no: "Close", body: [
         h("p", { text: `${plural(missing, "file")} could not be included. See files.json in the ZIP.` }),
@@ -10017,11 +10084,13 @@ async function downloadNotebookZip() {
 async function downloadProofs() {
   const list = NB.ideas.filter((x) => x.status !== "untested" || x.test);
   if (!list.length) return toast("No proof files yet: an idea gets one once it's tested or its test is locked.");
+  const got = [];                                 // every proof first, then saved together (a phone shares them as one)
   for (const x of list) {
     try { const r = await fetch(`/hypotheses/${enc(x.id)}/receipt`, { headers: { Authorization: "Bearer " + KEY }, cache: "no-store" });
-      if (!r.ok) throw new Error(); saveFile(await r.text(), `${x.label}.json`, "application/json"); }
+      if (!r.ok) throw new Error(); got.push({ blob: new Blob([await r.text()], { type: "application/json" }), name: `${x.label}.json` }); }
     catch { toast(`Couldn't make ${x.label}.json. Try again in a moment.`); }
   }
+  await saveBlobs(got);
 }
 // ------------------------------------------------------------------ import work done elsewhere (imports.py)
 // A Hugging Face Space, a GitHub repo, a ZIP or one .ipynb becomes a notebook: one sheet to give it, one to read what
@@ -10334,8 +10403,10 @@ const helpMenu = () => [{ label: "How BouncingMoon works", run: howSheet }, { la
 // What waits for you (a run for your OK, a task, a limit, stuck work) is counted across your notebooks: "(2) Sound order" in
 // the tab and a dot on its icon. Notifications are asked for in context (the first time something needs you, or from
 // Notifications…), never on page load. The hub decides what is worth a tap; the app is where it's acted on.
+// What waits in notebooks you left (nothing happened and you didn't open them for days, relay/needs.py left) comes as
+// NEEDS.quiet: one grey line, not in the count. The notebook you're in always counts whole.
 let NEEDS = { count: 0, items: [] }, needsTimer = null, baseTitle = "BouncingMoon", needsAt = 0;
-const needCount = (lab) => NEEDS.by_lab?.[lab] || 0;
+const needCount = (lab) => (NEEDS.by_lab?.[lab] || 0) + (lab && lab === LAB ? NEEDS.quiet_by_lab?.[lab] || 0 : 0);
 const pushable = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
 const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 const homeScreen = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
@@ -10359,7 +10430,7 @@ async function loadNeeds(force) {
   needsAt = Date.now();
   const nseq = (ui.needsSeq = (ui.needsSeq || 0) + 1);
   try {
-    const got = await api("GET", "/me/needs");
+    const got = await api("GET", "/me/needs" + (LAB && NB ? `?here=${enc(LAB)}` : ""));
     if (nseq !== ui.needsSeq) return;
     const was = NEEDS.count;
     const wasHere = needCount(LAB);

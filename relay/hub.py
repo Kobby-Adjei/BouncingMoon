@@ -2780,7 +2780,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                             parts=lambda: notebook_mod.parts(app)), background=needs_threads)
     app.state.needs = needs
     on_lab_change.append(needs.dirty)
-    pusher.badge_for = lambda h: len(needs.open_for(h))       # the number on the app's icon
+    pusher.badge_for = lambda h: sum(1 for x in needs.open_for(h) if not x.get("quiet"))       # the number on the app's icon
     needs_mod.mount(app, SimpleNamespace(auth=auth, store=store, pusher=pusher), needs)
 
     # ---------------------------------------------------------------- a person's own Claude, on their notebooks (person_mcp.py)

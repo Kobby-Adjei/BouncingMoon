@@ -163,7 +163,7 @@ def open_asks(x: dict) -> list:
     """The questions a task has open for a person (ask_person, and show's choices), while it's still open."""
     if x.get("status") not in ("waiting", "working"):
         return []
-    return [t for t in x.get("thread") or [] if t.get("kind") == "ask" and t.get("open")]
+    return [t for t in x.get("thread") or [] if t.get("kind") == "ask" and t.get("open") and not t.get("settled")]
 
 
 # ---------------------------------------------------------------- a task that stopped: what happened, what to do, one button
@@ -429,7 +429,7 @@ def state_of(x: dict) -> str:
     limit), ok (done and held up), fail (failed, or didn't hold), plain (anything else)."""
     k, st = x["kind"], x.get("status")
     if k in ("task", "check"):
-        if x.get("asking") or x.get("closing_ask") or open_asks(x) or x.get("hold"):
+        if x.get("asking") or (x.get("closing_ask") and not x["closing_ask"].get("settled")) or open_asks(x) or x.get("hold"):
             return "need"
         if st == "working":
             return "work"

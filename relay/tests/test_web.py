@@ -829,7 +829,7 @@ def test_nothing_pops_up_unasked():
                  'toast("Deleted")', 'toast(`Made ', 'toast(`Asked ', '"This run waits for your OK."'):
         assert gone not in js, gone
     # toasts left: errors, Undo, and why nothing happened (96 before, every success among them)
-    assert js.count("toast(") <= 59, js.count("toast(")      # +1: an idea field that failed to save (it saves quietly now)
+    assert js.count("toast(") <= 60, js.count("toast(")      # +1: an idea field that failed to save (it saves quietly now); +1: a copy the browser refused
     assert "const PUSH_EVERY = 7 * 86400000" in js.replace("askedKey = \"relay-push-asked\", ", "const ")
     assert "if (ui.pushAsk !== true || !NEEDS.count) return null;" in js and "needsSeen !== null && NEEDS.count > needsSeen" in js
     assert "if (document.activeElement === document.body) ta.focus();" not in js
@@ -1588,7 +1588,8 @@ def test_redesign_followup_fixes():
     a = js.index("async function loadNeeds(force)")
     b = js.index("\n}\n", a) + 3
     got = _node(r"""
-let ME = { handle: "kobby" }, NB = null, NEEDS = { count: 0, items: [] }, needsSeen = null, needsAt = 0, calls = 0, scheduled = [];
+let ME = { handle: "kobby" }, NB = null, LAB = null, NEEDS = { count: 0, items: [] }, needsSeen = null, needsAt = 0, calls = 0, scheduled = [];
+const enc = encodeURIComponent;
 const OWN_QUIET = 60000, ui = {}, isPerson = () => true, pushDue = () => false, paintNeeds = () => {}, draw = () => {};
 const api = async () => ({ count: ++calls, items: [] });
 const origSet = setTimeout, origClear = clearTimeout;
@@ -1637,6 +1638,7 @@ const NEEDS = { items: [
 ] };
 const needLab = (x) => x.lab, needsElsewhere = () => NEEDS.items.filter((x) => needLab(x) !== LAB);
 const needCommands = () => [], nextCommands = () => [], cellCommands = () => [], MENUS = () => [], accountItems = () => [], goNeed = () => {};
+const quietElsewhere = () => [];
 """ + js[ca:cb] + r"""
 console.log(JSON.stringify(commands().map((x) => [x.label, x.about])));
 """)

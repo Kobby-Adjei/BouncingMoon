@@ -316,6 +316,19 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
         said_on = talk.threads(c, r["id"]) if talk and not public and has("task_notes") else {}   # replies, questions, answers
         sh = getattr(hub, "show", None)                  # what agents showed on their tasks: only on the tasks shown here
         shows = sh.for_tasks(c, list(by_id), public_only=public) if sh else {}
+        if said_on and not public:                     # a question whose buttons' runs and ideas were all decided since:
+            from .talk import settled_asks              # it folds on its cell and leaves Needs you (one without such buttons waits)
+            gone = settled_asks(c, list(by_id))
+            for x in (x for th in said_on.values() for x in th if x.get("kind") == "ask" and x["id"] in gone):
+                x["settled"] = gone[x["id"]]
+            for x in (x for ss in shows.values() for x in ss if x.get("ask") in gone):
+                x["settled"] = gone[x["ask"]]
+        asked_last = {}                                  # agent -> when it last finished work ending in an ask, answered or not
+        if not public:                                   # (sent back since, it is still the newer ask: the agent is on it)
+            from .talk import closing_ask as _ends_asking
+            for t in rows:
+                if t["kind"] not in ("check", "signoff") and t["finished"] and _ends_asking(t["result"] or ""):
+                    asked_last[t["owner"]] = max(asked_last.get(t["owner"], 0), t["finished"])
         col = lambda t, k: t[k] if k in t.keys() else None
         idea_of = lambda t: col(t, "hypothesis") or (col(by_id[t["checks"]], "hypothesis") if t["checks"] in by_id else None)
         asks = {}                                        # idea -> open prior-work searches; paper -> open source questions
@@ -376,7 +389,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                               "of_by": by_id[t["checks"]]["owner"] if t["checks"] in by_id else None})
                 continue
             if t["status"] == "done" and not public:   # it ended asking to go ahead in words: the app draws Approve / Not yet
-                from .talk import closing_ask, proposes_run
+                from .talk import closing_ask, proposes_run, closing_settled
                 ask = closing_ask(t["result"] or "")
                 after = t["finished"] or 0
                 answered = any(x["at"] >= after for x in said_on.get(t["id"], []))
@@ -390,6 +403,11 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                     base["closing_ask"] = {"text": ask, "run": proposes_run(t["result"] or ""), "handoffs": handoffs,
                                            "options": [x["label"] for x in choices] + ["Not yet"] if choices else ["Approve", "Not yet"],
                                            "choices": choices}
+                    # every run and hand-off it asks about was decided since (approved, declined, ran, replaced): nothing
+                    # its Approve does is left, so it stays on its cell as done detail and leaves Needs you
+                    gone = closing_settled(c, t, ask)
+                    if gone:
+                        base["closing_ask"]["settled"] = gone
             if t["status"] == "done" and any(b.get("type") == "checklist" for x in base["shows"] for b in x["blocks"]):
                 follow = follow or Followed(c, r["id"], hidden)       # a plan whose work went on: where its results went
                 base["results_in"] = follow.where(t["id"])
@@ -397,13 +415,14 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                           "checks": [{"task": k["id"], "by": k["owner"], "status": k["status"], "verdict": k["verdict"]} for k in o["checked_by"]]})
 
         # an agent's newest ask is what it wants now: its older closing asks (often done another way, or asked again since)
-        # stay on their own cells but leave Needs you, so a stale Approve never leads above the question it is really asking
+        # stay on their own cells but leave Needs you, so a stale Approve never leads above the question it is really asking.
+        # Newest of all it asked, answered or not: once the newer ask is answered, an older one doesn't come back to lead
         newest = {}
         for x in cells:
             if x.get("closing_ask") and (x["finished"] or 0) >= (newest.get(x["by"], {}).get("finished") or 0):
                 newest[x["by"]] = x
         for x in cells:
-            if x.get("closing_ask") and newest.get(x["by"]) is not x:
+            if x.get("closing_ask") and (newest.get(x["by"]) is not x or (x["finished"] or 0) < asked_last.get(x["by"], 0)):
                 x["closing_ask"]["older"] = True
         tick("tasks")
         # runs counted toward an idea, whatever linked them (a task testing it, a claim citing them, locked with it)
