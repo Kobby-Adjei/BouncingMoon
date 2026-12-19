@@ -221,12 +221,22 @@ if ("serviceWorker" in navigator) {
     if (!had) { had = true; return; }               // its first worker on this device: the page is already the new one
     if (document.hidden || !busy()) reload(); else stale = true; });
   document.addEventListener("visibilitychange", () => { if (stale && document.hidden) reload(); });
+  // in use: a key, the pointer (moved, held down) or a scroll. A load waits until the pointer is up and the page has been
+  // still a moment, so the click that took the focus away lands, and a reload never comes mid-gesture
+  let activeAt = 0, held = false, leftAt = null;
+  const active = () => { activeAt = Date.now(); };
+  for (const k of ["keydown", "pointermove", "wheel", "scroll"]) document.addEventListener(k, active, { capture: true, passive: true });
+  document.addEventListener("pointerdown", () => { held = true; active(); }, true);
+  for (const k of ["pointerup", "pointercancel"]) document.addEventListener(k, () => { held = false; active(); }, true);
+  const STILL = 1500;
+  const whenStill = () => { clearTimeout(leftAt); leftAt = setTimeout(() => {
+    if (!stale || document.hidden || busy()) return;                    // a field took the focus again: it waits on that one
+    if (held || Date.now() - activeAt < STILL) return whenStill();
+    reload(); }, STILL); };
   document.addEventListener("focusout", (e) => {    // clicked into, then left with nothing typed: nothing to lose now
-    if (stale && field(e.target) && empty(e.target)) setTimeout(() => { if (stale && !busy() && !document.hidden) reload(); }, 0); });
-  let keyAt = 0;                                    // or left in an empty field for half a minute: it loads, the focus kept
-  document.addEventListener("keydown", () => { keyAt = Date.now(); }, true);
-  setInterval(() => { const a = document.activeElement;
-    if (stale && field(a) && empty(a) && !document.querySelector("dialog.sheet[open]") && Date.now() - keyAt > 30000) reload(); }, 10000);
+    if (stale && field(e.target) && empty(e.target)) whenStill(); });
+  setInterval(() => { const a = document.activeElement;     // or left in an empty field for half a minute, untouched: it loads, the focus kept
+    if (stale && field(a) && empty(a) && !document.querySelector("dialog.sheet[open]") && !held && Date.now() - activeAt > 30000) reload(); }, 10000);
 }
 function forgetKept() {                       // signing out: what was kept on this device goes too
   try { caches.keys().then((ks) => ks.filter((k) => k.startsWith("relay-data")).forEach((k) => caches.delete(k))); } catch {}
@@ -7643,7 +7653,7 @@ function askBar() {
   if (!NB || !isPerson() || !NB.me.member) return null;
   // the box is built once per notebook and only repainted: a line above it that can't be drawn this time never swaps the
   // box (and what is being typed in it) for an error cell
-  if (askNode && askLab === LAB) { try { askNode.paint(); askNode.live(); } catch (e) { askNode.failed(e); } return askNode; }
+  if (askNode && askLab === LAB) { try { askNode.paint(); askNode.live(); askNode.drawn(); } catch (e) { askNode.failed(e); } return askNode; }
   askLab = LAB; askState.idea = null; askState.open = false; askState.pin = null; askState.lock = null; askState.thread = null; askState.report = null;
   const ta = h("textarea", { class: "askta", rows: "1", maxlength: "1000", id: "ask-text", "data-k": "ask-text", placeholder: ASK_REST,
     "aria-label": "Ask or tell an agent", role: "combobox", "aria-autocomplete": "list", "aria-expanded": "false", "aria-controls": "ask-list", "aria-describedby": "ask-to" });
@@ -7902,10 +7912,12 @@ function askBar() {
   askNode.paint = paint; askNode.ta = ta; askNode.fit = fit; askNode.live = () => liveLines(lines);
   askNode.follow = () => { const r = route(), sig = `${r.answer ? r.answer.key : ""}|${r.skipped ? r.skipped.key : ""}`; if (sig !== askState.sig) paint(); };   // scrolled: the target may have changed
   if (window.ResizeObserver) new ResizeObserver(() => { measureAsk(); placeNow(); }).observe(askNode);
-  // a line that can't be drawn says so where the box says what went wrong (its error line), as a broken cell does
-  askNode.failed = (e) => { try { console.error("BouncingMoon couldn't draw the Ask box's lines", e); } catch {}
-    err.textContent = `The lines above this box couldn't be drawn (${e && e.message ? e.message : "something in them wasn't as expected"}). What you type here still sends.`; };
-  try { paint(); askNode.live(); } catch (e) { askNode.failed(e); }
+  // a line that can't be drawn says so where the box says what went wrong (its error line), in plain words (the cause goes
+  // to the console), and the line clears once the lines draw again
+  const UNDRAWN = "Some lines above this box couldn't be shown just now. What you type here still sends.";
+  askNode.failed = (e) => { try { console.error("BouncingMoon couldn't draw the Ask box's lines", e); } catch {} err.textContent = UNDRAWN; };
+  askNode.drawn = () => { if (err.textContent === UNDRAWN) err.textContent = ""; };
+  try { paint(); askNode.live(); askNode.drawn(); } catch (e) { askNode.failed(e); }
   // the page loaded itself again (a new version took over) while the box had the focus: it gets it back, with what was typed
   try { if (sessionStorage.getItem("bm_ask_focus") === askLab) { sessionStorage.removeItem("bm_ask_focus");
     requestAnimationFrame(() => { if (ta.isConnected) { ta.focus({ preventScroll: true }); ta.setSelectionRange(ta.value.length, ta.value.length); } }); } } catch {}
