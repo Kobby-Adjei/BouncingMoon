@@ -133,7 +133,7 @@ def packages_missing(code: str, filename: str, requirements: list, preset: str, 
     out = []
     for m in imports_of(code, filename):
         k = _norm(m)
-        if m in std or m == "bm" or k in has or k in reqs or any(p in reqs for p in PIP_OF.get(k, ())):
+        if m in std or m == "bm" or k in has or k in reqs or any(p in reqs or p in has for p in PIP_OF.get(k, ())):
             continue
         if any(r.startswith(k + "-") for r in reqs):     # google-cloud-storage brings google; a plugin brings its base
             continue
@@ -146,7 +146,8 @@ def packages_missing(code: str, filename: str, requirements: list, preset: str, 
 def packages_words(missing: list, cloud: bool) -> str:
     """Said to the agent that proposed the run, and on the run for its approver."""
     many = len(missing) > 1
-    return (f"It imports {and_list(missing, 6)}, which "
+    named = [f"{m} (pip name {PIP_OF[_norm(m)][0]})" if _norm(m) in PIP_OF and PIP_OF[_norm(m)][0] != _norm(m) else m for m in missing]
+    return (f"It imports {and_list(named, 6)}, which "
             f"{'are' if many else 'is'}n't in its requirements or already on the machine"
             + (" (the cloud has numpy, pandas, scipy, matplotlib, scikit-learn and the audio and image packages; a GPU run adds torch)"
                if cloud else "") + f". Add {'them' if many else 'it'} to requirements, or the run stops at the import.")
@@ -361,7 +362,7 @@ def earlier_versions(c, r) -> list:
     core = title_core(r["title"])
     full = [o for o in loose if core and title_core(o["title"]) == core]
     if full:
-        return full[-1:]
+        return full if len(full) == 1 else []         # two waiting under that title: never a guess between them
     head = title_core(r["title"], head=True)          # else the one waiting run whose title starts the same, never a guess between two
     heads = [o for o in loose if head and title_core(o["title"], head=True) == head]
     return heads if len(heads) == 1 else []
@@ -1027,7 +1028,7 @@ class Experiments:
         """(the lab's models the code names that won't fit on a cloud machine, GB they come to): sandbox.stage_models
         copies them in the lab's order until the 3 GB one machine gets, and leaves the rest out (Dec 18: v7b's two hosts)."""
         dc = getattr(self.hub, "datachecks", None)
-        if not dc or not lab or not code or "data/models" not in code:
+        if not dc or not lab or not code:
             return [], 0.0
         from .datasources import code_names_model, model_folder
         from .sandbox import MODELS_STAGE_MAX

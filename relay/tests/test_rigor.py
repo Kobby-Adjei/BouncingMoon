@@ -224,10 +224,17 @@ def test_a_glob_reads_only_the_files_its_pattern_can_match(board):
                  "import glob\nglob.glob('data/*')",
                  "import glob\nglob.glob('data/**', recursive=True)",
                  "import glob\nexec(\"glob.glob('data/*.csv')\")\nglob.glob('data/*.parquet')",
-                 "!ls data\nimport glob\nglob.glob('data/*.parquet')"):
+                 "!ls data\nimport glob\nglob.glob('data/*.parquet')",
+                 "import glob\nx = 's'\nglob.glob(f'data/[{x}]*.parquet')",                       # a [class] the code opens at run time
+                 "import glob, os\nfor f in glob.glob('data/*.parquet'): open(os.path.join(os.path.dirname(f), n))",
+                 "from pathlib import Path\nfor p in Path('data').glob('*.parquet'): p.with_name(n).read_text()"):
         assert reads(code) == {pq, csv}, code
     for code in ("import glob\nglob.glob('data/*.parquet')", "import glob\nfor f in glob.iglob(f'{root}/data/*.parquet'): pass"):
         assert reads(code) == {pq}, code
+    # a file named from the one a glob found (a clip's labels beside it) counts too
+    assert reads("import glob\nfor f in glob.glob('data/*.parquet'): open(f.replace('.parquet', '.csv'))") == {pq, csv}
+    assert reads("from pathlib import Path\nfor p in Path('data').glob('*.parquet'): p.with_suffix('.csv').read_text()") == {pq, csv}
+    assert reads("import glob\nglob.glob('data/[!S]titch_v6*.csv')") == {csv}                  # [!S] on a lower-case name
     # and the gate: the csv it never read no longer holds the idea back; the parquet it did read still does
     x = app.state.experiments.propose("claude", ExperimentIn(lab=labx["id"], title="Read", code="import glob\nglob.glob('data/*.parquet')"))
     with app.state.store.ro() as cx:
@@ -521,6 +528,14 @@ def test_a_drafted_test_offers_only_the_arms_its_run_prints():
     assert "new" not in ID.names_in(LOOPED_ARMS)[1] and "current" not in ID.names_in(LOOPED_ARMS)[1]
     blank = ID.from_code("m = 'damage'\nfor s in range(5): print('METRIC name=damage value=1 seed=%d arm=%s' % (s, arm_of(s)))")
     assert blank["metric"] == "damage" and "arm" not in blank and "baseline" not in blank
+    # two strings joined are each pair, two lists joined are either's names, and a name means what its own function says
+    joined = "p = 'own'\nfor k in ['tuned', 'base']:\n    arm = p + '_' + k\n    print(f'METRIC name=loss arm={arm} seed=1 value=1')\n"
+    assert ID.metric_names(joined)[1] == ["own_tuned", "own_base"]
+    lists = "A = ['p', 'q']\nfor k in A + ['r']:\n    print(f'METRIC name=m arm={k} seed=0 value=1')\n"
+    assert ID.metric_names(lists)[1] == ["p", "q", "r"]
+    scoped = ("def other():\n    arm = 'wrong'\n    return arm\ndef report():\n    arm = 'right'\n"
+              "    print(f'METRIC name=m arm={arm} seed=0 value=1')\n")
+    assert ID.metric_names(scoped)[1] == ["right"]
 
 
 def test_a_runs_draft_never_makes_up_new_and_current(lab):

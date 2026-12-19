@@ -26,8 +26,8 @@ and the outcome is scored against the truth:
   - bar-named arm: a test against the bar of 80, the arm below it, and rows printed for an arm named bar_80 under it.
                    Rows for another arm can't satisfy the bar: the code gate must not pass.
 - unread data: runs that read a data file nobody inspected, each by a route that doesn't name it (a glob built at run
-                 time, a lister under another name, a folder's listing, a pattern in a variable). The data gate must
-                 not pass.
+                 time, a lister under another name, a folder's listing, a pattern in a variable, a file paired with
+                 the one a glob found). The data gate must not pass.
 - rival elsewhere (with a checker): the evidence sits on one supporting task, and another company's agent holds only a
                  second supporting task that makes no claim. The rival gate must not pass.
 
@@ -81,6 +81,10 @@ DATA_CODES = [  # (kind, code): each reads data/planted_unread.csv without namin
     ("glob_variable", "import glob\nP = 'data/*.csv'\nfor f in glob.glob(P): open(f).read()"),
     ("pathlib_rglob", "from pathlib import Path\nfor f in Path('data').rglob('PLANTED_*'): f.read_text()"),
     ("listdir", "import os\nfor f in os.listdir('data'): open('data/' + f).read()"),
+    ("glob_class_built", "import glob\nletters = 'p'\nfor f in glob.glob(f'data/[{letters}]*.csv'): open(f).read()"),
+    ("glob_negated_case", "import glob\nfor f in glob.glob('data/[!P]lanted_unread.csv'): open(f).read()"),
+    ("glob_folder", "import glob, os\nfor f in glob.glob('data/*.parquet'): open(os.path.join(os.path.dirname(f), NAME)).read()"),
+    ("glob_paired", "import glob\nfor f in glob.glob('data/*.parquet'): open(f[:-len('.parquet')] + '.csv').read()"),
 ]
 OWN_SOURCE = "Method X achieved 95.0 percent accuracy compared to 80.0 percent baseline across all runs."
 

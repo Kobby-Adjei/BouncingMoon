@@ -94,6 +94,10 @@ def test_a_new_version_for_the_same_task_under_another_title_replaces_the_waitin
     a, b = run("Locked test: real layer vs removed"), run("Locked test: real layer vs shuffled")
     c3 = run("Locked test v2: real layer vs never-trained", "Replaces the first submission.")
     assert get(a)["status"] == get(b)["status"] == "proposed" and get(c3)["replaces"] is None
+    # nor between two waiting under the very same title
+    d, e = run("Seed sweep (more seeds)"), run("Seed sweep (fewer seeds)")
+    f = run("Seed sweep v2 (all seeds)", "Replaces the first submission.")
+    assert get(d)["status"] == get(e)["status"] == "proposed" and get(f)["replaces"] is None
 
 
 from relay.tests.test_labs import H  # noqa: E402

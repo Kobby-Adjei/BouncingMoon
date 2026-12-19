@@ -1705,6 +1705,10 @@ class Hypotheses:
         lab = self.hub.labs.row(c, r["lab"])
         if not lab or ("paused" in lab.keys() and lab["paused"]):
             return []                                  # stopped: nothing new starts
+        if c.execute("SELECT 1 FROM sqlite_master WHERE name='campaign_hyps'").fetchone() and c.execute(
+                "SELECT 1 FROM campaigns k JOIN campaign_hyps ch ON ch.campaign=k.id WHERE k.lab=? AND k.status='running' "
+                "AND ch.hypothesis=?", (lab["id"], hid)).fetchone():
+            return []                                  # a night's idea: the night gives its rival checks (campaigns._rivals)
         from .providers import known_company
         members = [m["handle"] for m in c.execute("SELECT m.handle FROM lab_members m JOIN agents a ON a.handle=m.handle AND a.role='agent' "
                                                   "WHERE m.lab=? AND m.role!='head' ORDER BY m.joined, m.rowid", (lab["id"],))]
@@ -1713,23 +1717,32 @@ class Hypotheses:
                                     "ORDER BY id", (hid,)).fetchall()]
         carries = [t for t in sup if c.execute("SELECT 1 FROM claims WHERE task=? AND kind IN ('source','run') LIMIT 1", (t["id"],)).fetchone()
                    or c.execute("SELECT 1 FROM metrics WHERE task=? LIMIT 1", (t["id"],)).fetchone()]
-        want = {t["id"]: (t, {t["owner"]}, []) for t in (carries or sup)}
+        want = [(t, {t["owner"]}, set(), []) for t in (carries or sup)]
         d = (g.get("code") or {}).get("test") or {}
         rows = d.get("all_rows") or d.get("rows") or []
-        for run in sorted({u["run"] for u in d.get("rows") or [] if u.get("run") and not str(u["run"]).startswith("task:")}):
+        runs = {u["run"] for u in d.get("rows") or [] if u.get("run")}
+        if r["bar"] and d.get("arm") is not None:
+            try:
+                runs |= set(replication_runs(d))      # a replication needs its own rival check too
+            except (KeyError, TypeError):
+                pass
+        for run in sorted(x for x in runs if not str(x).startswith("task:")):
             people, tasks = self._producers(c, hid, run, rows)
             done = [x for x in (c.execute("SELECT * FROM lab_tasks WHERE id=?", (n,)).fetchone() for n in sorted(tasks)) if x and x["status"] == "done"]
             if not done:
                 continue
-            t = next((x for x in done if x["id"] in want), done[0])     # a task the gate needs anyway, else one that made the run
-            have = want.get(t["id"], (t, {t["owner"]}, []))
-            want[t["id"]] = (t, have[1] | people, have[2] + [run])
+            need = {w[0]["id"] for w in want}
+            t = next((x for x in done if x["id"] in need), done[0])     # a task the gate needs anyway, else one that made the run
+            runner = self._runner_of(c, run)
+            bare = {runner} if runner and known_company(c, runner) is None else set()   # a machine of no model company
+            want.append((t, people | {t["owner"]}, bare, [run]))  # one ask per run: makers of two runs never pool
         given = []
         agent = lambda h: bool(c.execute("SELECT 1 FROM agents WHERE handle=? AND role='agent'", (h,)).fetchone())
         hosted = getattr(self.hub, "hosted", None)
         load = lambda h: c.execute("SELECT COUNT(*) FROM lab_tasks WHERE owner=? AND status IN ('waiting','working')", (h,)).fetchone()[0]
-        for tid, (t, makers, runs) in sorted(want.items()):
-            theirs = {known_company(c, p) for p in makers if agent(p)}
+        for t, makers, bare, runs in sorted(want, key=lambda w: (not w[3], w[0]["id"], w[3])):   # runs first: their brief says what to open
+            tid = t["id"]
+            theirs = {known_company(c, p) for p in makers - bare if agent(p)}
             counts = lambda h: h not in makers and (
                 (known_company(c, h) is not None and None not in theirs and known_company(c, h) not in theirs) or len(companies) < 2)
             asked = [k for k in c.execute("SELECT owner, status, created FROM lab_tasks WHERE kind='check' AND checks=?", (tid,))
@@ -1786,8 +1799,31 @@ class Hypotheses:
                 hs |= {x["hypothesis"] for x in c.execute("SELECT DISTINCT t.hypothesis FROM metrics m JOIN lab_tasks t ON t.id=m.task "
                                                           "WHERE m.run=? AND t.hypothesis IS NOT NULL", (run,))}
         for hid in sorted(hs):
+            self.drop_spare_asks(c, hid)
             if self.safe_evaluate(c, hid):
                 self.safe_ask_rival(c, hid)            # only the rival gate left: its check is asked for now
+
+    def drop_spare_asks(self, c, hid: str) -> list:
+        """A check the hub asked for that nobody started, of work a newer check has since given its verdict on: taken back,
+        so the idea doesn't wait on it (tasks.tidy does the same at start, for any check)."""
+        c.execute("SAVEPOINT spare_asks")
+        try:
+            ks = c.execute("SELECT k.id, k.lab, k.checks FROM lab_tasks k JOIN lab_tasks w ON w.id=k.checks WHERE w.hypothesis=? "
+                           "AND k.kind='check' AND k.giver=? AND k.status='waiting' AND EXISTS (SELECT 1 FROM lab_tasks n WHERE "
+                           "n.kind='check' AND n.checks=k.checks AND n.id>k.id AND n.status='done') ORDER BY k.id",
+                           (hid, self.hub.SYSTEM)).fetchall()
+            for k in ks:
+                c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE id=?", (self.hub.now(), k["id"]))
+                self.hub.tasks._ended(c, k["id"])
+                self.hub.labs.event(c, self.hub.labs.row(c, k["lab"]), "task",
+                                    f"Task {k['id']} taken back: a newer check of task {k['checks']} gave its verdict.", ref=k["id"])
+            c.execute("RELEASE spare_asks")
+            return [k["id"] for k in ks]
+        except Exception as e:
+            c.execute("ROLLBACK TO spare_asks")
+            c.execute("RELEASE spare_asks")
+            print(f"[relay] couldn't take back spare checks of {hid}: {e}", flush=True)
+            return []
 
     @staticmethod
     def _ran(c, hid: str, before: Optional[float] = None) -> Optional[str]:

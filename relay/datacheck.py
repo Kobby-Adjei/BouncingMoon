@@ -80,14 +80,14 @@ def _tail(e) -> Optional[str]:
         t = ""
         for v in reversed(e.values):
             if not (isinstance(v, ast.Constant) and isinstance(v.value, str)):
-                return "*" + t if t else None
+                return _after_unknown(t)
             t = v.value + t
         return t
     if isinstance(e, ast.BinOp) and isinstance(e.op, (ast.Add, ast.Div)):   # d + "/*.csv", Path(d) / "*.csv"
         t = _tail(e.right)
         if t is None:
             return None
-        return t if isinstance(e.op, ast.Div) else "*" + t
+        return t if isinstance(e.op, ast.Div) else _after_unknown(t)
     if isinstance(e, ast.Call):                       # os.path.join(d, "*.csv"), Path(d, "*.csv")
         f = e.func
         name = f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else ""
@@ -96,11 +96,21 @@ def _tail(e) -> Optional[str]:
     return None
 
 
+def _after_unknown(t: str) -> Optional[str]:
+    """Fixed text that follows a part worked out at run time, as a pattern: * then the text. None when that text has
+    glob brackets in it, since the unknown part may have opened a [class] the text closes (f"data/[{x}]*.csv")."""
+    if not t or "[" in t or "]" in t:
+        return None
+    return "*" + t
+
+
 def listed(code: str):
     """What a run's code lists: None when it lists nothing, "all" when it lists a folder or anything that can't be
     worked out (every data file counts as read), else the patterns its globs match a file name by (the last part of
-    each). Code that isn't Python, a lister called by another name or handed on uncalled, or a lister's name anywhere
-    else in the text (a comment, a string) all count as "all": a file the code may have read is never left out."""
+    each, and any text in the code ending in a data extension, for a file named from a found one). Code that isn't
+    Python, a lister called by another name or handed on uncalled, a lister's name anywhere else in the text (a comment,
+    a string), a found file's folder or a name put in its place (parent, dirname, with_name) all count as "all": a file
+    the code may have read is never left out."""
     code = code or ""
     if not LISTS_DIR.search(code) and not re.search(r"\b(?:i|r)?glob\b|\blistdir\b|\bscandir\b|\biterdir\b|\bwalk\b", code):
         return None
@@ -132,6 +142,14 @@ def listed(code: str):
             return "all"
         last = t.rstrip("/").rsplit("/", 1)[-1] if t.rstrip("/") else "*"
         pats.append(last or "*")
+    for n in ast.walk(tree):                            # a found file's folder, or a name put in its place: anything beside it
+        if isinstance(n, ast.Attribute) and n.attr in ("parent", "parents", "dirname", "with_name", "with_stem"):
+            return "all"
+        if isinstance(n, ast.Name) and n.id == "dirname":
+            return "all"
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "with_suffix" and not (
+                n.args and isinstance(n.args[0], ast.Constant) and isinstance(n.args[0].value, str)):
+            return "all"
     for n in ast.walk(tree):                            # a lister's name that isn't the function of a call: map(os.listdir, …)
         if isinstance(n, ast.Attribute) and n.attr in LISTERS and id(n) not in callees:
             return "all"
@@ -140,8 +158,19 @@ def listed(code: str):
                 return "all"
     if len(LISTS_DIR.findall(code)) > calls:            # "glob(" in a string, a comment or an exec'd snippet
         return "all"
-    if any(fnmatch.fnmatchcase("data", p.lower()) for p in pats):
+    if any(fnmatch.fnmatchcase("data", p) or fnmatch.fnmatchcase("data", p.lower()) for p in pats):
         return "all"                                    # a pattern that matches data/ itself: what's under it is listed next
+    if pats:
+        # a name made from a matched one ("x.wav" -> "x.json", f.replace('.csv', '.parquet')): any text in the code that
+        # ends in a data file's extension, or is one, counts as a pattern of its own, so a paired file isn't left out
+        exts = tuple(e.lower() for e in DATA_EXT)
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value.strip():
+                last = n.value.strip().rstrip("/").rsplit("/", 1)[-1].lower()
+                if last.endswith(exts):
+                    pats.append("*" + last)
+                elif "." + last in exts:                # 'json', 'wav': an extension written without its dot
+                    pats.append("*." + last)
     return pats or None
 
 
@@ -158,8 +187,9 @@ def glob_reads(pats: list, name: str, mid: str) -> bool:
     / as _, or under its id when two share a name), and each part of its path, since a matched folder can be read next."""
     safe = os.path.basename(str(name)).replace("/", "_")
     names = {safe, f"{mid}-{safe}", str(name), mid, *str(name).split("/")}
-    names = {x.lower() for x in names if x}
-    return any(fnmatch.fnmatchcase(x, p.lower()) for p in pats for x in names)
+    names = {x for x in names if x}
+    # as the machine matches (case kept), and either case besides: a looser match only ever counts more files
+    return any(fnmatch.fnmatchcase(x, p) or fnmatch.fnmatchcase(x.lower(), p.lower()) for p in pats for x in names)
 
 
 # ================================================================ the separate process: decode and measure audio

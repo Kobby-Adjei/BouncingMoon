@@ -371,8 +371,13 @@ def _values(e, scope: dict, depth: int = 0) -> Optional[list]:
     if isinstance(e, ast.Dict):                         # for k in {"a": …, "b": …}: its keys
         return _values(ast.List(elts=[k for k in e.keys if k is not None]), scope, depth + 1) if None not in e.keys else None
     if isinstance(e, ast.BinOp) and isinstance(e.op, ast.Add):
+        ka, kb = _is_list(e.left, scope), _is_list(e.right, scope)
         a, b = _values(e.left, scope, depth + 1), _values(e.right, scope, depth + 1)
-        return a + b if a is not None and b is not None else None
+        if a is None or b is None or ka is None or ka != kb:
+            return None
+        if ka:
+            return a + b                                # two lists put together: either's names
+        return [x + y for x in a for y in b] if len(a) * len(b) <= 40 else None   # two strings joined: each pair
     if isinstance(e, ast.Call) and isinstance(e.func, ast.Name) and e.func.id in ("list", "tuple", "sorted", "set") and len(e.args) == 1:
         return _values(e.args[0], scope, depth + 1)
     if isinstance(e, ast.Name) and e.id in scope:
@@ -386,6 +391,33 @@ def _values(e, scope: dict, depth: int = 0) -> Optional[list]:
     return None
 
 
+EACH = "\0each"                                     # in a scope: the names a for loop binds to one item at a time
+
+
+def _is_list(e, scope: dict, depth: int = 0) -> Optional[bool]:
+    """True when an expression is a list of names, False when it is one string, None when that can't be told."""
+    if depth > 6:
+        return None
+    if isinstance(e, (ast.List, ast.Tuple, ast.Set, ast.Dict, ast.ListComp, ast.SetComp)):
+        return True
+    if isinstance(e, ast.Call) and isinstance(e.func, ast.Name) and e.func.id in ("list", "tuple", "sorted", "set"):
+        return True
+    if isinstance(e, (ast.JoinedStr, ast.Constant)):
+        return False if isinstance(e, ast.JoinedStr) or isinstance(e.value, (str, int)) else None
+    if isinstance(e, ast.Name):
+        if e.id in scope.get(EACH, ()):
+            return False                                # a loop's item
+        kinds = {_is_list(x, scope, depth + 1) for x in scope.get(e.id, ())}
+        return kinds.pop() if len(kinds) == 1 else None
+    if isinstance(e, ast.BinOp) and isinstance(e.op, ast.Add):
+        ka = _is_list(e.left, scope, depth + 1)
+        return ka if ka == _is_list(e.right, scope, depth + 1) else None
+    return None
+
+
+FUNCS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+
+
 def metric_names(code: str) -> tuple:
     """(metrics, arms, arms by metric) the code's METRIC lines can print, read from its f-strings in the order they come:
     `arm={k}` inside `for k in ['own_tuned', 'real_stitched']` is those two arms, `arm={k}_stitched` their names with
@@ -395,29 +427,44 @@ def metric_names(code: str) -> tuple:
         tree = ast.parse(code or "")
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return [], [], {}
-    binds, parent = {}, {}
+    parent = {}
     for n in ast.walk(tree):
         for ch in ast.iter_child_nodes(n):
             parent[ch] = n
+
+    def home(n):                                        # the function a node sits in, or None at the module's level
+        p = parent.get(n)
+        while p is not None and not isinstance(p, FUNCS):
+            p = parent.get(p)
+        return p
+
+    binds = {}                                          # (function, name): what it is assigned there
+    for n in ast.walk(tree):
         if isinstance(n, ast.Assign):
             for t in n.targets:
                 if isinstance(t, ast.Name):
-                    binds.setdefault(t.id, []).append(n.value)
+                    binds.setdefault((home(n), t.id), []).append(n.value)
     metrics, arms, per = [], [], {}
     strs = sorted((n for n in ast.walk(tree) if isinstance(n, ast.JoinedStr)), key=lambda n: (n.lineno, n.col_offset))
     for n in strs:
         text = "".join(v.value for v in n.values if isinstance(v, ast.Constant) and isinstance(v.value, str))
         if "METRIC" not in text:
             continue
-        scope, p = {}, parent.get(n)                    # the loops it sits in, nearest first
-        while p is not None:
+        scope, p = {EACH: set()}, parent.get(n)         # the loops it sits in, nearest first, inside its own function
+        while p is not None and not isinstance(p, FUNCS):
             gens = [p] if isinstance(p, ast.For) else list(p.generators) if isinstance(p, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)) else []
             for g in gens:
                 if isinstance(g.target, ast.Name) and g.target.id not in scope:
                     scope[g.target.id] = [g.iter]
+                    scope[EACH].add(g.target.id)
             p = parent.get(p)
-        for k, v in binds.items():
-            scope.setdefault(k, v)
+        f = home(n)
+        for (fn, k), v in binds.items():                # its own function's names, else the module's
+            if fn is f and k not in scope:
+                scope[k] = v
+        for (fn, k), v in binds.items():
+            if fn is None and k not in scope:
+                scope[k] = v
         ms, as_ = _field(n.values, "name", scope) or [], _field(n.values, "arm", scope) or []
         for m in ms:
             if m not in metrics:

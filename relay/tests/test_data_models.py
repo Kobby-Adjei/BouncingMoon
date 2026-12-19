@@ -972,6 +972,9 @@ def test_a_run_missing_a_package_or_over_the_model_cap_is_told_when_proposed(boa
     assert EX.packages_missing("import subprocess, sys\nsubprocess.run([sys.executable, '-m', 'pip', 'install', 'pyarrow'])\n"
                                "import pyarrow", "main.py", [], "data", True) == []                 # it installs it itself
     assert EX.packages_missing("this isn't python (", "main.py", [], "data", True) == []
+    assert EX.packages_missing("import sklearn", "main.py", [], "data", False) == []    # the preset brings scikit-learn
+    assert EX.packages_missing("import sklearn", "main.py", [], "python", False) == ["sklearn"]
+    assert "sklearn (pip name scikit-learn)" in EX.packages_words(["sklearn"], False)
     c, app, kobby, labx = board
     net.routes = model_routes()
     cloud(c, kobby, labx)
