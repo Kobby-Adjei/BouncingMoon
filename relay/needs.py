@@ -36,6 +36,8 @@ KINDS = ("approval", "limit", "question", "task", "stuck", "verdict", "disagree"
 SPEND_AT = (50, 90)       # percent of a notebook's AI budget: on autopilot, its head is told as spending passes each
 OFF_UNLESS_ASKED = ("night",)
 OPEN = ("approval", "limit", "question", "task", "stuck", "join", "offer", "note")      # what waits for the person to act: the count the app shows
+QUIET_AFTER = 3 * 86400  # seconds: a notebook nothing happened in, and its person didn't open, for this long is one they left
+VISIT_EVERY = 600         # seconds: a person's visit to a notebook is written no finer than this
 COLLAPSE = 600            # seconds: the same thing back within this is the same notification
 PER_HOUR = 6              # notifications a person gets in an hour, at most
 DEBOUNCE = 2.0            # a burst of changes in a lab is read once, after it settles
@@ -52,6 +54,8 @@ CREATE TABLE IF NOT EXISTS needs_seen(
   handle TEXT NOT NULL, key TEXT NOT NULL, lab TEXT NOT NULL, at REAL NOT NULL, gone REAL, PRIMARY KEY(handle, key));
 CREATE INDEX IF NOT EXISTS needs_seen_by_lab ON needs_seen(lab);
 -- each notification that went, for the hourly limit
+-- when a person last had a notebook open (the app asks for its needs with here=), so one they left can go quiet
+CREATE TABLE IF NOT EXISTS lab_visits(handle TEXT NOT NULL, lab TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(handle, lab));
 CREATE TABLE IF NOT EXISTS needs_pushed(id INTEGER PRIMARY KEY AUTOINCREMENT, handle TEXT NOT NULL, at REAL NOT NULL, kind TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS needs_pushed_by ON needs_pushed(handle, at);
 """
@@ -225,10 +229,12 @@ class Needs:
         hidden = set() if head else labs.blind_hidden(c, x, p)["tasks"]
         talk = getattr(hub, "talk", None)
         if talk and has("task_notes"):              # an agent asks them something, on a task they can see
-            from .talk import waits
-            for q in talk.open_for(c, r["id"]):
-                if q["ask_for"] != p or q["task"] in hidden:
-                    continue
+            from .talk import waits, settled_asks
+            open_qs = [q for q in talk.open_for(c, r["id"]) if q["ask_for"] == p and q["task"] not in hidden]
+            gone = settled_asks(c, {q["task"] for q in open_qs}) if open_qs else {}
+            for q in open_qs:
+                if q["id"] in gone:
+                    continue                         # its buttons' runs and ideas were all decided since: nothing to press
                 if col(r, "paused") and col(tasks.get(q["task"]), "held"):
                     continue                         # stopped: its question waits with it, and comes back on Resume
                 out.append(it("question", f"question:{q['id']}", cell=f"t{q['task']}", at=q["at"], actor=q["by"],
@@ -366,15 +372,56 @@ class Needs:
             return f"{n} tasks need files from the internet" if x.get("cause") == "net" else f"{x['who']} is stuck on {n} tasks"
         return self.line(x, {})
 
-    def open_for(self, p: str) -> list:
+    def visited(self, p: str, lab_id: str) -> None:
+        """`p` has notebook `lab_id` open now. Written at most every VISIT_EVERY seconds, and never in the way of a read."""
+        now = self.hub.now()
+        try:
+            with self.hub.store.ro() as c:
+                r = c.execute("SELECT at FROM lab_visits WHERE handle=? AND lab=?", (p, lab_id)).fetchone()
+                if r and now - r["at"] < VISIT_EVERY:
+                    return
+                if not c.execute("SELECT 1 FROM labs WHERE id=?", (lab_id,)).fetchone():
+                    return
+            with self.hub.store.tx(wait=0.25) as c:
+                c.execute("INSERT INTO lab_visits(handle, lab, at) VALUES (?,?,?) ON CONFLICT(handle, lab) DO UPDATE SET at=excluded.at",
+                          (p, lab_id, now))
+        except Exception as e:                       # a visit can wait: a busy database never fails the read
+            if "locked" not in str(e) and "busy" not in str(e):
+                raise
+
+    def left(self, c, r, p: str, here: Optional[str], now: float) -> bool:
+        """Has `p` left notebook `r`: not the one open now, not opened by them, and nothing happened in it (a task moved,
+        an event, a question asked) for QUIET_AFTER seconds? What waits there then is grouped into one quiet line and
+        not counted: the count says what needs them now."""
+        if r["id"] == here:
+            return False
+        since = now - QUIET_AFTER
+        has = lambda t: bool(c.execute("SELECT 1 FROM sqlite_master WHERE name=?", (t,)).fetchone())
+        seen = c.execute("SELECT at FROM lab_visits WHERE handle=? AND lab=?", (p, r["id"])).fetchone()
+        if (seen and seen["at"] > since) or (r["updated"] or 0) > since:
+            return False
+        for q in ("SELECT 1 FROM lab_events WHERE lab=? AND at>? LIMIT 1", "SELECT 1 FROM lab_tasks WHERE lab=? AND touched>? LIMIT 1",
+                  "SELECT 1 FROM task_notes WHERE lab=? AND at>? LIMIT 1", "SELECT 1 FROM lab_tasks WHERE lab=? AND created>? LIMIT 1"):
+            if has(q.split()[3]) and c.execute(q, (r["id"], since)).fetchone():
+                return False
+        return True
+
+    def open_for(self, p: str, here: Optional[str] = None) -> list:
         """What waits for this person to act, in every notebook of theirs (the app's count): one line per decision, so
-        three tasks stuck for one reason count once."""
-        groups = {}
+        three tasks stuck for one reason count once. here: the notebook they have open (a visit). A line from a notebook
+        they left (left) has quiet: true: it is still listed, never dropped, but the app groups it and doesn't count it.
+        Someone asking to join or offering a machine is a person waiting: never quiet."""
+        if here:
+            self.visited(p, here)
+        groups, quiet = {}, set()
         with self.hub.store.ro() as c:
             c.execute("BEGIN")
             if not self.is_person(c, p):
                 return []
+            now = self.hub.now()
             for r in self.labs_of(c, p):
+                if self.left(c, r, p, here, now):
+                    quiet.add(r["id"])
                 if r["paused"]:
                     if r["head"] == p:
                         groups[f"resume:{r['id']}"] = [(r, {"kind": "resume", "lab": r["id"], "cell": None, "fix": None})]
@@ -392,7 +439,8 @@ class Needs:
         for key, xs in groups.items():
             r, x = xs[0]
             out.append({"id": key, "kind": x["kind"], "lab": r["id"], "name": r["name"], "cell": x["cell"], "fix": x["fix"], "n": len(xs),
-                        "text": self.group_line(x, len(xs)) if len(xs) > 1 else self.line(x, {}), "url": self.url(x)})
+                        "text": self.group_line(x, len(xs)) if len(xs) > 1 else self.line(x, {}), "url": self.url(x),
+                        "quiet": r["id"] in quiet and x["kind"] not in ("join", "offer")})
         return out
 
     # ------------------------------------------------------------ telling people
@@ -529,15 +577,20 @@ def mount(app, hub, needs: Needs) -> None:
         return hashlib.sha256(endpoint.encode()).hexdigest()[:16]
 
     @app.get("/me/needs")
-    def my_needs(me: dict = Depends(auth)):
-        """What waits for you to act, in every notebook of yours: the count in the app's tab."""
+    def my_needs(here: Optional[str] = None, me: dict = Depends(auth)):
+        """What waits for you to act, in every notebook of yours: the count in the app's tab. here: the notebook you have
+        open. What waits in notebooks you left (Needs.left) comes apart, as `quiet`: listed, not counted."""
         if me["role"] != "human":
             return {"count": 0, "items": []}
-        items = needs.open_for(me["handle"])
-        by_lab = {}
-        for x in items:
+        items = needs.open_for(me["handle"], here=here)
+        now_, later = [x for x in items if not x.get("quiet")], [x for x in items if x.get("quiet")]
+        by_lab, quiet_by_lab = {}, {}
+        for x in now_:
             by_lab[x["lab"]] = by_lab.get(x["lab"], 0) + 1
-        return {"count": len(items), "by_lab": by_lab, "items": items[:50]}
+        for x in later:
+            quiet_by_lab[x["lab"]] = quiet_by_lab.get(x["lab"], 0) + 1
+        return {"count": len(now_), "by_lab": by_lab, "items": now_[:50], "quiet_by_lab": quiet_by_lab,
+                "quiet": {"count": len(later), "labs": len(quiet_by_lab), "items": later[:50]}}
 
     @app.get("/push/key")
     def push_key():

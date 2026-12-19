@@ -64,6 +64,101 @@ def run_refs(blocks) -> list:
                               for o in b.get("options") or [] if isinstance(o, dict) and isinstance(o.get("action"), dict)
                               and o["action"].get("kind") == "approve_run" and o["action"].get("ref")))
 
+RUN_ID_IN = re.compile(r"\bex_[0-9a-f]{6,16}\b")
+OK_ASK = re.compile(r"\b(?:approve|decline|ok|okay|go[- ]ahead|say (?:go|yes)|submit|launch)\b", re.I)    # an ask for an OK (or a No)
+# a choice that only puts the decision off: with every real option's run or idea decided, nothing is left to choose
+PUT_OFF = re.compile(r"^\s*(?:not (?:yet|now)|no(?:t this one)?|later|skip|cancel|decline|wait|hold off|leave it|don'?t)\b", re.I)
+GONE_WORDS = {"declined": "was declined", "superseded": "was replaced", "stopped": "was stopped", "failed": "ran and failed",
+              "timed_out": "ran out of time", "done": "ran", "approved": "was approved", "running": "is running"}
+GONE_ALL = {"declined": "declined", "superseded": "replaced", "stopped": "stopped", "failed": "run, and failed", "timed_out": "out of time",
+            "done": "run", "approved": "approved", "running": "running"}
+
+
+def _decided_runs(c, ids) -> Optional[list]:
+    """Runs `ids` as (status, title), or None when one of them still waits for an OK (or isn't there to tell)."""
+    ids = list(dict.fromkeys(ids))
+    if not ids or not c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
+        return None
+    st = [(r["status"], r["title"]) for r in c.execute(f"SELECT status, title FROM experiments WHERE id IN ({','.join('?' * len(ids))})", ids)]
+    return st if len(st) == len(ids) and all(x[0] != "proposed" for x in st) else None
+
+
+def _decided_words(st: list, held: int = 0) -> str:
+    """What became of what an ask was about, in a few words: "the run “Locked test v5” ran and failed", "the 3 runs it
+    named were all declined"."""
+    if held:
+        return "the work it asked you to OK was decided" if not st else "the runs and hand-offs it asked about were decided"
+    if len(st) == 1:
+        t, w = gist(st[0][1], 6).rstrip(".,;:…"), GONE_WORDS.get(st[0][0], "was decided")
+        return f"the run “{t}” {w}" if t else f"the run {w}"
+    words = {GONE_ALL.get(x[0], "decided") for x in st}
+    return f"the {len(st)} runs it named were all " + (words.pop() if len(words) == 1 else "decided")
+
+
+def closing_settled(c, t, ask: Optional[str]) -> Optional[str]:
+    """A finished task's closing ask whose every target is decided: the runs it proposed (when it asks about a run) and
+    any run it names by id, and the hand-offs its Approve would OK. Then nothing its Approve does is left, so it no longer
+    waits on the person: what became of them, in words. None while any still waits, when the ask acts on nothing the
+    hub can see, or when it isn't an ask to OK at all: a question ("tell me whether to retry ex_… with other data") or
+    a choice between options waits for the person, always, whatever became of the runs it names."""
+    if not OK_ASK.search(ask or "") or ask_choices(ask):
+        return None
+    runs = c.execute("SELECT id FROM experiments WHERE task=?", (t["id"],)).fetchall() \
+        if proposes_run(t["result"] or "") and c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone() else []
+    ids = [r["id"] for r in runs] + RUN_ID_IN.findall(ask or "")
+    hands = Talk.handed_on(c, t["id"], held_only=False)
+    if not ids and not hands:
+        return None
+    if any(h["held"] == "handoff" and h["status"] in ("waiting", "working") for h in hands):
+        return None
+    st = _decided_runs(c, ids) if ids else []
+    if st is None:
+        return None
+    return _decided_words(st, held=len(hands))
+
+
+def settled_asks(c, task_ids) -> dict:
+    """The open questions on these finished tasks whose buttons act on runs or ideas (show.py's approve_run, lock_idea)
+    that are all decided since: question id -> what became of them. A question without such buttons isn't here: it
+    waits. Nor is one on a task still open: its agent may be stopped for the answer (blocked), so it waits too."""
+    ids = [int(i) for i in task_ids]
+    if not ids or not c.execute("SELECT 1 FROM sqlite_master WHERE name='task_shows'").fetchone():
+        return {}
+    out = {}
+    q = ",".join("?" * len(ids))
+    for s in c.execute(f"SELECT s.ask, s.blocks FROM task_shows s JOIN task_notes n ON n.id=s.ask JOIN lab_tasks t ON t.id=s.task"
+                       f" WHERE s.task IN ({q}) AND t.status='done' AND n.closed IS NULL AND (s.blocks LIKE '%approve_run%' OR s.blocks LIKE '%lock_idea%')", ids):
+        try:
+            opts = [o for b in json.loads(s["blocks"] or "[]") if isinstance(b, dict) and b.get("type") == "choices"
+                    for o in b.get("options") or []]
+        except ValueError:
+            continue
+        acts = [o["action"] for o in opts if isinstance(o, dict) and isinstance(o.get("action"), dict)]
+        # every option must be about those runs and ideas, or only put it off: another action, or other words to send,
+        # is still a live answer, and the question waits for it
+        if any(not (isinstance(o, dict) and isinstance(o.get("action"), dict) and o["action"].get("kind") in ("approve_run", "lock_idea"))
+               and not PUT_OFF.search(o.get("label") if isinstance(o, dict) else str(o)) for o in opts):
+            continue
+        runs = [a.get("ref") for a in acts if a.get("kind") == "approve_run" and a.get("ref")]
+        drafts = [a.get("ref") for a in acts if a.get("kind") == "lock_idea" and a.get("ref")]
+        if not runs and not drafts:
+            continue
+        st = _decided_runs(c, runs) if runs else []
+        if st is None:
+            continue
+        if drafts:
+            dq = list(dict.fromkeys(drafts))
+            got = [r["status"] for r in c.execute(f"SELECT status FROM idea_drafts WHERE id IN ({','.join('?' * len(dq))})", dq)] \
+                if c.execute("SELECT 1 FROM sqlite_master WHERE name='idea_drafts'").fetchone() else []
+            if len(got) != len(dq) or any(x in ("drafting", "ready") for x in got):
+                continue
+            words = "the idea was " + ("locked" if all(x == "locked" for x in got) else "decided")
+            out[s["ask"]] = words if not runs else _decided_words(st) + ", and " + words
+        else:
+            out[s["ask"]] = _decided_words(st)
+    return out
+
+
 # a question that asks the person for an id the hub already has ("paste the run id", "which ex_…")
 ASKS_FOR_ID = re.compile(r"\b(paste|give|send|share|provide|need|which)\b[^?.]{0,40}\b(run|experiment)[ -]?ids?\b|\b(run|experiment)[ -]?ids?\b[^?.]{0,30}\b(didn't come|missing|isn't there)|starts with ex_|\bex_(…|\.\.\.)", re.I)
 ASKS_FOR_ANY_ID = re.compile(r"\b(paste|give|send|share|provide|tell)\b[^?.]{0,40}\b(run|experiment|v\d+|version)(?:'s)?\b[^?.]{0,20}\bids?\b", re.I)   # "paste the v2 id"
