@@ -82,6 +82,39 @@ def test_a_plain_closing_question_still_waits(hub):
     assert not cell(c, t, lab, m)["closing_ask"].get("settled")
 
 
+def test_a_question_naming_a_decided_run_or_offering_choices_still_waits(hub):
+    # review: "tell me whether to retry ex_… with other data" isn't an OK, and a choice's options are words to send
+    app, c, t, lab = hub
+    n = started(app, c, t, lab, "Run the first try.")
+    eid = run(c, t, lab, n, "First try")
+    with app.state.store.tx() as db:
+        db.execute("UPDATE experiments SET status='failed' WHERE id=?", (eid,))
+    app.state.tasks.finish("codex", n, f"It failed.\n\nTell me whether to retry {eid} with a different dataset.", [])
+    assert cell(c, t, lab, n)["closing_ask"] and not cell(c, t, lab, n)["closing_ask"].get("settled")
+    m = started(app, c, t, lab, "Run the second try.")
+    e2 = run(c, t, lab, m, "Second try")
+    with app.state.store.tx() as db:
+        db.execute("UPDATE experiments SET status='failed' WHERE id=?", (e2,))
+    app.state.tasks.finish("codex", m, "Needs from you: choose one. (1) Approve a rerun of the second try. (2) Close the notebook.", [])
+    assert cell(c, t, lab, m)["closing_ask"]["choices"] and not cell(c, t, lab, m)["closing_ask"].get("settled")
+
+
+def test_a_question_with_another_live_option_still_waits(hub):
+    app, c, t, lab = hub
+    n = started(app, c, t, lab, "Score the clips.")
+    mcp(c, t["codex"], "start_task", {"task": n})
+    eid = run(c, t, lab, n, "Score the clips")
+    text, bad = mcp(c, t["codex"], "show", {"task": n, "blocks": [{"type": "choices", "prompt": "Run it, or work overnight?", "options": [
+        {"label": "Start", "action": {"kind": "approve_run", "ref": eid}}, {"label": "Work overnight", "action": {"kind": "run_overnight"}},
+        "Use the smaller set instead"]}]})
+    assert not bad, text
+    app.state.tasks.finish("codex", n, "Proposed the scoring run.", [])
+    with app.state.store.tx() as db:
+        db.execute("UPDATE experiments SET status='failed' WHERE id=?", (eid,))
+    assert not [x for x in cell(c, t, lab, n)["thread"] if x["kind"] == "ask"][-1].get("settled")
+    assert [y for y in c.get("/me/needs", headers=H(t["kobby"])).json()["items"] if y["kind"] == "question"]
+
+
 def test_an_older_ask_stays_older_after_the_newer_one_is_answered(hub):
     # the Dec 18 bar: newer asks of the same agent were answered, so the old one became its "newest" again and led
     app, c, t, lab = hub

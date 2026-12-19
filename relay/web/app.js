@@ -5649,22 +5649,22 @@ const phoneSave = () => isIOS() || homeScreen();
 const asFile = (blob, name) => new File([blob], name, { type: blob.type || "application/octet-stream" });
 const filesShareable = (files) => { try { return typeof navigator.share === "function" && !!navigator.canShare && navigator.canShare({ files }); } catch { return false; } };
 function linkSave(blob, name) { const url = URL.createObjectURL(blob), a = h("a", { href: url, download: name }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000); }
-async function saveBlobs(list) {               // [{ blob, name }]: true once it's saved or sent, false if not (yet)
+async function saveBlobs(list, note) {         // [{ blob, name }]: true once it's saved or sent, false if not (yet). note: said with one more tap
   if (!list.length) return false;
   if (!phoneSave()) { for (const x of list) linkSave(x.blob, x.name); return true; }
   const files = list.map((x) => asFile(x.blob, x.name));
   if (filesShareable(files)) {
     try { await navigator.share({ files }); return true; }
     catch (x) { if (x && x.name === "AbortError") return false; }    // closed the share sheet: that was the answer
-    fileReady(list, files, true);
+    fileReady(list, files, true, note);
     return false;
   }
   if (!isIOS()) { for (const x of list) linkSave(x.blob, x.name); return true; }     // a Home Screen app elsewhere downloads as usual
-  fileReady(list, files, false);
+  fileReady(list, files, false, note);
   return false;
 }
 // one tap more, to save: the share sheet, or (where files can't be shared) a link that opens each file in a new tab
-function fileReady(list, files, share) {
+function fileReady(list, files, share, note) {
   const urls = list.map((x) => URL.createObjectURL(x.blob));
   const err = h("p", { class: "err", role: "alert" });
   const what = list.length === 1 ? list[0].name : plural(list.length, "file");
@@ -5676,9 +5676,9 @@ function fileReady(list, files, share) {
     x.blob.size ? h("span", { class: "dim", text: ` · ${sizeWord(x.blob.size)}` }) : null)));
   return sheet({ title: list.length === 1 ? "Your file is ready" : "Your files are ready", yes: null, no: "Close",
     body: [h("p", { text: share ? `Tap Save or send, then Save to Files to keep ${what} on this device.` : `Open ${what} in a new tab, then use Share to save it.` }),
-      go ? h("div", null, go) : null, links, err] }).then(() => setTimeout(() => urls.forEach((u) => URL.revokeObjectURL(u)), 1000));
+      note ? h("p", { class: "hint", text: note }) : null, go ? h("div", null, go) : null, links, err] }).then(() => setTimeout(() => urls.forEach((u) => URL.revokeObjectURL(u)), 1000));
 }
-const saveBlob = (blob, name) => saveBlobs([{ blob, name }]);
+const saveBlob = (blob, name, note) => saveBlobs([{ blob, name }], note);
 const saveFile = (text, name, type) => saveBlob(new Blob([text], { type }), name);
 
 // ---- "Saved": what reached the hub, and what is kept on this device until it does
@@ -9855,8 +9855,9 @@ function shortcutsSheet() {
 const needLab = (x) => x.lab;
 const needsElsewhere = () => NEEDS.items.filter((x) => needLab(x) !== LAB);
 // the notebooks you left: their waiting things as one line, which opens the list of notebooks
-const quietElsewhere = () => { const q = NEEDS.quiet || {}, n = (q.items || []).filter((x) => needLab(x) !== LAB).length;
-  return n ? [{ key: "need-quiet", label: `${plural(n, "older thing")} ${n === 1 ? "waits" : "wait"} in ${plural(q.labs || 1, "notebook")} you haven't opened lately`, about: "Open…", run: openSheet }] : []; };
+const quietElsewhere = () => { const by = Object.entries(NEEDS.quiet_by_lab || {}).filter(([lab]) => lab !== LAB);
+  const n = by.reduce((a, [, k]) => a + k, 0);
+  return n ? [{ key: "need-quiet", label: `${plural(n, "older thing")} ${n === 1 ? "waits" : "wait"} in ${plural(by.length, "notebook")} you haven't opened lately`, about: "Open…", run: openSheet }] : []; };
 const goNeed = (x) => { const hsh = x.url.split("#")[1]; if (location.hash === "#" + hsh) route(); else location.hash = hsh; };
 function cellCommands() {
   const c = NB && selCell(), acts = c ? cellActions(c) : [], has = (...k) => acts.some((a) => k.includes(a.key));
@@ -10065,9 +10066,9 @@ async function downloadNotebookZip() {
       const body = await response.json().catch(() => null);
       throw new Error(typeof body?.detail === "string" ? body.detail : "Couldn't download the notebook ZIP.");
     }
-    const saved = await saveBlob(await response.blob(), `${fileName(lab)}.zip`);
     const missing = Number(response.headers.get("X-Relay-Missing-Files"));
-    if (!saved) return;                             // on a phone it waits for one more tap, or was closed (files.json in it lists any missing)
+    const saved = await saveBlob(await response.blob(), `${fileName(lab)}.zip`, missing ? `${plural(missing, "file")} could not be included. See files.json in the ZIP.` : null);
+    if (!saved) return;                             // on a phone it waits for one more tap (that sheet says what's missing), or was closed
     if (missing) {
       sheet({ title: "Notebook ZIP downloaded", yes: null, no: "Close", body: [
         h("p", { text: `${plural(missing, "file")} could not be included. See files.json in the ZIP.` }),
