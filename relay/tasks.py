@@ -587,7 +587,7 @@ class Tasks:
         if lead is not None:
             chain.helper_given(c, int(from_task), n)
         if not run and kind == "work" and me != self.hub.SYSTEM:
-            waits = self.handed_runs(c, lab, what, owner)       # the runs it is about, even when the words left their ids out
+            waits = self.handed_runs(c, lab, what, owner, person=not agent_giver)   # the runs it is about, even unnamed
             for rid in waits:
                 c.execute("INSERT OR IGNORE INTO task_waits(task, run) VALUES (?,?)", (n, rid))
             run = waits[0] if waits else None
@@ -614,12 +614,13 @@ class Tasks:
         self.hub.lab_changed(c, lab["thread"])
         if going:
             ids = [x["run"] for x in c.execute("SELECT run FROM task_waits WHERE task=?", (n,))] or [run]
-            return {"task": self.out(c, self.row(c, n)), "said": f"Task {n} given to {owner}. It reads " + (f"run {going['id']} (“{going['title']}”), still {going['status']}"
+            return {"task": self.out(c, self.row(c, n)), "waits": True, "said": f"Task {n} given to {owner}. It reads " + (f"run {going['id']} (“{going['title']}”), still {going['status']}"
                     if len(ids) == 1 else f"runs {', '.join(ids)}, not all ended") + f": {owner} starts when " + ("the run ends." if len(ids) == 1 else "they end.") + (f" {unused}" if unused else "")}
         reach = (f"Everything is stopped: {owner} starts once {lab['head']} resumes and says Go." if held == "stopped" or paused(lab)
                  else f"It waits for {lab['head']}'s OK before {owner} starts: with autopilot off, the person says what goes ahead."
                  if held else self.reach_words(c, owner))
-        return {"task": self.out(c, self.row(c, n)), "said": f"Task {n} given to {owner}. " + reach + (f" {unused}" if unused else "")}
+        return {"task": self.out(c, self.row(c, n)), "waits": bool(held or paused(lab)),
+                "said": f"Task {n} given to {owner}. " + reach + (f" {unused}" if unused else "")}
 
     def _turn(self, c) -> int:
         """The next turn number: one counter for the hub, so a helper waiting for work only ever looks for a higher one."""
@@ -845,16 +846,18 @@ class Tasks:
                 for x in c.execute("SELECT id, title, status, proposed_by FROM experiments WHERE thread=? ORDER BY created DESC, rowid DESC",
                                    (lab["thread"],)) if x["id"] not in hidden][:limit]
 
-    def handed_runs(self, c, lab: dict, what: str, who: Optional[str] = None) -> list:
+    def handed_runs(self, c, lab: dict, what: str, who: Optional[str] = None, person: bool = False) -> list:
         """The runs a hand-off is about: the ex_ ids its words name (in this lab), else, when the words are about reading
-        results, every run in the lab going now. A hand-off that leaves the ids out still carries them, and waits for all."""
+        results, every run in the lab going now. A hand-off that leaves the ids out still carries them, and waits for all.
+        `person`: a person's own words to the agent. They mean now, unless they say to wait for a run ("when it ends"):
+        on Dec 19 "add three checks to the same-width run" from the chat box waited, unseen, for an unrelated run to end."""
         if not c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
             return []
         named = [rid for rid in dict.fromkeys(re.findall(r"\bex_[0-9a-f]{6,}\b", what or ""))
                  if c.execute("SELECT 1 FROM experiments WHERE id=? AND thread=?", (rid, lab["thread"])).fetchone()]
         hidden = self.hidden_runs(c, lab, who)
         named = [rid for rid in named if rid not in hidden]
-        if named or not RUN_WORDS.search(what or ""):
+        if named or not RUN_WORDS.search(what or "") or (person and not AFTER_RUN.search(what or "")):
             return named
         return [x["id"] for x in c.execute("SELECT id FROM experiments WHERE thread=? AND status IN ('approved','running') ORDER BY created",
                                            (lab["thread"],)) if x["id"] not in hidden]
