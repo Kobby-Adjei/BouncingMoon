@@ -692,8 +692,12 @@ svg.i { display: block; width: 15px; height: 15px; flex: none; overflow: visible
 #cmdlist .ml { flex: 1 1 0; }
 #cmdlist .cmd-label, #cmdlist .about { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #cmdlist .about { flex: 0 1 36%; max-width: 36%; text-align: right; }
+#cmdlist .cmdwhen { flex: none; min-width: 52px; text-align: right; }
 @media (max-width: 520px) {
   #cmdlist button:has(.about) { display: grid; gap: 1px; grid-template-columns: minmax(0, 1fr); }
+  #cmdlist button:has(.cmdwhen) { grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; }
+  #cmdlist button:has(.cmdwhen) .about { grid-column: 1; grid-row: 2; }
+  #cmdlist .cmdwhen { grid-column: 2; grid-row: 1; min-width: 0; }
   #cmdlist .about { max-width: 100%; margin-left: 24px; text-align: left; }
 }
 .cmdnone { margin: 8px 10px; font-size: 13.5px; }
@@ -1069,6 +1073,10 @@ button.ntext:hover { text-decoration: underline; text-underline-offset: 2px; }
 .helpers .hsum { margin: 8px 0 0; font-size: 13.5px; color: var(--ink2); }
 .nacts .btn svg.i { width: 15px; height: 15px; }
 .nmore { width: 30px; height: 28px; }
+/* since when a Needs you row has waited: grey, small, at the right edge, in a column (no colour: colour is for state) */
+.lvwhen { margin-left: 6px; }
+time.since { font-size: 13.5px; color: var(--ink2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.nrow .nwhen { flex: none; min-width: 60px; text-align: right; }
 .nmore svg.i { width: 16px; height: 16px; }
 /* something done: a ✓ and a word beside it, fading */
 .donemark { display: inline-block; margin: 0 8px; font-size: 13.5px; color: var(--green); white-space: nowrap; animation: donefade 2.2s ease-in forwards; pointer-events: none; }
@@ -1627,6 +1635,7 @@ table.t.newteam td { vertical-align: middle; }
   .nrow .nmore { order: 1; width: 44px; height: 44px; margin-right: -8px; }
   .nrow .nacts > .btn { order: 2; }
   .nrow .give { order: 3; margin-left: 0; }
+  .nrow .nwhen { order: 4; min-width: 0; margin-left: auto; }
   /* a phone: the Ask box is a bar fixed at the bottom, above the home indicator and, when it's up, the keyboard
      (--kb, from visualViewport): always there, whatever is open or scrolled to */
   .askbar .gut { display: none; }
