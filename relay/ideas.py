@@ -1310,10 +1310,13 @@ class Ideas:
         t = c.execute("SELECT hypothesis FROM lab_tasks WHERE id=?", (task,)).fetchone() if task is not None else None
         if t and t["hypothesis"] and t["hypothesis"] != h["id"]:
             return f"That run was for a task testing {t['hypothesis']}, so it counts toward that idea."
-        if not Experiments._covered_ok(c, x["proposed_by"], lab, task):
+        if not Experiments._covered_ok(c, x["proposed_by"], lab, task, at=x["created"]):   # as it stood when it was proposed
             a = c.execute("SELECT role FROM agents WHERE handle=?", (x["proposed_by"],)).fetchone()
             if not a or a["role"] != "agent":
                 return "That run is a person's code cell: a cell says which idea it tests when it's proposed."
+            if task is None:
+                return ("That run was proposed while its agent held a check of other work or a question of the chain, which it "
+                        "could be for, so it counts toward no test.")
             return "That run was for a check of other work or a question of the chain, so it counts toward no test."
         if c.execute("SELECT 1 FROM hypotheses WHERE from_idea=? AND status!='withdrawn'", (h["id"],)).fetchone():
             return "A newer idea refines this one, so runs count toward that one now."
@@ -1322,45 +1325,49 @@ class Ideas:
             arms = h["arm"] if fixed_bar(h) is not None or not h["baseline"] else f"both {h['arm']} and {h['baseline']}"
             return f"That run doesn't print {h['metric']} for {arms}, so it doesn't measure this test."
         for o in c.execute("SELECT DISTINCT r.hypothesis, h.declared_at FROM hypothesis_runs r LEFT JOIN hypotheses h ON h.id=r.hypothesis "
-                           "WHERE r.run=? AND r.hypothesis!=?", (x["id"], h["id"])).fetchall():
+                           "WHERE r.run=? AND r.hypothesis!=? AND r.task IS NULL", (x["id"], h["id"])).fetchall():   # a task's citation counts nothing
             if o["hypothesis"] not in cover or o["declared_at"] is None or o["declared_at"] >= x["created"]:
                 return f"That run counts toward {o['hypothesis']} already, the idea it was proposed for."
         return None
 
     def counts_already(self, c, hid: str, x) -> bool:
+        """Its numbers count toward hid: linked before it ran (a row with no task: a linked task's citation of it adds no
+        numbers, hypotheses.py gates), or run in a task testing hid."""
         task = x["task"] if "task" in x.keys() else None
-        return bool(c.execute("SELECT 1 FROM hypothesis_runs WHERE hypothesis=? AND run=?", (hid, x["id"])).fetchone()
+        return bool(c.execute("SELECT 1 FROM hypothesis_runs WHERE hypothesis=? AND run=? AND task IS NULL", (hid, x["id"])).fetchone()
                     or (task is not None and c.execute("SELECT 1 FROM lab_tasks WHERE id=? AND hypothesis=?", (task, hid)).fetchone()))
 
-    def uncounted(self, c, lab, h) -> list:
-        """Every run that `countable` lets count toward the locked test h and that doesn't yet, oldest first."""
+    def uncounted(self, c, lab, h, numbered: bool = False, first: bool = False) -> list:
+        """Every run that `countable` lets count toward the locked test h and that doesn't yet, oldest first. `numbered`: only
+        runs that have recorded numbers (the ones the test would be judged on); `first`: stop at the first. One query reads
+        the candidates (runs after the lock that name its metric, not linked to it yet), then each is asked `countable`."""
         if not h["metric"] or h["declared_at"] is None or h["status"] not in ("untested", "testing") or \
                 not c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
             return []
-        return [x for x in c.execute("SELECT * FROM experiments WHERE thread=? AND created>? AND code LIKE '%METRIC%' ORDER BY created, rowid",
-                                     (lab["thread"], h["declared_at"])).fetchall()
-                if not self.counts_already(c, h["id"], x) and not self.countable(c, lab, h, x)]
+        like = "%" + h["metric"] + "%"
+        q = ("SELECT * FROM experiments x WHERE thread=? AND created>? AND code LIKE '%METRIC%' AND (code LIKE ? OR log LIKE ?) "
+             "AND COALESCE(pilot,0)=0 AND from_run IS NULL AND again_of IS NULL "
+             "AND NOT EXISTS (SELECT 1 FROM hypothesis_runs r WHERE r.hypothesis=? AND r.run=x.id AND r.task IS NULL)"
+             + (" AND EXISTS (SELECT 1 FROM metrics m WHERE m.lab=? AND m.run=x.id)" if numbered else "") + " ORDER BY created, rowid")
+        args = (lab["thread"], h["declared_at"], like, like, h["id"]) + ((lab["id"],) if numbered else ())
+        out = []
+        for x in c.execute(q, args).fetchall():
+            if not self.counts_already(c, h["id"], x) and not self.countable(c, lab, h, x):
+                out.append(x)
+                if first:
+                    break
+        return out
 
-    def to_count(self, c, lab, ideas: list, newest: int = 20) -> dict:
-        """For the notebook's head: the first finished run each open locked test in `ideas` (hypotheses rows) measures and
-        doesn't count yet, {hid: {run, title}}. A few queries for the whole notebook, whatever its size: the newest
-        `newest` finished runs that count toward nothing are read once, and each test is matched against them."""
-        open_ = [h for h in ideas if h["metric"] and h["declared_at"] is not None and h["status"] in ("untested", "testing")]
-        if not open_ or not c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
-            return {}
-        linked = {x["run"] for x in c.execute("SELECT run FROM hypothesis_runs WHERE hypothesis IN (SELECT id FROM hypotheses WHERE lab=?)",
-                                              (lab["id"],))}
-        since = min(h["declared_at"] for h in open_)
-        runs = [x for x in c.execute("SELECT * FROM experiments WHERE thread=? AND created>? AND status='done' AND code LIKE '%METRIC%' "
-                                     "AND COALESCE(pilot,0)=0 AND from_run IS NULL AND again_of IS NULL ORDER BY created DESC LIMIT ?",
-                                     (lab["thread"], since, newest)) if x["id"] not in linked][::-1]
+    def to_count(self, c, lab, ideas: list) -> dict:
+        """For the notebook's head: the first run with numbers each open locked test in `ideas` (hypotheses rows) measures
+        and doesn't count yet, and how many like it count with it, {hid: {run, title, runs}}. Its test waits for them
+        (hypotheses.py gates), so none is missed however many other runs came since: one narrow query per open test."""
         out = {}
-        for x in runs:
-            cover = set(self.covering(c, lab, x["code"] or "", x["log"] or ""))
-            for h in open_:
-                if h["id"] in cover and h["id"] not in out and x["created"] > h["declared_at"] and \
-                        not self.counts_already(c, h["id"], x) and not self.countable(c, lab, h, x):
-                    out[h["id"]] = {"run": x["id"], "title": x["title"]}
+        for h in ideas:
+            ready = self.uncounted(c, lab, h, numbered=True, first=True)
+            if ready:
+                every = self.uncounted(c, lab, h)
+                out[h["id"]] = {"run": ready[0]["id"], "title": ready[0]["title"], "runs": len(every)}
         return out
 
     def count_run(self, me: dict, hid: str, run: str) -> dict:

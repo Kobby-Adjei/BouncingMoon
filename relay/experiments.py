@@ -1300,13 +1300,14 @@ class Experiments:
         return out
 
     @staticmethod
-    def _covered_ok(c, me: str, lab, task: Optional[int]) -> bool:
+    def _covered_ok(c, me: str, lab, task: Optional[int], at: Optional[float] = None) -> bool:
         """May a run of `me`'s with no idea be linked to the locked tests that measure what it prints (ideas.covering)? An
         agent's, under no task or a plain one of its own: never under a check (a second opinion isn't evidence for the
         test it checks) or work that came from a question of the chain (exploring: its runs count toward no verdict,
         chain.py), told by lineage, since the hub's task for reading a question's run joins the question only when it
         ends. Named no task (or one that isn't its own here): not while it holds an open check or chain work in this
-        lab, which the run could be for."""
+        lab, which the run could be for. `at`: as it stood then (a run proposed at that time, counted since: ideas.py
+        countable), the tasks it held open then, a task that never finished counting as open."""
         a = c.execute("SELECT role FROM agents WHERE handle=?", (me,)).fetchone()
         if not a or a["role"] != "agent":
             return False
@@ -1318,8 +1319,11 @@ class Experiments:
                 return False
             return not any(u["id"] in exploring or u["kind"] != "work" or u["checks"] for u in came_from(c, t))
         if task is None:
-            return all(plain(t) for t in c.execute("SELECT * FROM lab_tasks WHERE lab=? AND owner=? AND status IN ('waiting','working')",
-                                                   (lab["id"], me)).fetchall())
+            held = (c.execute("SELECT * FROM lab_tasks WHERE lab=? AND owner=? AND status IN ('waiting','working')", (lab["id"], me))
+                    if at is None else
+                    c.execute("SELECT * FROM lab_tasks WHERE lab=? AND owner=? AND created<=? AND (finished IS NULL OR finished>?)",
+                              (lab["id"], me, at, at)))
+            return all(plain(t) for t in held.fetchall())
         t = c.execute("SELECT * FROM lab_tasks WHERE id=?", (task,)).fetchone()
         return bool(t) and t["lab"] == lab["id"] and plain(t)
 
