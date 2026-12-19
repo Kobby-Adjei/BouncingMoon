@@ -1106,7 +1106,7 @@ function signOut(message, was = KEY) {
     const at = [...app.querySelectorAll(".nb section.cell[data-cell]")].find((el) => el.getBoundingClientRect().bottom > 80);
     try { localStorage.setItem("bm_resume", JSON.stringify({ lab: LAB, cell: at ? at.dataset.cell : null })); } catch {}
   }
-  KEY = null; ME = null; NB = null; VOTES.clear();
+  KEY = null; ME = null; NB = null; pnReset(); VOTES.clear();
   const saved = store.get(); if (!saved || !was || saved === was) { store.clear(); store.markOut(); }
   forgetKept(); stopLive(); clearInterval(timer); timer = null; clearInterval(needsTimer); needsTimer = null; clearTimeout(ui.needsLater); ui.needsLater = null; closeSheets();
   try { for (const k of Object.keys(localStorage)) if (k.startsWith("bm_ask_")) localStorage.removeItem(k); } catch {}
@@ -1373,7 +1373,7 @@ function openReportAt({ id, at }) {
 }
 async function openNotebook(id) {
   stopLive();
-  nbSeq++; LAB = id; NB = null; lastJson = ""; WHOLE.clear(); wholeTried.clear(); wholeAsk = null; ui.winLab = null; nbState = ""; askedFor = null; again = false; ui.drafts = []; ui.said = {}; ui.editing = null; ui.editBrief = null; ui.reply = null; ui.find = ""; ui.fileFilter = ""; ui.data = []; ui.showHidden = false; ui.confirm = null; ui.sel = null; ui.ver = {};
+  nbSeq++; LAB = id; NB = null; pnReset(); lastJson = ""; WHOLE.clear(); wholeTried.clear(); wholeAsk = null; ui.winLab = null; nbState = ""; askedFor = null; again = false; ui.drafts = []; ui.said = {}; ui.editing = null; ui.editBrief = null; ui.reply = null; ui.find = ""; ui.fileFilter = ""; ui.data = []; ui.showHidden = false; ui.confirm = null; ui.sel = null; ui.ver = {};
   ui.activityPerson = "";
   restoreDrafts(); restoreNoteEdit(); sinceFrom(id); ui.trace = null;
   loadFiles(id);
@@ -1412,6 +1412,7 @@ async function refresh(force, woke) {
     fillLean(got);
     if (force || json !== lastJson) { if (json !== lastJson) lastChange = Date.now(); NB = got; lastJson = json; store.last(id); draw(force ? undefined : { live: true }); if (force) showViewer();
       loadQuestions(id);                       // Your questions: an answer may have come with this change
+      loadPnotes(id);                          // your private notes on its cells: one read, yours alone
       if (ui.side === "files" || atLastStep()) loadFiles(id); if (ui.side === "activity" && ui.acts) { ui.acts.lab = null; } }      // something changed: Files and Activity again
     else if (pendingDraw) draw({ live: true });
   } catch (x) {
@@ -2602,7 +2603,7 @@ function draw(opts) {
   const pick = barPick();
   ui.pick = pick;                               // the need line above the Ask box shows its first decision
   ui.held = barHolds(pick);                     // what the Needs you bar holds: its cells say so in one line, without the controls
-  const look = JSON.stringify([[...ui.held], [...ui.open], ui.said.key || null, ui.confirm, ui.editNote ? ui.editNote.id : null, ui.ver, ui.reply ? [ui.reply.id, ui.reply.ask] : null, askState.pin ? askState.pin.cid : null, ui.change ? ui.change.id : null]);   // what a cell's look depends on, besides its data
+  const look = JSON.stringify([[...ui.held], [...ui.open], ui.said.key || null, ui.confirm, ui.editNote ? ui.editNote.id : null, ui.ver, ui.reply ? [ui.reply.id, ui.reply.ask] : null, askState.pin ? askState.pin.cid : null, ui.change ? ui.change.id : null, PN.rev]);   // what a cell's look depends on, besides its data
   const cells = [], placed = new Set(), chores = choresBy(), lined = new Set(), lead = leadOf();
   const judgedIdeas = new Set(NB.cells.filter((k) => k.kind === "verdict").map((k) => k.idea));     // an idea cell reads differently once its result is in
   const groups = new Map();
@@ -2612,7 +2613,7 @@ function draw(opts) {
     const v = inView(c), x = c.idea && idea(c.idea);
     let el;
     if (c.lean) { lean.push(c.id); el = mark(leanCell(c, num), traced && traced.has(c.id)); cells.push(el); return el; }       // its text is on its way
-    try { el = decorate(v, (RENDER[v.kind] || (() => null))(v, num), c); if (el && !raw && narrates(v)) el = narrated(v, el, v.by !== lead); }
+    try { el = decorate(v, (RENDER[v.kind] || (() => null))(v, num), c); if (el && !raw && narrates(v)) el = narrated(v, el, v.by !== lead); try { pnoteLine(v, el); } catch (e) { console.error(e); } }
     catch (e) { el = brokenCell(v.id, num, e); }
     if (!el) return null;
     mark(el, traced && traced.has(c.id));
@@ -5350,6 +5351,62 @@ addEventListener("pagehide", () => {               // leaving with a delete stil
   pendingDeletes.clear();
 });
 
+// ---- a private note on any cell: yours alone. Never sent to an agent, a shared page or a report (cellnotes.py). It is one read
+// for the notebook, made after the notebook opens, and it comes from your own sign-in only. The cell's ⋯ adds or edits it; it shows
+// as a quiet grey line under the cell's words; tapping the line edits it; saving empty text deletes it.
+const PN = { lab: null, map: {}, rev: 0 };
+const PN_MAX = 2000;
+const pnReset = () => { PN.lab = null; PN.map = {}; PN.rev++; ui.pnote = null; };
+async function loadPnotes(id) {
+  if (!isPerson() || !NB || !NB.me || !NB.me.member || PN.lab === id) return;
+  PN.lab = id;
+  try {
+    const got = await api("GET", `/labs/${enc(id)}/cell-notes`);
+    if (LAB !== id) return;
+    PN.map = got && got.notes || {}; PN.rev++;
+    if (Object.keys(PN.map).length && NB) draw({ live: true });
+  } catch { if (LAB === id) PN.lab = null; }
+}
+const pkey = (c) => { const b = NB && baseOf(c.id); return b ? chainKey(b) : c.id; };     // a code cell's versions share one note
+const pnotable = (c) => isPerson() && NB && NB.me && NB.me.member && c.kind !== "draft" && !!c.id;
+function editPnote(c) {
+  const id = pkey(c);
+  ui.pnote = { id, kind: c.kind, text: PN.map[id] ? PN.map[id].text : "" }; PN.rev++; draw();
+  const t = app.querySelector(`[data-k="pnote-edit-${CSS.escape(id)}"]`); if (t) { t.focus(); t.setSelectionRange(t.value.length, t.value.length); t.scrollIntoView({ block: "center" }); }
+}
+function pnoteLine(c, el) {
+  const body = el && el.querySelector(":scope > .cbody");
+  if (!body || !pnotable(c)) return el;
+  const id = pkey(c), ed = ui.pnote && ui.pnote.id === id ? ui.pnote : null, n = PN.map[id];
+  if (!ed && !n) return el;
+  let node;
+  if (ed) {
+    const lab = LAB, ta = h("textarea", { class: "plain", rows: "2", maxlength: String(PN_MAX), "aria-label": "Your private note", placeholder: "Only you can see this", "data-k": "pnote-edit-" + id });
+    ta.value = ed.text; grow(ta); ta.addEventListener("input", () => { ed.text = ta.value; });
+    const err = h("p", { class: "err", role: "alert" });
+    const cancel = () => { ui.pnote = null; PN.rev++; draw(); const b = app.querySelector(`[data-k="pnote-${CSS.escape(id)}"]`) || app.querySelector(`[data-k="ct-more-${CSS.escape(c.id)}"]`); if (b) b.focus(); };
+    const save = async () => {
+      try {
+        const r = await api("PUT", `/labs/${enc(lab)}/cell-notes/${enc(id)}`, { text: ta.value, kind: c.kind });
+        if (LAB !== lab) return;
+        if (r.note) PN.map[id] = r.note; else delete PN.map[id];
+        ui.pnote = null; PN.rev++; draw();
+      } catch (x) { err.textContent = x.message; }
+    };
+    node = h("form", { class: "pnote editing", "data-k": "pnote-form-" + id, onsubmit: (e) => { e.preventDefault(); save(); },
+      onkeydown: (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); cancel(); } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save(); } } },
+      h("span", { class: "pn-tag", text: "Private note" }), ta, err,
+      h("div", { class: "row" }, h("button", { class: "btn primary small", type: "submit" }, "Save"), h("button", { class: "btn small", type: "button", onclick: cancel }, "Cancel"),
+        h("span", { class: "hint", text: "Only you see this. Clear it and save to delete it." })));
+  } else {
+    node = h("button", { class: "pnote", type: "button", "data-k": "pnote-" + id, title: `Only you can see this. Written ${stamp(n.created)}. Tap to edit.`, onclick: () => editPnote(c) },
+      h("span", { class: "pn-tag", text: "Private note" }), " ", h("span", { class: "pn-text", text: n.text }), " ", h("span", { class: "pn-at", text: ago(n.updated) }));
+  }
+  const at = body.querySelector(":scope > .say, :scope > .isay");
+  if (at) { if (at.matches(".isay")) node.classList.add("flush"); at.after(node); } else { const c0 = [...body.children].find((k) => !k.matches(".ctools, .hiddenline")); if (c0) c0.after(node); else body.append(node); }
+  return el;
+}
+
 // ---- what each cell lets you do: only what the hub allows this person, on that cell (the referee principle: change what
 // isn't evidence yet, never rewrite evidence; evidence can only be hidden from the view)
 // ---- trace: an idea's work, lit up. Asked for (Trace its work, in an idea's or verdict's ⋯), never on hover: its idea,
@@ -5475,6 +5532,7 @@ function cellActs(c) {
       mayReply(c) ? { key: "reply", label: `Reply to ${nm(c.by)}`, run: () => openReply(c, null) } : null].filter(Boolean));
     if (head || c.giver === ME.handle) add("drop", "Drop it", null, dropTask(c), { rule: true });
   }
+  if (pnotable(c)) acts.push({ key: "pnote", label: PN.map[pkey(c)] ? "Edit note" : "Add a note", icon: null, run: () => editPnote(c), about: "private" });
   if (othersIn().length && c.kind !== "note") add("note-for", "Note for someone…", null, () => noteSheet(c, selIn(c.id)));
   return acts;
 }
