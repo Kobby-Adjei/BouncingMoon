@@ -378,6 +378,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                     "model_pick": None if public else o.get("model_pick"), "model_usual": o.get("model_usual"),
                     "shows": shows.get(t["id"], []), "chore": purpose in CHORES,
                     "hold": o.get("held") if t["status"] in OPEN else None,       # waits for the head's OK (loop.py)
+                    "held_at": (t["touched"] or t["created"]) if o.get("held") and t["status"] in OPEN else None,   # since: holding it touches it
                     "stopped_by": col(t, "stopped_by") if t["status"] == "stopped" else None,   # a person's Stop (tasks.stop)
                     "stopped_at": col(t, "stopped_at") if t["status"] == "stopped" else None,
                     "on_run": hub.tasks.on_run(c, t) if t["status"] == "stuck" else None,    # stuck only on its own run

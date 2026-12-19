@@ -60,7 +60,7 @@ def test_a_run_waiting_for_an_ok_and_the_limits_each_say_what_fixes_them(tmp_pat
     run = c.post("/experiments", headers=H(kobby), json={"lab": lab["id"], "title": "Short first vs mixed order", "runner": "kobby-gpu",
                                                          "code": "print(1)"}).json()
     ok = next(p for p in problems(c, kobby, lab) if p["kind"] == "approval")
-    assert ok == {"kind": "approval", "who": "kobby", "run": run["id"], "fix": "approve", "by": "kobby",
+    assert ok == {"kind": "approval", "who": "kobby", "run": run["id"], "fix": "approve", "by": "kobby", "at": run["created"],   # since it was proposed
                   "text": "“Short first vs mixed order” waits for kobby's OK to run."}
     c.post(f"/experiments/{run['id']}/decline", headers=H(kobby))
     assert not any(p["kind"] == "approval" for p in problems(c, kobby, lab))
