@@ -1632,7 +1632,8 @@ class Experiments:
         hub.lab_changed(c, r["thread"])
         return self.out(self.row(c, r["id"]))
 
-    def decline(self, me: dict, eid: str) -> dict:
+    def decline(self, me: dict, eid: str, answering: Optional[int] = None) -> dict:
+        """answering: the question whose answer this decline is (talk.answer_run_ask): its own answer is those words."""
         if me["role"] != "human":
             raise ExperimentError("Only a person can decline an experiment.")
         hub = self.hub
@@ -1649,7 +1650,7 @@ class Experiments:
             hub.labs.event_in(c, r["thread"], "run", f"{me['handle']} declined “{r['title']}”.", by=me["handle"], ref=eid)
             talk = getattr(hub, "talk", None)
             if talk is not None:                       # the question whose button would start exactly this run: answered by this press
-                talk.settle_run_asks(c, self.row(c, eid), me["handle"], "declined")
+                talk.run_decided(c, self.row(c, eid), me["handle"], "declined", skip=answering)
             ended(hub, c, self.row(c, eid), "declined", f"was declined by {me['handle']}")
             hub.lab_changed(c, r["thread"])
             return self.out(self.row(c, eid))

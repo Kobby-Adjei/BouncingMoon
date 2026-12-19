@@ -782,7 +782,7 @@ def test_the_contents_and_the_notebook_show_research_not_plumbing():
     toc = js[js.index("function tocPanel()"):js.index("// ---- Runs: an indented tree")]
     assert "if (c.chore || c.kind === \"check\"" in toc and "Coordinate" not in toc and "Wrap up" not in toc      # by the field, not by words
     assert 'h("details", { class: "tstep"' in toc and "const stepOpen = (i) => ui.toc && i in ui.toc ? ui.toc[i] : i === NB.lab.step;" in js
-    assert "shortNum(r.metric)" in toc and 'r.state === "ok" ? tmark("ok", "ran") : r.state === "fail" ? tmark("fail") : tmark("wait")' in toc and '`${nm(c.by)} asks you: ${short(ask.text, 40)}`' in toc
+    assert "shortNum" not in toc and 'class: "num"' not in toc and 'r.state === "ok" ? tmark("ok", "ran") : r.state === "fail" ? tmark("fail") : tmark("wait")' in toc and '`${nm(c.by)} asks you: ${short(ask.text, 40)}`' in toc
     assert "function choresBy()" in js and "function choreLine(step, cs)" in js and 'coordinated this step`} · ${plural(cs.length, "task")}`' in js and 'ran this step for ${nm(si.for)}' in js
     assert 'is on “${doing}” · ${doneN} of ${plural(cs.length, "task")} done' in js and '"is coordinating"' not in js     # words, not a spinner
     assert '!openAsks(c).some((q) => q.to === ME.handle)' in js                      # a chore asking you something stays in view

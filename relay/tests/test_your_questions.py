@@ -96,17 +96,17 @@ def test_your_questions_lists_what_you_asked_with_where_each_was_answered(hub):
     given = next(x for x in got["items"] if x["kind"] == "given")
     assert note["text"] == "but why only a little?" and note["state"] == "queued" and note["said"] == "lead has it, and starts on it next."
     assert note["earlier"]["text"] == "Lining up helps a little in early layers, not at the end." and note["cell"] == f"t{n}"
-    assert given["text"] == "What does this mean in simple words?" and given["state"] == "new"
+    assert given["text"] == "What does this mean in simple words?" and given["state"] == "answered"    # they wrote on it since: read
     assert given["answer"]["text"] == "Lining up helps a little in early layers, not at the end."      # its first answer, kept
     c.post(f"/tasks/{n}/start", headers=H(t["lead"]))
     c.post(f"/tasks/{n}/finish", headers=H(t["lead"]), json={"result": "Because we only reordered the parts; a rotation could get more."})
     got = qs(c, t, lab)
     note = next(x for x in got["items"] if x["kind"] == "note")
-    assert note["state"] == "new" and note["answer"]["text"].startswith("Because we only reordered") and got["new"] == 2
+    assert note["state"] == "new" and note["answer"]["text"].startswith("Because we only reordered") and got["new"] == 1
     assert [x["kind"] for x in got["items"]] == ["note", "given"]                     # newest first
     assert c.post(f"/labs/{lab['id']}/questions/seen", headers=H(t["kobby"]), json={"key": note["key"]}).status_code == 200
     got = qs(c, t, lab)
-    assert next(x for x in got["items"] if x["kind"] == "note")["state"] == "answered" and got["new"] == 1
+    assert next(x for x in got["items"] if x["kind"] == "note")["state"] == "answered" and got["new"] == 0
     # an Approve-style word is no question
     m = give(c, t, lab, what="Plan the run.")
     c.post(f"/tasks/{m}/start", headers=H(t["lead"]))
@@ -114,6 +114,39 @@ def test_your_questions_lists_what_you_asked_with_where_each_was_answered(hub):
     c.post(f"/tasks/{m}/reply", headers=H(t["kobby"]), json={"text": "go ahead"})
     assert [x["text"] for x in qs(c, t, lab)["items"]].count("go ahead") == 0
     assert c.post(f"/labs/{lab['id']}/questions/seen", headers=H(t["kobby"]), json={"key": "bad"}).status_code == 400
+
+
+def test_the_count_is_answers_since_you_last_looked_and_opening_reads_them(hub):
+    # live (lab_beddd498f4): the top bar said "Your questions · 35 new answers" and only grew. Each note stayed new until
+    # it was opened by itself in the sheet, three notes one result answered counted three, and a result you replied to
+    # on its cell was still new
+    app, c, t, lab = hub
+    qs(c, t, lab)                                                       # the first look: the line it counts from
+    n = give(c, t, lab, what="Why does the error drop?")
+    c.post(f"/tasks/{n}/start", headers=H(t["lead"]))
+    for words in ("and is it the same on every layer?", "also check the seeds", "what about the small model?"):
+        c.post(f"/tasks/{n}/reply", headers=H(t["kobby"]), json={"text": words})
+    for _ in range(2):                                                  # the first finish hands it the notes
+        c.post(f"/tasks/{n}/finish", headers=H(t["lead"]), json={"result": "It drops because the layers line up; same on every layer, every seed."})
+    got = qs(c, t, lab)
+    assert sum(1 for x in got["items"] if x["state"] == "new") == 4 and got["new"] == 1      # one result: one new answer
+    m = give(c, t, lab, what="Is the gap real?")
+    c.post(f"/tasks/{m}/start", headers=H(t["lead"]))
+    c.post(f"/tasks/{m}/finish", headers=H(t["lead"]), json={"result": "Yes: 3 seeds, all above."})
+    assert qs(c, t, lab)["new"] == 2
+    assert c.post(f"/labs/{lab['id']}/questions/seen", headers=H(t["kobby"]), json={"key": "all"}).json()["key"] == "all"
+    got = qs(c, t, lab)
+    assert got["new"] == 0 and not [x for x in got["items"] if x["state"] == "new"]        # opening Your questions reads them all
+    c.post(f"/tasks/{m}/reply", headers=H(t["kobby"]), json={"text": "how big is the gap?"})
+    c.post(f"/tasks/{m}/start", headers=H(t["lead"]))
+    c.post(f"/tasks/{m}/finish", headers=H(t["lead"]), json={"result": "About 4 points."})
+    assert qs(c, t, lab)["new"] == 1                                                         # what came since
+    k = give(c, t, lab, what="Which layer matters most?")
+    c.post(f"/tasks/{k}/start", headers=H(t["lead"]))
+    c.post(f"/tasks/{k}/finish", headers=H(t["lead"]), json={"result": "The middle ones."})
+    assert qs(c, t, lab)["new"] == 2
+    c.post(f"/tasks/{k}/reply", headers=H(t["kobby"]), json={"text": "thanks, write it up"})
+    assert qs(c, t, lab)["new"] == 1                                    # you replied to it on its cell: you read it there
 
 
 def test_your_questions_are_one_notebooks_and_respect_a_blind_step(hub):

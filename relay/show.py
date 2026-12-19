@@ -508,15 +508,22 @@ def _label(v, n: int = 24) -> str:
     return v if len(v) <= n else v[:n - 1] + "…"
 
 
+def _readable(k) -> str:
+    """An arm's name as a person reads it on a chart: own_full -> own full (the name stays the name, only its joins go)."""
+    t = " ".join(re.sub(r"_+", " ", str(k)).split())
+    return t or str(k)
+
+
 def _labels(keys: list, n: int = 24) -> dict:
     """A short label for each key, no two alike: a chart's columns are its labels, so two arms that start the same (or an
     arm named like a missing one) must not fall into one column."""
     out, used = {}, set()
     for k in keys:
-        t, i = _label(k if k is not None else "no arm", n), 1
+        w = _readable(k) if k is not None else "no arm"
+        t, i = _label(w, n), 1
         while t in used:
             i += 1
-            t = _label(k if k is not None else "no arm", n - len(str(i)) - 1) + f" {i}"
+            t = _label(w, n - len(str(i)) - 1) + f" {i}"
         used.add(t)
         out[k] = t
     return out
@@ -561,28 +568,28 @@ def run_charts(rows: list, test: Optional[dict] = None, cap: int = RUN_CHARTS) -
         cut = []
         if len(arms) > 1:
             if len(arms) > RUN_ARMS:
-                cut.append(f"{RUN_ARMS} of {len(arms)} arms")
+                cut.append(f"{RUN_ARMS} of {len(arms)} versions")
                 arms = arms[:RUN_ARMS]
             each, names_ = POINTS_MAX // len(arms), _labels(arms)
             pts = []
             for a in arms:
                 vs = [m["value"] for m in ms if m["arm"] == a]
-                if len(vs) > each and f"the first {each} values per arm" not in cut:
-                    cut.append(f"the first {each} values per arm")
+                if len(vs) > each and f"the first {each} values per version" not in cut:
+                    cut.append(f"the first {each} values per version")
                 pts += [[names_[a], v] for v in vs[:each]]
-            b = {"type": "chart", "kind": "strip", "x_label": "arm", "series": [{"points": pts}]}
+            b = {"type": "chart", "kind": "strip", "x_label": "version", "series": [{"points": pts}]}
         elif None not in seeds and len(set(seeds)) == len(seeds) <= 24:
             names_ = _labels(seeds)
-            b = {"type": "chart", "kind": "strip", "x_label": "seed" + (f" · arm {_label(arms[0], 30)}" if arms[0] else ""),
+            b = {"type": "chart", "kind": "strip", "x_label": "seed" + (f" · {_label(_readable(arms[0]), 30)}" if arms[0] else ""),
                  "series": [{"points": [[names_[m["seed"]], m["value"]] for m in ms]}]}
         else:
             if len(ms) > POINTS_MAX:
                 cut.append(f"the first {POINTS_MAX} values")
-            b = {"type": "chart", "kind": "line", "x_label": "in the order printed" + (f" · arm {_label(arms[0], 24)}" if arms[0] else ""),
+            b = {"type": "chart", "kind": "line", "x_label": "in the order printed" + (f" · {_label(_readable(arms[0]), 24)}" if arms[0] else ""),
                  "series": [{"points": [[i + 1, m["value"]] for i, m in enumerate(ms[:POINTS_MAX])]}]}
         if cut:
             b["x_label"] = _label(b["x_label"] + " · " + ", ".join(cut), LABEL_MAX)
-        b["title"] = _label(name, 80) + ((", higher is better" if test.get("higher", True) else ", lower is better") if declared else "")
+        b["title"] = _label(_readable(name), 80) + ((", higher is better" if test.get("higher", True) else ", lower is better") if declared else "")
         try:
             out.append(block(b, 0))
         except ShowError:                      # a name or a number a chart can't carry: the table still has it

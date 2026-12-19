@@ -230,6 +230,27 @@ RETURNED = lambda r: (r["effect"] or "").startswith(RETURNED_EFFECT)
 SUBMIT = "Submit the run you proposed now with run_experiment (lab: the lab's id, task: this task), instead of describing it again."
 
 
+# a plain No to a question asking to start a run: the run is declined. "Not now", "later", "wait" only put it off.
+RUN_NO = set("no nope decline declined don't dont do not this one run it start thanks thank you".split())
+RUN_NO_LEAD = re.compile(r"^\s*(?:no|nope|decline|don'?t)\b", re.I)
+
+
+def asks_to_run(text: str, options=None) -> bool:
+    """A question whose only point is to start a run: one button that says go (Start it, Run, Approve) and the rest only
+    put it off, or, without buttons, a sentence that asks to start it ("… Start it?", "Shall I run the test?") offering
+    nothing else ("Run A or B?" is a choice, not an OK)."""
+    opts = [str(o.get("label") if isinstance(o, dict) else o) for o in options or []]
+    if opts:
+        return sum(1 for o in opts if RUN_OPT.search(o)) == 1 and all(RUN_OPT.search(o) or PUT_OFF.search(o) for o in opts)
+    return any(RUN_ASK.search(s) and not re.search(r"\bor\b", s, re.I) for s in re.split(r"(?<=[.!?])\s+", (text or "").strip()))
+
+
+def run_no(text: str) -> bool:
+    """A short, plain No ("No", "Don't run it", "Decline"): not "No, try the small model first", which says what instead."""
+    w = re.findall(r"[a-z']+", (text or "").lower())
+    return bool(RUN_NO_LEAD.match(text or "")) and 0 < len(w) <= 6 and all(x in RUN_NO for x in w)
+
+
 def go_ahead(text: str) -> bool:
     """A short "go ahead", "do this", "sure lets go", "approved": deterministic, no model."""
     w = re.findall(r"[a-z']+", (text or "").lower())
@@ -496,10 +517,61 @@ class Talk:
 
     def reply(self, me: str, n: int, text: str, to: Optional[str] = None, ask: Optional[int] = None,
               ok: Optional[list] = None) -> dict:
-        hub, tasks = self.hub, self.hub.tasks
         text = "\n".join(l.rstrip() for l in (text or "").replace("\r", "").strip().split("\n"))[:NOTE_MAX]
         if not text:
             raise TalkError("Write what to tell it.")
+        run = self._run_answer(me, n, text, to, ask)           # a Yes or a No to "Start it?": the run's own OK, or its decline
+        out = self._reply(me, n, text, to, ask, ok)
+        if run and self._closed(run[2]):                     # the question was answered by these words
+            out = {**out, "run": run[0], "said": f"{self._decide_run(me, run)} {out['said']}"}
+        return out
+
+    def _run_answer(self, me: str, n: int, text: str, to, ask) -> Optional[tuple]:
+        """(run, how, question) when these words answer a question that only asks to start a run waiting for this
+        person's OK (run_ask_of) with a plain Yes ("Start it", "go ahead") or a plain No ("No", "Don't run it")."""
+        ex = self._ex()
+        if to or ex is None:
+            return None
+        with self.hub.store.ro() as c:
+            if not c.execute("SELECT 1 FROM sqlite_master WHERE name='task_notes'").fetchone():
+                return None
+            if ask is not None:
+                q = c.execute("SELECT * FROM task_notes WHERE id=? AND task=? AND kind='ask' AND closed IS NULL", (int(ask), n)).fetchone()
+            else:
+                opens = self.asks_open(c, n)
+                q = opens[-1] if opens else None
+            eid = self.run_ask_of(c, q) if q is not None and q["ask_for"] in (None, me) else None
+            if not eid:
+                return None
+            opts = [str(o) for o in json.loads(q["options"])] if q["options"] else []
+            yes = go_ahead(text) or (bool(RUN_OPT.search(text)) and text.strip().lower() in {o.strip().lower() for o in opts})
+            how = "approve" if yes else "decline" if run_no(text) else None
+            if not how or not ex.may_decide(c, {"handle": me, "role": "human"}, ex.row(c, eid)):
+                return None
+        return (eid, how, q["id"])
+
+    def _ex(self):
+        hub = self.hub
+        return getattr(hub, "experiments", None) or getattr(hub.labs.hub, "experiments", None)
+
+    def _closed(self, qid: int) -> bool:
+        with self.hub.store.ro() as c:
+            q = c.execute("SELECT closed FROM task_notes WHERE id=?", (qid,)).fetchone()
+        return bool(q and q["closed"])
+
+    def _decide_run(self, me: str, run: tuple) -> str:
+        """The run's approval (or decline) that the answer gave: what became of it, in words."""
+        eid, how, qid = run
+        ex, who = self._ex(), {"handle": me, "role": "human"}
+        try:
+            r = ex.approve(who, eid, None, answering=qid) if how == "approve" else ex.decline(who, eid, answering=qid)
+        except Exception as e:                       # the answer still reached the agent; the run waits, and why is said
+            return f"The run still waits for your OK: {str(e).rstrip('.')}."
+        title = r.get("title") or "the run"
+        return f"Approved “{title}”: it runs now." if how == "approve" else f"Declined “{title}”."
+
+    def _reply(self, me: str, n: int, text: str, to: Optional[str], ask: Optional[int], ok: Optional[list]) -> dict:
+        hub, tasks = self.hub, self.hub.tasks
         chooser, pre = getattr(hub, "chooser", None), None
         if chooser:                                  # a model picked as an answer is checked first, outside the transaction
             from .choose import ChooseError
@@ -946,6 +1018,11 @@ class Talk:
         that press, so it leaves Needs you instead of asking for an OK already given. One question per press: the newest
         one to that person (or to anyone), asked before the press, with an Approve-style button or asking whether to run.
         Returns how many it answered (0 or 1)."""
+        return self.run_decided(c, r, me, "approved", wake, skip)
+
+    def run_decided(self, c, r, me: str, how: str, wake: bool = True, skip: Optional[int] = None) -> int:
+        """run_approved, and for a decline (how="declined") the same, but only a question that asks nothing else than to
+        start the run (asks_to_run): "Start it?" is answered by Decline, "Run it, or try the small model?" stays."""
         n = r["task"] if "task" in r.keys() else None
         if not n:
             return 0
@@ -954,7 +1031,7 @@ class Talk:
             return 0
         now = self.hub.now()
         pressed = (r["decided"] if "decided" in r.keys() else None) or now
-        if self.settle_run_asks(c, r, me, "approved", wake, skip):     # a question whose button names exactly this run
+        if self.settle_run_asks(c, r, me, how, wake, skip):          # a question whose button names exactly this run
             return 1
         linked = {q["id"] for q in self._run_asks(c, n)}               # one whose button names another run isn't about this one
         for q in reversed(self.asks_open(c, n)):
@@ -962,11 +1039,37 @@ class Talk:
                 continue
             opts = json.loads(q["options"]) if q["options"] else []
             words = q["text"] or ""
-            if not (any(RUN_OPT.search(o) for o in opts) or (RUN_ASK.search(words) and not re.search(r"\bor\b", words, re.I))):
+            if how == "approved" and not (any(RUN_OPT.search(o) for o in opts) or asks_to_run(words)):
                 continue
-            self._answer_run(c, t, q, f"Approved: “{r['title']}” runs.", me, wake)
+            if how != "approved" and not asks_to_run(words, opts):
+                continue
+            self._answer_run(c, t, q, f"Approved: “{r['title']}” runs." if how == "approved" else f"Declined: “{r['title']}”.", me, wake)
             return 1
         return 0
+
+    def run_ask_of(self, c, q) -> Optional[str]:
+        """The run an open question asks the person to start, when that is all it asks and the run waits for an OK: its one
+        button names it (approve_run), or it asks to start a run (asks_to_run) and its task proposed exactly one that still
+        waits. Needs you shows the two as one thing to decide: the run's approval, with the question's words (needs.py);
+        deciding either settles the other (run_decided, answer_run_ask)."""
+        if q is None or q["kind"] != "ask" or q["closed"] or q["proposal"] or not q["task"]:
+            return None
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
+            return None
+        x = next((a for a in self._run_asks(c, q["task"]) if a["id"] == q["id"]), None)
+        if x:                                    # its buttons: exactly one run to start, the others only put it off
+            opts = [o for b in json.loads(x["blocks"] or "[]") if isinstance(b, dict) and b.get("type") == "choices"
+                    for o in b.get("options") or [] if isinstance(o, dict)]
+            if len(x["refs"]) != 1 or any(not (isinstance(o.get("action"), dict) and o["action"].get("kind") == "approve_run")
+                                          and not PUT_OFF.search(str(o.get("label") or "")) for o in opts):
+                return None
+            e = c.execute("SELECT id FROM experiments WHERE id=? AND status='proposed'", (x["refs"][0],)).fetchone()
+            return e["id"] if e else None
+        opts = json.loads(q["options"]) if q["options"] else []
+        if not asks_to_run(q["text"] or "", opts):
+            return None
+        e = c.execute("SELECT id FROM experiments WHERE task=? AND status='proposed' ORDER BY created DESC LIMIT 2", (q["task"],)).fetchall()
+        return e[0]["id"] if len(e) == 1 else None
 
     def _answer_run(self, c, t, q, words: str, me: str, wake: bool) -> None:
         """q is answered by a person's press on a run (Approve or Decline at the run): their answer, and the task's turn."""

@@ -237,6 +237,11 @@ class Needs:
                     continue                         # its buttons' runs and ideas were all decided since: nothing to press
                 if col(r, "paused") and col(tasks.get(q["task"]), "held"):
                     continue                         # stopped: its question waits with it, and comes back on Resume
+                eid = talk.run_ask_of(c, q)
+                same = next((y for y in out if y["key"] == f"approval:{eid}"), None) if eid else None
+                if same is not None:                 # it only asks to start a run that waits for their OK: one thing to
+                    same["asks"] = {"id": q["id"], "text": q["text"], "by": q["by"], "who": name(q["by"])}    # decide, the run's
+                    continue
                 out.append(it("question", f"question:{q['id']}", cell=f"t{q['task']}", at=q["at"], actor=q["by"],
                               who=name(q["by"]), what=q["text"], blocking=waits(q) and not q["went_ahead"], went=bool(q["went_ahead"])))
 
@@ -283,6 +288,9 @@ class Needs:
             if x["held"] != "handoff" or not x.get("who"):
                 return f"Next: {gist(x['what'])} waits for your Go" if x["held"] != "handoff" else f"{x['to']} waits for your OK to: “{gist(x['what'])}”"
             return f"{x['who']} wants {x['to']} to: “{gist(x['what'])}”"
+        if k == "approval" and x.get("asks"):        # an agent's "Start it?" about this run: its words, and the run's OK
+            q = " ".join((x["asks"]["text"] or "").split())
+            return f"{x['asks']['who']} asks you: “{q if len(q) <= 160 else gist(q, 24)}” The run waits for your OK"
         if k == "approval":
             label = labels.get(x["cell"])
             what = label[:1].upper() + label[1:] if label else f"“{gist(x['title'])}”"

@@ -478,6 +478,16 @@ def metric_names(code: str) -> tuple:
     return metrics[:20], arms[:20], per
 
 
+def metric_line_arms(code: str) -> list:
+    """The arms the code's METRIC lines spell out: `arm=<name>` on a line that prints METRIC, never a keyword argument
+    elsewhere (`dict(seed=seed, arm=arm)` names no arm called "arm")."""
+    lines, out = (code or "").splitlines(), []
+    for i, line in enumerate(lines):
+        if "METRIC" in line:                          # a line printed in parts: its next two lines carry the rest
+            out += re.findall(r"\barm=([A-Za-z0-9_][\w.\-]*)", line if "arm=" in line else "\n".join(lines[i:i + 3]))
+    return out
+
+
 def literal_arms(code: str, metric: str) -> list:
     """The arms a run's code prints for one metric as plain text: `METRIC name=<metric> … arm=<name>` on one line."""
     out = []
@@ -517,9 +527,37 @@ def _field(values: list, key: str, scope: dict) -> Optional[list]:
     return [o for o in opts if re.fullmatch(FIELD_NAME, o)]
 
 
-def from_code(code: str, output: str = "") -> dict:
+_VS = re.compile(r"\s(?:vs\.?|versus|against)\s", re.I)
+
+
+def _named(segment: str, arms: list) -> Optional[str]:
+    """The one arm a piece of a title names: all its words are there ("own layers" names `own`, not `own_full`), the
+    most specific when several are; None when none is, or two equally specific ones are."""
+    words = set(re.findall(r"[a-z0-9]+", segment.lower()))
+    hits = [(len(ws), a) for a in arms for ws in [[w for w in re.split(r"[^a-z0-9]+", a.lower()) if w]] if ws and set(ws) <= words]
+    if not hits:
+        return None
+    best = max(n for n, _ in hits)
+    top = [a for n, a in hits if n == best]
+    return top[0] if len(top) == 1 else None
+
+
+def stated(text: str, arms: list) -> tuple:
+    """(arm, rival) a run's title says it compares: "4 Qwen-coder layers vs own layers vs never-trained" is qwen against
+    own, its first rival. Either is None when the title doesn't name one of the run's arms."""
+    parts = _VS.split(" " + " ".join(str(text or "").split()) + " ")
+    if len(parts) < 2:
+        return None, None
+    win, rival = _named(parts[0].rsplit(":", 1)[-1], arms), _named(parts[1], arms)
+    return (win, rival) if win != rival else (None, None)
+
+
+def from_code(code: str, output: str = "", title: str = "") -> dict:
     """A test read from a run: the metric its METRIC lines name, the arms they print (from the code's literals, and the
-    output when it already ran), which looks like the baseline, and how many seeds. Deterministic; only what it finds."""
+    output when it already ran), which looks like the baseline, and how many seeds. Deterministic; only what it finds.
+    With more than two arms, what it should beat is the rival the run's title names ("A vs B vs C": B), else it is left
+    for the person to pick: never the weakest-looking arm guessed in silence (Dec 19: qwen against `random`, when
+    the run's own title compared qwen with own layers)."""
     from .hypotheses import parse_metrics
     out, arms = {}, []
     ms = parse_metrics(output or "")
@@ -535,11 +573,20 @@ def from_code(code: str, output: str = "") -> dict:
             arms.append(m["arm"])
     # and the ones its code prints for that metric (all it prints, when no line ties an arm to a metric)
     in_code = literal_arms(code, metric) + f_per.get(metric, [])
-    for a in in_code or (re.findall(r"\barm=([A-Za-z0-9_][\w.\-]*)", code or "") + f_arms):
+    for a in in_code or (metric_line_arms(code) + f_arms):
         if a not in arms:
             arms.append(a)
-    if len(arms) >= 2:
-        base = next((a for a in arms if BASELINE_WORDS.search(a)), None)
+    win, rival = stated(title, arms) if len(arms) >= 2 else (None, None)
+    if len(arms) > 2:
+        if rival:                                     # the run's title says what it's against
+            out["baseline"] = rival[:80]
+        if win:
+            out["arm"] = win[:80]
+        else:                                         # which one should win is a guess the person checks first
+            out["picked"] = False
+            out["arm"] = next((a for a in arms if a != rival and not BASELINE_WORDS.search(a)), next(a for a in arms if a != rival))[:80]
+    elif len(arms) == 2:
+        base = rival or (next((a for a in arms if a != win), None) if win else None) or next((a for a in arms if BASELINE_WORDS.search(a)), None)
         if base is None:                              # no name says it's the baseline: which one wins is a guess
             out["picked"] = False
         base = base or arms[-1]
@@ -582,21 +629,34 @@ def names_in(code: str, output: str = "") -> tuple:
     for n in re.findall(r"METRIC[^\n\"']*?\bname=([A-Za-z_][\w.\-]*)", code or "") + f_metrics:
         if n not in metrics:
             metrics.append(n)
-    for a in re.findall(r"\barm=([A-Za-z0-9_][\w.\-]*)", code or "") + f_arms:
+    for a in metric_line_arms(code) + f_arms:
         if a not in arms:
             arms.append(a)
     return metrics[:20], arms[:20]
 
 
+def _comments(code: str) -> str:
+    """The code's comments, one per line, each starting with `#`: only what a person wrote about the code, never the code
+    itself (a keyword argument `code_loss=v` is no description of code_loss: Dec 19, lab_beddd498f4)."""
+    import io
+    import tokenize
+    try:
+        return "\n".join(t.string for t in tokenize.generate_tokens(io.StringIO(code or "").readline) if t.type == tokenize.COMMENT)
+    except (tokenize.TokenError, IndentationError, SyntaxError, ValueError):
+        return "\n".join("#" + ln.split("#", 1)[1] for ln in (code or "").splitlines() if "#" in ln)
+
+
 def described(code: str, name: str) -> Optional[str]:
-    """What the run's code says a name means: a comment `# L: rotation of both sides` or a mapping `"L": "rotation"`."""
+    """What the run's code says a name means: a comment `# L: rotation of both sides` or a mapping `"L": "rotation"`.
+    Words, not another code name: `"L": "v"` or a comment `# loss = v` says nothing a person can read."""
     q = re.escape(name)
-    for rx in (r"[\"']" + q + r"[\"']\s*:\s*[\"']([^\"'\n]{3,120})[\"']",
-               r"(?:#|,|;)\s*\(?" + q + r"\)?\s*[:=\-–—]\s*([^\n#]{3,200})"):
-        m = re.search(rx, code or "")
-        if m:            # "# L: rotation, P: reordering only": up to the next name's own entry
-            said = re.split(r"[,;]\s*\(?[A-Za-z0-9_.\-]{1,30}\)?\s*[:=]", m.group(1))[0]
-            return " ".join(said.strip(" .,;").split())[:120]
+    for rx, text in ((r"[\"']" + q + r"[\"']\s*:\s*[\"']([^\"'\n]{3,120})[\"']", code or ""),
+                     (r"(?:#|,|;)\s*\(?" + q + r"\)?\s*[:=\-–—]\s*([^\n#]{3,200})", _comments(code))):
+        for m in re.finditer(rx, text):
+            # "# L: rotation, P: reordering only": up to the next name's own entry
+            said = " ".join(re.split(r"[,;]\s*\(?[A-Za-z0-9_.\-]{1,30}\)?\s*[:=]", m.group(1))[0].strip(" .,;").split())[:120]
+            if len(said) >= 3 and re.search(r"[A-Za-z]{2}", said) and not (" " not in said and re.search(r"[_\[\](){}=]", said)):
+                return said              # a code word ("v", "x[0]", "loss_fn") is no description: look further, else none
     return None
 
 
@@ -619,8 +679,9 @@ def auto_text(f: dict, question: str = "", words: Optional[dict] = None) -> str:
     w = lambda n: (words or {}).get(n) or humanise(n)
     from .hypotheses import bar_words
     than = f"a fixed bar of {bar_words(f['fixed'])}" if f.get("fixed") is not None else w(f.get("baseline") or "")
-    if not f.get("arm") or not than:                  # the run names no arms: the person picks them
-        return (f"The run's {w(f.get('metric') or '')}: pick the way that should win and what it should beat"
+    if not f.get("arm") or not than:                  # the run names no arms, or not what to beat: the person picks
+        return (f"The run's {w(f.get('metric') or '')}: "
+                + (f"pick what {w(f['arm'])} should beat" if f.get("arm") else "pick the way that should win and what it should beat")
                 + (f" ({question[:200]})" if question else ""))[:600]
     return (f"{w(f.get('arm') or '')} gets a {'higher' if f.get('higher', True) else 'lower'} {w(f.get('metric') or '')} than {than}"
             + (f" ({question[:200]})" if question else ""))[:600]
@@ -1145,7 +1206,7 @@ class Ideas:
         lock with the run as one approval. One open draft per notebook and metric: a later run takes its place, as a new
         version (`replaces`) takes its old version's. Arms the run doesn't name are left for the person to pick: never
         a made-up "new" and "current" (Dec 18)."""
-        f = from_code(code, output)
+        f = from_code(code, output, title)
         if not f.get("metric"):
             return None
         if c.execute("SELECT 1 FROM sqlite_master WHERE name='hypothesis_runs'").fetchone() and \
