@@ -67,6 +67,7 @@ OPEN_MAX = 40                 # open tasks in one lab
 QUIET_AFTER = 1200            # seconds a task can say "working" without a sign of life before it "went quiet"
 FIX_ROUNDS = 2                # a failed check's fix, then its check failing again: this many rounds, then the person decides
 ALIVE_EVERY = 60              # a connected agent's tool calls mark its working task alive at most this often
+WAKES_AGAIN_MAX = 3           # times one working task that went quiet is given back to its agent's idle helper (wake_quiet)
 THEN_MAX = 3                  # tasks an agent may hand on in one finish_task
 STUCK_CHECKS_MAX = 2          # checks of one task that got stuck: after these, an agent doesn't check it again
 RESULT_MAX = 32_000           # a task's full result, kept whole: a checker reads every citation in it
@@ -338,6 +339,10 @@ class Tasks:
             if "turn" not in cols:                                               # counts up each time a task becomes its owner's turn
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN turn INTEGER NOT NULL DEFAULT 0")
                 c.execute("UPDATE lab_tasks SET turn=id WHERE status IN ('waiting','working')")   # what was open stays in its order
+            if "woke_again" not in cols:                                         # when it was last given back to its quiet agent (wake_quiet)
+                c.execute("ALTER TABLE lab_tasks ADD COLUMN woke_again REAL")
+            if "wakes_again" not in cols:                                        # how many times, in all
+                c.execute("ALTER TABLE lab_tasks ADD COLUMN wakes_again INTEGER NOT NULL DEFAULT 0")
             if "net_ok" not in cols:                                             # its head let one run of it use the internet
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN net_ok INTEGER NOT NULL DEFAULT 0")
             if "seen" not in cols:                                               # when its owner first had it in front of it
@@ -671,6 +676,43 @@ class Tasks:
                     thread = c.execute("SELECT thread FROM labs WHERE id=?", (r["lab"],)).fetchone()
                     if thread:                       # it showed as "went quiet": the open apps drop that now
                         self.hub.lab_changed(c, thread["thread"])
+
+    def wake_quiet(self, c, me: str) -> list:
+        """The one rule that gives a quiet working task back to its agent. Called when `me`'s helper asks for work while
+        idle (/tasks/mine with `after` and a wait: the helper runs one app at a time, so none of its is running now).
+        A task of `me`'s that says "working" with no sign of life for QUIET_AFTER (no tool call: alive) had its app
+        stop under it, a computer that slept or a helper that crashed (Dec 19), and nothing would wake it again: its
+        notes would wait for a tool call that never comes. It gets a new turn, so the helper wakes the app for it, and
+        start_task or my_tasks hands over its notes.
+        Once per quiet spell: woke_again is set, and the task comes back only after the agent shows a sign of life
+        again (touched moves past it) and goes quiet once more; WAKES_AGAIN_MAX times in all, after which its card
+        still says it went quiet and the person decides. Not a task waiting on its person's answer (talk.blocked), held,
+        or one its agent can't start now (not_now), and not one BouncingMoon runs (watchdog.silent restarts those).
+        Inside the caller's transaction; the UPDATE's own WHERE keeps two polls at once from both waking it.
+        Returns the task numbers given back."""
+        from .loop import waits
+        now = self.hub.now()
+        talk = getattr(self.hub, "talk", None)
+        hosted = getattr(self.hub, "hosted", None)
+        if hosted and hosted.config(c, me):
+            return []
+        rows = c.execute("SELECT * FROM lab_tasks WHERE owner=? AND status='working' AND COALESCE(touched, started, created) < ?"
+                         " AND (woke_again IS NULL OR woke_again < COALESCE(touched, started, created)) AND wakes_again < ?",
+                         (me, now - QUIET_AFTER, WAKES_AGAIN_MAX)).fetchall()
+        out = []
+        for r in rows:
+            if (talk and talk.blocked(c, r["id"])) or waits(c, r) or self.not_now(c, r):
+                continue
+            if not c.execute("UPDATE lab_tasks SET turn=?, woke_again=?, wakes_again=wakes_again+1 WHERE id=? AND status='working'"
+                             " AND COALESCE(touched, started, created) < ? AND (woke_again IS NULL OR woke_again < COALESCE(touched, started, created))"
+                             " AND wakes_again < ?", (self._turn(c), now, r["id"], now - QUIET_AFTER, WAKES_AGAIN_MAX)).rowcount:
+                continue
+            lab = self.hub.labs.row(c, r["lab"])
+            self.hub.labs.event(c, lab, "task", f"{r['owner']} went quiet on task {r['id']}, so BouncingMoon woke it again "
+                                                "to carry on" + (" and read the notes sent to it." if talk and talk.ids(c, r["id"]) else "."), ref=r["id"])
+            self.hub.lab_changed(c, lab["thread"])
+            out.append(r["id"])
+        return out
 
     # ------------------------------------------------------------ doing
     def _mine(self, c, me: str, n: int):
@@ -2031,12 +2073,25 @@ def mount(app, hub, tasks: Tasks) -> None:
     def mine(after: Optional[int] = Query(None, ge=0), wait: float = Query(0, ge=0, le=50), me: dict = Depends(auth)):
         """My open tasks, each with its turn number. A helper passes `after` (the last turn it woke its app for) and
         `wait` (seconds to hold the request until a newer task is waiting): it only watches, so nothing is marked seen,
-        and each call tells the hub it is still listening."""
+        and each call tells the hub it is still listening. A wait means the helper is idle (while its app runs it
+        looks with wait=0): a working task of its agent's that went quiet gets a new turn here, so it comes back
+        (wake_quiet)."""
         h = who(me)["handle"]
         if after is not None and not hub.store.draining.is_set():
             try:                              # "still listening" can wait: a busy database never fails the poll
                 with hub.store.tx(wait=0.25) as c:
                     c.execute("UPDATE agents SET listener_seen=? WHERE handle=? AND listener_seen IS NOT NULL", (tasks.hub.now(), h))
+                    if wait > 0:              # and so can waking a quiet task: the next poll does it
+                        c.execute("SAVEPOINT wake_quiet")
+                        try:
+                            tasks.wake_quiet(c, h)
+                        except sqlite3.OperationalError:
+                            c.execute("ROLLBACK TO wake_quiet")
+                            raise
+                        except Exception:     # never a failed poll: the helper would stop listening
+                            c.execute("ROLLBACK TO wake_quiet")
+                            logging.getLogger("relay.tasks").exception("waking %s's quiet tasks failed", h)
+                        c.execute("RELEASE wake_quiet")
             except sqlite3.OperationalError as e:
                 from .hub import is_locked
                 if not is_locked(e):

@@ -7630,6 +7630,29 @@ function askBar() {
     measureAsk();
   }
   const sent = () => { ta.value = ""; fit(); askState.asNew = null; askState.pin = null; askState.lock = null; askState.closedOk = null; askState.split = null; askState.keepOne = null; keepAsk(); };
+  // the notebook's tasks and notes that hold these words: counted before a send and again after one that may have failed
+  const holding = (words) => { const w = String(words || "").trim(); if (!w || !NB) return 0;
+    return NB.cells.reduce((n, c) => n + (String(c.what || "").includes(w) ? 1 : 0) + (c.thread || []).filter((t) => String(t.text || "").includes(w)).length, 0); };
+  // a send the host answered 502-504 (BouncingMoon restarting, Dec 19) may or may not have arrived: the words stay in the
+  // box and Send waits; once BouncingMoon answers, the notebook is read again and the box says which. Any other failure
+  // says its own words, and the box keeps what was typed
+  async function failed(x, words, lab, before) {
+    if (![502, 503, 504].includes(x && x.status)) { err.textContent = (x && x.message) || "That wasn't sent. Try again."; return; }
+    err.textContent = "BouncingMoon is restarting. Checking whether that arrived…";
+    send.textContent = "Checking…";
+    let back = false;
+    for (const pause of [1500, 3000, 6000, 12000, 20000]) {
+      await nap(pause);
+      if (LAB !== lab) return;
+      try { back = (await fetch("/health", { cache: "no-store" })).ok; } catch {}
+      if (back) break;
+    }
+    if (!back) { err.textContent = "BouncingMoon is still restarting, so that may not have arrived. Your words are kept here: send them once it's back."; return; }
+    await refresh(true);
+    if (LAB !== lab) return;
+    if (holding(words) > before) { err.textContent = ""; sent(); paint(); done(send, "It arrived"); return; }
+    err.textContent = "That wasn't sent: BouncingMoon was restarting. Press Send to send it again.";
+  }
   // Split into N: each point goes to the agent as its own (ideas.py split): a claim becomes an idea with its own test, an
   // instruction a task. One task per point; the points are read here and by the hub, never by a model
   async function splitIt(sp) {
@@ -7667,12 +7690,13 @@ function askBar() {
     const named = /^@([\w.-]+)/.exec(ta.value.trim());      // @someone who left: say so, never send it to the lead instead
     if (named && !m.to) { err.textContent = `${named[1]} isn't in this notebook any more.`; ta.focus(); return; }
     if (closedHold(w, askState.closedOk)) { paint(); err.textContent = `${nm(w.c.by)}'s question closed. Press Send as a note to send the task back, or Cancel.`; return; }
+    const before = holding(m.what);
     if (hand) {                                // given to another agent with this note: the hub moves the task (talk.py)
       const lab = LAB, task = hand.task; sending(true);
       try {
         const x = await api("POST", `/tasks/${task}/reply`, { text: m.what, to: m.to });
         if (LAB === lab) { sent(); await refresh(true); paint(); showSent(hand.id); done(send, x && ["rerouted", "go", "approved"].includes(x.did) ? x.said : `Given to ${nm(m.to)}`, x && ["rerouted", "go", "approved"].includes(x.did)); }
-      } catch (x) { err.textContent = x.message || "That didn't work."; }
+      } catch (x) { await failed(x, m.what, lab, before); }
       finally { sending(false); }
       return;
     }
@@ -7683,7 +7707,7 @@ function askBar() {
         if (LAB === lab) { sent(); askState.thread = { to: w.c.by, at: Date.now() / 1000 }; if (ui.reply && ui.reply.id === w.c.id) ui.reply = null; await refresh(true); paint();
           const whole = r && ["rerouted", "go", "approved", "kept"].includes(r.did), cid = r && r.did === "rerouted" && r.task ? `t${r.task}` : w.c.id;
           showSent(cid); done(send, whole ? r.said : `Sent to ${nm(w.c.by)}`, whole); }
-      } catch (x) { err.textContent = x.message || "That didn't work."; }
+      } catch (x) { await failed(x, m.what, lab, before); }
       finally { sending(false); }
       return;
     }
@@ -7704,7 +7728,7 @@ function askBar() {
       if (LAB === lab) { sent(); askState.idea = null; askState.thread = r0.status ? null : { to, at: Date.now() / 1000 }; paint(); await refresh(true);
         if (x && x.did) { const cid = `t${x.task}`; showSent(cid); done(send, x.said, true); return; }   // "go ahead": the answer to what it asked
         const cid = x && x.task ? `t${x.task.id}` : null; showSent(cid); done(send, `Asked ${nm(to)}`); }
-    } catch (x) { err.textContent = x.message || "That didn't work."; }
+    } catch (x) { await failed(x, m.what, lab, before); }
     finally { sending(false); }
   }
   function sending(on) { send.disabled = on; send.textContent = on ? "Sending…" : sendLabel; send.setAttribute("aria-busy", String(on)); }
