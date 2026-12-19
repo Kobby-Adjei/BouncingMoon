@@ -1526,7 +1526,7 @@ def test_autopilot_off_nothing_moves_without_you_and_stop_everything_is_in_runti
     assert ".titlebox { flex: 1 1 330px; min-width: 0;" in html and ".menubar { display: flex; flex-wrap: nowrap;" in html
     assert '{ label: "Share…", icon: "share", about: NB.lab.shared ? "link on" : "", run: shareSheet }' in js and '"data-k": "share"' not in js
     # stopped: the bar holds only Resume, and held work is grey, not "needs you"
-    assert "if (lab.paused) return [stoppedItem(id)];" in js and '"Everything is stopped. Nothing is running or spending."' in js
+    assert "if (lab.paused) { const x = stoppedItem(id); return [{ ...x, since: needSince(x) }]; }" in js and '"Everything is stopped. Nothing is running or spending."' in js
     assert 'opts: isHead() ? [{ label: "Resume", primary: true, k: "resume", run: resume }] : null' in js
     assert '/^(Failed|Paused|Stopped|Stuck|Held):\\s*/' in js and "if (NB.lab.paused) return null;" in js
     assert "Each step, task handed from one agent to another, run and model choice waits for your approval." in js
