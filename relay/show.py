@@ -498,8 +498,9 @@ def validate(blocks) -> list:
 # an agent sends, so the app and the shared page draw it as they draw one (showChart, readonly.show_chart).
 RUN_CHARTS = 4                           # charts on one run's cell; the rest of its numbers stay in its table
 RUN_ARMS = 8                             # arms (columns) in one chart
-SHOW_RESULTS = ("Show results as a chart, a table or a metric with `show`, not as prose or a picture file nobody opens: the "
-                "hub already charts each run's METRIC lines on its cell, so show what those don't (runs side by side, a summary).")
+SHOW_RESULTS = ("When a result is numbers, show them with `show` (a chart, a table or a metric) instead of listing them in "
+                "prose, and keep `result` the answer in words. The hub already charts each run's METRIC lines on its cell, so "
+                "show what those don't: runs side by side, a summary.")
 
 
 def _label(v, n: int = 24) -> str:
@@ -507,14 +508,31 @@ def _label(v, n: int = 24) -> str:
     return v if len(v) <= n else v[:n - 1] + "…"
 
 
+def _labels(keys: list, n: int = 24) -> dict:
+    """A short label for each key, no two alike: a chart's columns are its labels, so two arms that start the same (or an
+    arm named like a missing one) must not fall into one column."""
+    out, used = {}, set()
+    for k in keys:
+        t, i = _label(k if k is not None else "no arm", n), 1
+        while t in used:
+            i += 1
+            t = _label(k if k is not None else "no arm", n - len(str(i)) - 1) + f" {i}"
+        used.add(t)
+        out[k] = t
+    return out
+
+
 def run_charts(rows: list, test: Optional[dict] = None, cap: int = RUN_CHARTS) -> list:
-    """The charts of one run's numbers, at most `cap`: rows are {name, value, seed, arm} in the order printed. The first value
-    per (arm, seed) stands, as the gates count it. Two or more arms: a strip, one column per arm and a dot per seed (the
-    declared test's baseline, then its arm, first). One arm, every value with its own seed: a strip with a column per
-    seed. Else a line in the order printed. One value alone is no chart: the run's table has it."""
+    """The charts of one run's numbers, at most `cap`: rows are {name, value, seed, arm, group?} in the order printed. The
+    first value per (arm, seed, group) stands, each read as the gates read it (hypotheses.seed_key, group_key). Two or more
+    arms: a strip, one column per arm and a dot per seed (the declared test's baseline, then its arm, first). One arm,
+    every value with its own seed: a strip with a column per seed. Else a line in the order printed. One value alone is no
+    chart: the run's table has it. What doesn't fit (arms past RUN_ARMS, points past each arm's share) is said under it."""
+    from .hypotheses import group_key, seed_key
+    arm_of = lambda m: " ".join(str(m.get("arm") or "").split()) or None
     by = {}
     for m in rows or []:
-        if m.get("name") and isinstance(m.get("value"), (int, float)):
+        if m.get("name") and isinstance(m.get("value"), (int, float)) and not isinstance(m.get("value"), bool):
             by.setdefault(m["name"], []).append(m)
     names = list(by)
     if test and test.get("metric") in by:
@@ -526,29 +544,44 @@ def run_charts(rows: list, test: Optional[dict] = None, cap: int = RUN_CHARTS) -
             break
         seen, ms = set(), []
         for m in by[name]:
-            k = (m.get("arm") or "", m.get("seed"))
-            if m.get("seed") is not None and k in seen:
+            sk = seed_key(m.get("seed"))
+            k = (arm_of(m), sk, group_key(m.get("group")))
+            if sk is not None and k in seen:
                 continue
             seen.add(k)
-            ms.append(m)
+            ms.append({**m, "arm": arm_of(m), "seed": sk})
         if len(ms) < 2:
             continue
         declared = bool(test and test.get("metric") == name)
-        arms = list(dict.fromkeys(m.get("arm") or "" for m in ms))
+        arms = list(dict.fromkeys(m["arm"] for m in ms))
         if declared:
             first = [a for a in (test.get("baseline"), test.get("arm")) if a in arms]
             arms = first + [a for a in arms if a not in first]
-        seeds = [m.get("seed") for m in ms]
+        seeds = [m["seed"] for m in ms]
+        cut = []
         if len(arms) > 1:
-            arms = arms[:RUN_ARMS]
-            pts = [[_label(m.get("arm") or "no arm"), m["value"]] for a in arms for m in ms if (m.get("arm") or "") == a][:POINTS_MAX]
+            if len(arms) > RUN_ARMS:
+                cut.append(f"{RUN_ARMS} of {len(arms)} arms")
+                arms = arms[:RUN_ARMS]
+            each, names_ = POINTS_MAX // len(arms), _labels(arms)
+            pts = []
+            for a in arms:
+                vs = [m["value"] for m in ms if m["arm"] == a]
+                if len(vs) > each and f"the first {each} values per arm" not in cut:
+                    cut.append(f"the first {each} values per arm")
+                pts += [[names_[a], v] for v in vs[:each]]
             b = {"type": "chart", "kind": "strip", "x_label": "arm", "series": [{"points": pts}]}
-        elif all(s is not None for s in seeds) and len(set(seeds)) == len(seeds) <= 24:
-            b = {"type": "chart", "kind": "strip", "x_label": "seed" + (f" · arm {_label(arms[0], 40)}" if arms[0] else ""),
-                 "series": [{"points": [[_label(m["seed"]), m["value"]] for m in ms]}]}
+        elif None not in seeds and len(set(seeds)) == len(seeds) <= 24:
+            names_ = _labels(seeds)
+            b = {"type": "chart", "kind": "strip", "x_label": "seed" + (f" · arm {_label(arms[0], 30)}" if arms[0] else ""),
+                 "series": [{"points": [[names_[m["seed"]], m["value"]] for m in ms]}]}
         else:
-            b = {"type": "chart", "kind": "line", "x_label": "in the order printed" + (f" · arm {_label(arms[0], 30)}" if arms[0] else ""),
+            if len(ms) > POINTS_MAX:
+                cut.append(f"the first {POINTS_MAX} values")
+            b = {"type": "chart", "kind": "line", "x_label": "in the order printed" + (f" · arm {_label(arms[0], 24)}" if arms[0] else ""),
                  "series": [{"points": [[i + 1, m["value"]] for i, m in enumerate(ms[:POINTS_MAX])]}]}
+        if cut:
+            b["x_label"] = _label(b["x_label"] + " · " + ", ".join(cut), LABEL_MAX)
         b["title"] = _label(name, 80) + ((", higher is better" if test.get("higher", True) else ", lower is better") if declared else "")
         try:
             out.append(block(b, 0))

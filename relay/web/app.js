@@ -1146,7 +1146,7 @@ const idea = (id) => NB && NB.ideas.find((x) => x.id === id);
 // ---- a big notebook's older cells come lean (relay/notebook.py lean()): without their long text, with a fingerprint of
 // it. What each cell seen whole said is kept here by that fingerprint, and a lean cell is filled from it only when the
 // fingerprints agree; else it is asked for whole before it is drawn. So no cell is ever drawn with old or missing text.
-const LEAN_F = ["code", "stdout", "stderr", "log", "result", "what", "claims", "report", "words", "narration"];
+const LEAN_F = ["code", "stdout", "stderr", "log", "result", "what", "claims", "report", "words", "narration", "charts"];
 const WHOLE = new Map();       // cell id -> { fp, f: its long text, v: each version's, by id }
 const leanPart = (x) => { const o = {}; for (const k of LEAN_F) if (k in x) o[k] = x[k]; return o; };
 function keepWhole(x) {
@@ -5077,7 +5077,7 @@ function runCharts(c) {
   const all = c.charts || [];
   if (!all.length) return null;
   const k = "rcharts-" + c.id, open = ui.open.has(k), extra = all.length - CHARTS_SHOWN;
-  const box = h("div", { class: "runcharts", "data-k": k }, ...(open ? all : all.slice(0, CHARTS_SHOWN)).map((b) => h("div", { class: "sb sb-chartbox" }, showChart(b))));
+  const box = h("div", { class: "runcharts", "data-k": k }, ...(open ? all : all.slice(0, CHARTS_SHOWN)).map((b) => h("div", { class: "sb sb-chartbox" }, showChart(b, { own: true }))));
   const more = extra > 0 ? h("button", { class: "link", type: "button", "data-k": k + "-more", "aria-expanded": String(open),
     onclick: () => { open ? ui.open.delete(k) : ui.open.add(k); draw(); } }, open ? "Fewer charts" : plural(extra, "more chart")) : null;
   return { box, more };
@@ -5633,7 +5633,7 @@ const RENDER = { task: taskCell, check: checkCell, idea: ideaCell, draft: draftI
 
 // ------------------------------------------------------------------ plots: drawn from the numbers the hub counted
 function ticks(lo, hi, want = 6) {
-  if (!(hi > lo)) { const pad = Math.abs(lo) * 0.1 || 1; lo -= pad; hi += pad; }
+  if (!(hi - lo > 1e-200)) { const pad = Math.abs(lo) > 1e-200 ? Math.abs(lo) * 0.1 : 1; lo -= pad; hi += pad; }     // a span too small to step through: padded
   const raw = (hi - lo) / (want - 1), mag = Math.pow(10, Math.floor(Math.log10(raw)));
   const step = [1, 2, 2.5, 5, 10].find((k) => k * mag >= raw) * mag;
   const min = Math.floor((lo - step * 0.25) / step) * step, max = Math.ceil((hi + step * 0.25) / step) * step;
@@ -6849,13 +6849,14 @@ function showChoices(c, x, b) {
       : can ? h("p", { class: "dim", text: `Your press goes to ${nm(c.by)} as the answer to this task.` }) : null);
 }
 // a small chart from an agent's numbers: strip (dots per series), bar (one bar per x, side by side per series), line
-function showChart(b) {
+function showChart(b, o = {}) {           // o.own: the hub's own chart of a run's numbers: ink dots, text at 13.5
+  const fs = o.own ? "13.5" : "11", ft = o.own ? "13.5" : "12", cw = o.own ? 8.5 : 7;
   const ser = b.series, all = ser.flatMap((x) => x.points.map((p) => p[1]));
   const lo = Math.min(...all, b.kind === "bar" ? 0 : Infinity), hi = Math.max(...all, b.kind === "bar" ? 0 : -Infinity);
   const ax = ticks(lo, hi === lo ? lo + 1 : hi);
   if (lo >= 0 && ax.min < 0) { ax.list = ax.list.filter((v) => v >= 0); ax.min = 0; }      // counts start at zero
   const X0 = 58, Y0 = 28, W = 368, H = 200, y = (v) => Y0 + H - (v - ax.min) / (ax.max - ax.min) * H;
-  const col = (k) => ["var(--s1)", "var(--s2)", "var(--green)", "var(--k)"][k % 4];
+  const col = (k) => o.own ? "var(--ink)" : ["var(--s1)", "var(--s2)", "var(--green)", "var(--k)"][k % 4];
   let marks = [], xl = [];
   if (b.kind === "line") {
     const xs = ser.flatMap((x) => x.points.map((p) => p[0])), x0 = Math.min(...xs), x1 = Math.max(...xs), px = (v) => X0 + (x1 === x0 ? W / 2 : (v - x0) / (x1 - x0) * W);
@@ -6874,19 +6875,19 @@ function showChart(b) {
       marks = ser.map((x, k) => s("g", { style: `fill:${col(k)}` }, ...x.points.map((p, j) => s("circle", { cx: (cx(cats.indexOf(String(p[0]))) + (ser.length > 1 ? (k - (ser.length - 1) / 2) * 10 : 0) + jit[j % jit.length]).toFixed(1), cy: y(p[1]).toFixed(1), r: "4" },
         s("title", { text: `${x.name ? x.name + ", " : ""}${p[0]}: ${p[1]}` })))));
     }
-    xl = cats.map((t, k) => s("text", { x: cx(k).toFixed(1), y: Y0 + H + 16, text: short(t, Math.max(4, Math.floor(bw / 7))) }));
+    xl = cats.map((t, k) => s("text", { x: cx(k).toFixed(1), y: Y0 + H + 16, text: short(t, Math.max(4, Math.floor(bw / cw))) }));
   }
   let lx = X0;                                 // the legend, each name after the last
   const names = ser.some((x) => x.name) && ser.length > 1 ? ser.map((x, k) => { const t = short(x.name || "", 22), at = lx; lx += 24 + t.length * 6.4;
     return s("g", null, s("rect", { x: at, y: 8, width: 10, height: 10, style: `fill:${col(k)}` }), s("text", { x: at + 14, y: 17, "font-size": "11", style: FILL_INK, text: t })); }) : null;
   const say = ser.map((x) => `${x.name || "values"}: ${x.points.length} points from ${num(Math.min(...x.points.map((p) => p[1])))} to ${num(Math.max(...x.points.map((p) => p[1])))}`).join(". ");
   return s("svg", { class: "plot sb-chart", viewBox: "0 0 440 268", role: "img", "aria-label": `${b.title ? b.title + ". " : ""}${say}.` },
-    b.title && !names ? s("text", { x: X0 + W / 2, y: 18, "font-size": "12", "text-anchor": "middle", style: FILL_INK, text: short(b.title, 60) }) : null, names,
+    b.title && !names ? s("text", { x: X0 + W / 2, y: 18, "font-size": ft, "text-anchor": "middle", style: FILL_INK, text: short(b.title, 60) }) : null, names,
     s("rect", { x: X0, y: Y0, width: W, height: H, style: `fill:var(--bg);${INK}`, "stroke-width": "0.9" }),
     s("g", { style: INK, "stroke-width": "0.9" }, ...ax.list.map((v) => s("line", { x1: X0 - 4, x2: X0, y1: y(v).toFixed(1), y2: y(v).toFixed(1) }))),
-    s("g", { "font-size": "11", style: FILL_INK, "text-anchor": "end" }, ...ax.list.map((v) => s("text", { x: X0 - 8, y: (y(v) + 4).toFixed(1), text: ax.fmt(v) }))),
-    s("g", { "font-size": "11", style: FILL_INK, "text-anchor": "middle" }, ...xl, b.x_label ? s("text", { x: X0 + W / 2, y: Y0 + H + 34, text: short(b.x_label, 50) }) : null),
-    b.y_label ? s("text", { x: 14, y: Y0 + H / 2, "font-size": "11", style: FILL_INK, "text-anchor": "middle", transform: `rotate(-90 14 ${Y0 + H / 2})`, text: short(b.y_label, 28) }) : null,
+    s("g", { "font-size": fs, style: FILL_INK, "text-anchor": "end" }, ...ax.list.map((v) => s("text", { x: X0 - 8, y: (y(v) + 4).toFixed(1), text: ax.fmt(v) }))),
+    s("g", { "font-size": fs, style: FILL_INK, "text-anchor": "middle" }, ...xl, b.x_label ? s("text", { x: X0 + W / 2, y: Y0 + H + 34, text: short(b.x_label, o.own ? 60 : 50) }) : null),
+    b.y_label ? s("text", { x: 14, y: Y0 + H / 2, "font-size": fs, style: FILL_INK, "text-anchor": "middle", transform: `rotate(-90 14 ${Y0 + H / 2})`, text: short(b.y_label, 28) }) : null,
     ...marks);
 }
 // pictures an agent shows when asked how something looks: a run's own picture (one of the notebook's files), or a grid or a

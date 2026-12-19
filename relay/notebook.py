@@ -49,7 +49,7 @@ TEXT_MAX = 12_000            # of one result, one output, one piece of code
 OPEN = ("waiting", "working")
 ZIP_MIN = 1400               # bytes of a read worth packing with gzip
 LEAN_KEEP = 150              # the newest cells a list read sends whole; older settled ones go lean (lean())
-LEAN = ("code", "stdout", "stderr", "log", "result", "what", "claims", "report", "words", "narration")   # what a lean cell leaves out
+LEAN = ("code", "stdout", "stderr", "log", "result", "what", "claims", "report", "words", "narration", "charts")   # what a lean cell leaves out
 HEAD = 120                   # characters of a lean cell's code, log, result and ask kept: their first line
 SETTLED = {"run": None, "datacheck": None, "experiment": ("done", "failed", "timed_out", "stopped", "declined"), "task": ("done",),
            "check": ("done",)}
@@ -531,7 +531,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
         seeds = lineage.seeds_of(c, r["id"])
         measured = {}
         if has("metrics"):
-            for m in c.execute("SELECT run, name, value, seed, arm FROM metrics WHERE lab=? ORDER BY id", (r["id"],)):
+            for m in c.execute("SELECT run, name, value, seed, arm, grp AS \"group\" FROM metrics WHERE lab=? ORDER BY id", (r["id"],)):
                 measured.setdefault(m["run"], []).append(dict(m))
         task_rows = {t["id"]: {"id": t["id"], "owner": t["owner"], "what": t["what"], "kind": t["kind"], "checks": t["checks"],
                                "idea": idea_of(t)} for t in rows}
@@ -1007,7 +1007,7 @@ def _strip(v: dict) -> dict:
     for k in LEAN:
         if k not in v:
             continue
-        if k == "claims":
+        if k in ("claims", "charts"):
             v[k] = []
         elif k == "report":
             v[k] = {}

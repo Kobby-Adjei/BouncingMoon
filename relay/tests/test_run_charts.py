@@ -48,7 +48,37 @@ def test_charts_hold_to_the_show_shape_and_a_name_that_reads_as_markup_is_left_t
     assert len(b["series"][0]["points"]) <= SHOW.POINTS_MAX and all(len(p[0]) <= 24 for p in b["series"][0]["points"])
     assert SHOW.run_charts(rows("<script>", "a", [1, 2]) + rows("<script>", "b", [3, 4])) == []
     arms = [m for k in range(12) for m in rows("acc", f"arm{k}", [k, k + 1])]
-    assert len({p[0] for p in SHOW.run_charts(arms)[0]["series"][0]["points"]}) == SHOW.RUN_ARMS
+    [b] = SHOW.run_charts(arms)
+    assert len({p[0] for p in b["series"][0]["points"]}) == SHOW.RUN_ARMS and b["x_label"] == "arm · 8 of 12 arms"
+
+
+def test_seeds_and_arms_are_read_as_the_gate_reads_them_and_groups_each_count():
+    ms = rows("ece", "anneal", [0.15, 0.14]) + [{"name": "ece", "value": 0.01, "seed": "1.0", "arm": " anneal "},
+                                                 {"name": "ece", "value": 0.02, "seed": " 0", "arm": "anneal"}] + rows("ece", "smooth", [0.2, 0.3])
+    [b] = SHOW.run_charts(ms, TEST)
+    assert sorted(p[1] for p in b["series"][0]["points"] if p[0] == "anneal") == [0.14, 0.15]    # "1.0" is seed 1: the first stands
+    g = [{"name": "acc", "value": v, "seed": "1", "arm": a, "group": grp} for a, v, grp in
+         (("x", 1, "rec1"), ("x", 2, "rec2"), ("y", 3, "rec1"), ("y", 4, "rec2"), ("x", 9, "rec1"))]
+    [b] = SHOW.run_charts(g)
+    assert sorted(b["series"][0]["points"]) == [["x", 1], ["x", 2], ["y", 3], ["y", 4]]     # one seed, two recordings each
+
+
+def test_every_arm_keeps_its_share_of_points_and_like_names_stay_apart():
+    [b] = SHOW.run_charts(rows("ece", "smooth", [0.1] * 200) + rows("ece", "anneal", [0.2] * 200), TEST)
+    pts = b["series"][0]["points"]
+    assert [p[0] for p in pts].count("smooth") == [p[0] for p in pts].count("anneal") == SHOW.POINTS_MAX // 2
+    assert b["x_label"] == "arm · the first 100 values per arm"
+    long = "a-very-long-arm-name-that-goes-on"
+    [b] = SHOW.run_charts(rows("m", long + "-1", [1, 2]) + rows("m", long + "-2", [3, 4]) + rows("m", None, [5, 6]) + rows("m", "no arm", [7, 8]))
+    cols = list(dict.fromkeys(p[0] for p in b["series"][0]["points"]))
+    assert len(cols) == 4 and len(set(cols)) == 4 and all(len(x) <= 24 for x in cols)
+
+
+def test_numbers_too_close_to_step_through_still_draw():
+    from relay import readonly
+    [b] = SHOW.run_charts(rows("tiny", "a", [1e-323, 2e-323]) + rows("tiny", "b", [1e-323, 2e-323]))
+    assert "<svg" in readonly.run_charts_html({"charts": [b]})
+    assert "<svg" in readonly.show_chart({**b, "series": [{"name": None, "points": [["a", 5.0], ["b", 5.0]]}]})
 
 
 # ------------------------------------------------------------------ on the notebook, the shared page and the prompts
@@ -71,6 +101,10 @@ def test_a_run_with_metric_lines_gets_charts_on_its_cell_and_one_without_gets_no
     token = c.post(f"/labs/{labx['id']}/share", headers=H(kobby)).json()["url"].rsplit("/l/", 1)[1]
     page = c.get(f"/l/{token}").text
     assert page.count("<div class=runcharts>") == 2 and "ece, lower is better" in page
+    from relay import notebook
+    lean = notebook.lean(nb(c, kobby, labx["id"]), keep=0)
+    leaned = {x["ref"]: x for x in lean["cells"] if x["kind"] in ("run", "experiment")}
+    assert leaned[measured["id"]]["charts"] == [] and leaned[measured["id"]]["lean"]          # a lean read leaves them out
 
 
 def test_agents_are_told_to_show_results_as_a_chart_table_or_metric(lab):

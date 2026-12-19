@@ -1041,8 +1041,8 @@ class Page:
 
 # ---------------------------------------------------------------- the plots, as the app draws them (web/app.js)
 def ticks(lo: float, hi: float, want: int = 6) -> dict:
-    if not hi > lo:
-        pad = abs(lo) * 0.1 or 1
+    if not hi - lo > 1e-200:                          # a span too small to step through: padded
+        pad = abs(lo) * 0.1 if abs(lo) > 1e-200 else 1
         lo, hi = lo - pad, hi + pad
     raw = (hi - lo) / (want - 1)
     mag = 10 ** math.floor(math.log10(raw))
@@ -1291,8 +1291,10 @@ def _numtxt(v) -> str:
     return esc(f"{float(f'{v:.4g}')}")
 
 
-def show_chart(b: dict) -> str:
-    """An agent's chart as the app draws it (showChart in app.js): strip, bar or line, from numbers only."""
+def show_chart(b: dict, own: bool = False) -> str:
+    """An agent's chart as the app draws it (showChart in app.js): strip, bar or line, from numbers only. own: the hub's own
+    chart of a run's numbers, in ink with its text at 13.5."""
+    fs, ft, cw = ("13.5", "13.5", 8.5) if own else ("11", "12", 7)
     ser = b["series"]
     vals = [p[1] for x in ser for p in x["points"]]
     lo, hi = min(vals + ([0] if b["kind"] == "bar" else [])), max(vals + ([0] if b["kind"] == "bar" else []))
@@ -1302,7 +1304,7 @@ def show_chart(b: dict) -> str:
         ax["min"] = 0
     X0, Y0, W, H = 58, 28, 368, 200
     y = lambda v: Y0 + H - (v - ax["min"]) / (ax["max"] - ax["min"]) * H
-    cols = ["var(--s1)", "var(--s2)", "var(--green)", "var(--k)"]
+    cols = ["var(--ink)"] * 4 if own else ["var(--s1)", "var(--s2)", "var(--green)", "var(--k)"]
     marks, xl = [], []
     if b["kind"] == "line":
         xs = [p[0] for x in ser for p in x["points"]]
@@ -1333,7 +1335,7 @@ def show_chart(b: dict) -> str:
                     off = (k - (len(ser) - 1) / 2) * 10 if len(ser) > 1 else 0
                     g.append(f"<circle cx='{cx(i) + off + jit:.1f}' cy='{y(p[1]):.1f}' r=4 />")
             marks.append(f"<g style='fill:{cols[k % 4]}'>" + "".join(g) + "</g>")
-        xl = [f"<text x='{cx(i):.1f}' y='{Y0 + H + 16}'>{esc(short(t, max(4, int(bw // 7))))}</text>" for i, t in enumerate(cats)]
+        xl = [f"<text x='{cx(i):.1f}' y='{Y0 + H + 16}'>{esc(short(t, max(4, int(bw // cw))))}</text>" for i, t in enumerate(cats)]
     named = len(ser) > 1 and any(x["name"] for x in ser)
     legend, lx = "", X0
     for k, x in enumerate(ser if named else []):
@@ -1343,13 +1345,13 @@ def show_chart(b: dict) -> str:
         lx += 24 + len(t) * 6.4
     say = ". ".join(f"{x['name'] or 'values'}: {len(x['points'])} points" for x in ser)
     return (f"<svg class='plot sb-chart' viewBox='0 0 440 268' role=img aria-label='{esc((b['title'] + '. ') if b['title'] else '')}{esc(say)}.'>"
-            + (f"<text x='{X0 + W / 2}' y=18 font-size=12 text-anchor=middle style='{FILL_INK}'>{esc(short(b['title'], 60))}</text>" if b["title"] and not named else "")
+            + (f"<text x='{X0 + W / 2}' y=18 font-size={ft} text-anchor=middle style='{FILL_INK}'>{esc(short(b['title'], 60))}</text>" if b["title"] and not named else "")
             + legend + f"<rect x='{X0}' y='{Y0}' width='{W}' height='{H}' style='fill:var(--bg);{INK}' stroke-width=0.9 />"
             + f"<g style='{INK}' stroke-width=0.9>" + "".join(f"<line x1='{X0 - 4}' x2='{X0}' y1='{y(v):.1f}' y2='{y(v):.1f}' />" for v in ax["list"]) + "</g>"
-            + f"<g font-size=11 style='{FILL_INK}' text-anchor=end>" + "".join(f"<text x='{X0 - 8}' y='{y(v) + 4:.1f}'>{esc(ax['fmt'](v))}</text>" for v in ax["list"]) + "</g>"
-            + f"<g font-size=11 style='{FILL_INK}' text-anchor=middle>" + "".join(xl)
-            + (f"<text x='{X0 + W / 2}' y='{Y0 + H + 34}'>{esc(short(b['x_label'], 50))}</text>" if b.get("x_label") else "") + "</g>"
-            + (f"<text x=14 y='{Y0 + H / 2}' font-size=11 style='{FILL_INK}' text-anchor=middle transform='rotate(-90 14 {Y0 + H / 2})'>{esc(short(b['y_label'], 28))}</text>" if b.get("y_label") else "")
+            + f"<g font-size={fs} style='{FILL_INK}' text-anchor=end>" + "".join(f"<text x='{X0 - 8}' y='{y(v) + 4:.1f}'>{esc(ax['fmt'](v))}</text>" for v in ax["list"]) + "</g>"
+            + f"<g font-size={fs} style='{FILL_INK}' text-anchor=middle>" + "".join(xl)
+            + (f"<text x='{X0 + W / 2}' y='{Y0 + H + 34}'>{esc(short(b['x_label'], 60 if own else 50))}</text>" if b.get("x_label") else "") + "</g>"
+            + (f"<text x=14 y='{Y0 + H / 2}' font-size={fs} style='{FILL_INK}' text-anchor=middle transform='rotate(-90 14 {Y0 + H / 2})'>{esc(short(b['y_label'], 28))}</text>" if b.get("y_label") else "")
             + "".join(marks) + "</svg>")
 
 
@@ -1513,8 +1515,13 @@ def show_scatter(b: dict) -> str:
 
 def run_charts_html(c: dict) -> str:
     """The hub's own charts of a run's METRIC lines (show.run_charts), as the app draws them, all of them: nothing here opens."""
-    return ("<div class=runcharts>" + "".join(f"<div class='sb sb-chartbox'>{show_chart(b)}</div>" for b in c["charts"]) + "</div>"
-            if c.get("charts") else "")
+    out = []
+    for b in c.get("charts") or []:
+        try:
+            out.append(f"<div class='sb sb-chartbox'>{show_chart(b, own=True)}</div>")
+        except (ValueError, ArithmeticError, KeyError, TypeError):    # one chart that can't be drawn never takes the page down
+            continue
+    return "<div class=runcharts>" + "".join(out) + "</div>" if out else ""
 
 
 def show_block(b: dict, page=None) -> str:
