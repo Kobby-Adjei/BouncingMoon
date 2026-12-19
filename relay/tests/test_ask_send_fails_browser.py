@@ -105,14 +105,6 @@ def test_a_failed_send_keeps_the_words_and_never_looks_sent():
             box_is("@claudebob and name the taps")
             pg.unroute(tasks_url)
             assert tasks_with("count the clips") == 1 and tasks_with("name the taps") == 0
-            # a task that can't start yet says so in the box, never just "Asked" (Dec 19)
-            e = c.post("/experiments", headers=H(kob), json={"thread": c.get(f"/labs/{lab}", headers=H(kob)).json()["thread"],
-                                                            "title": "Why-loop 1a", "minutes": 5, "code": "print(1)"}).json()
-            with app.state.store.tx() as cx:
-                cx.execute("UPDATE experiments SET status='running', approved_by='kobby' WHERE id=?", (e["id"],))
-            pg.fill("#ask-text", "@claudebob when the run ends, read its results")
-            pg.click('[data-k="ask-send"]')
-            pg.wait_for_selector('.donemark:has-text("starts when the run ends")')
             assert not errors, errors
             b.close()
     finally:

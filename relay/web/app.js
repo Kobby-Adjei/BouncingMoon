@@ -7704,8 +7704,7 @@ function askBar() {
       const x = await api("POST", `/labs/${enc(lab)}/tasks`, { to, what: m.what, ...(askState.idea ? { hypothesis: askState.idea } : {}) });
       if (LAB === lab) { sent(typed); askState.idea = null; askState.thread = r0.status ? null : { to, at: Date.now() / 1000 }; paint(); await refresh(true);
         if (x && x.did) { const cid = `t${x.task}`; showSent(cid); done(send, x.said, true); return; }   // "go ahead": the answer to what it asked
-        // it can't start yet (it waits for a run to end, the head's OK, or a Go): the hub's own sentence says so
-        const cid = x && x.task ? `t${x.task.id}` : null; showSent(cid); if (x && x.waits && x.said) done(send, x.said, true); else done(send, `Asked ${nm(to)}`); }
+        const cid = x && x.task ? `t${x.task.id}` : null; showSent(cid); done(send, `Asked ${nm(to)}`); }
     } catch (x) { err.textContent = x.message || "That didn't work."; }
     finally { sending(false); }
   }

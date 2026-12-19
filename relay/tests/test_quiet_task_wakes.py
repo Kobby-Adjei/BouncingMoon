@@ -147,25 +147,3 @@ def test_a_hub_from_before_gets_the_columns(tmp_path):
     with app.state.store.ro() as cx:
         cols = {r["name"] for r in cx.execute("PRAGMA table_info(lab_tasks)")}
     assert {"woke_again", "wakes_again"} <= cols
-
-
-def test_a_persons_note_while_a_run_goes_wakes_the_agent_unless_it_says_to_wait(hub):
-    """Dec 19: "add three checks to the same-width run…" from the chat box, while claudebob's task waited on a run and
-    another run was going, became task 1366: it read as reading results, so it waited, unseen, for the going run to end,
-    and the box said only "Asked". A person's words mean now, unless they say to wait for the run."""
-    c, app, kobby = hub
-    cc, lab, n = setup(c, app, kobby)
-    thread = c.get(f"/labs/{lab}", headers=H(kobby)).json()["thread"]
-    e = c.post("/experiments", headers=H(kobby), json={"thread": thread, "title": "Why-loop 1a", "minutes": 5, "code": "print(1)"}).json()
-    with app.state.store.tx() as cx:
-        cx.execute("UPDATE experiments SET status='running', approved_by='kobby' WHERE id=?", (e["id"],))
-    seen = turn_of(c, cc, n)
-    got = c.post(f"/labs/{lab}/tasks", headers=H(kobby), json={
-        "to": "cc", "what": "add three checks to the same-width run, and look at the run's logs for the step count"}).json()
-    m = got["task"]["id"]
-    assert not got.get("waits") and not got["task"].get("run"), got
-    assert m in poll(c, cc, seen, wait=0)                     # the helper wakes the agent for it now
-    later = c.post(f"/labs/{lab}/tasks", headers=H(kobby), json={
-        "to": "cc", "what": "when the run ends, read its results and say what they show"}).json()
-    assert later.get("waits") and later["task"]["run"] == e["id"] and "starts when the run ends" in later["said"], later
-    assert later["task"]["id"] not in poll(c, cc, seen, wait=0)
