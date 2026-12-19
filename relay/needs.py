@@ -33,6 +33,7 @@ from .hypotheses import not_tested
 log = logging.getLogger("relay.needs")
 
 KINDS = ("approval", "limit", "question", "task", "stuck", "verdict", "disagree", "night", "spend", "join", "offer", "note")
+SETUP = ("key", "machine", "hub_address", "helper_old")    # problems that are a state with no time of their own
 SPEND_AT = (50, 90)       # percent of a notebook's AI budget: on autopilot, its head is told as spending passes each
 OFF_UNLESS_ASKED = ("night",)
 OPEN = ("approval", "limit", "question", "task", "stuck", "join", "offer", "note")      # what waits for the person to act: the count the app shows
@@ -59,6 +60,11 @@ CREATE TABLE IF NOT EXISTS lab_visits(handle TEXT NOT NULL, lab TEXT NOT NULL, a
 CREATE TABLE IF NOT EXISTS needs_pushed(id INTEGER PRIMARY KEY AUTOINCREMENT, handle TEXT NOT NULL, at REAL NOT NULL, kind TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS needs_pushed_by ON needs_pushed(handle, at);
 """
+
+
+def setup_key(lab: str, q: dict) -> str:
+    """One setup problem, the same each read while it lasts (the app builds the same key, relay/web/app.js setupKey)."""
+    return f"setup:{lab}:{q['kind']}:{q.get('who') or ''}:{q.get('fix') or ''}"
 
 
 def gist(text: Optional[str], n: int = 7) -> str:
@@ -197,6 +203,8 @@ class Needs:
             elif q["kind"] in ("budget", "cloud_limit") and head:
                 cap = x["budget"] if q["kind"] == "budget" else x["cloud_limit"]
                 out.append(it("limit", f"limit:{r['id']}:{q['kind']}:{cap}", fix=q["kind"], limit=q["kind"], cap=cap))
+            elif q["kind"] in SETUP:              # a state with no start of its own: kept so the hub knows when it first saw it
+                out.append(it("setup", setup_key(r["id"], q)))
             elif q["kind"] == "stuck":
                 t = tasks.get(q["task"])
                 if t is not None and (whose(t["giver"]) or r["head"]) == p:
@@ -207,13 +215,12 @@ class Needs:
             from .chain import limit_reached
             ch = limit_reached(c, r, now)
             if ch:
-                out.append(it("limit", f"chain:{r['id']}:{ch['kind']}:{ch['started']}", fix="chain", limit="chain_" + ch["kind"], chain=ch,
-                              at=ch["started"] + ch["hours"] * 3600 if ch["kind"] == "time" else None))   # its hours ran out then
+                out.append(it("limit", f"chain:{r['id']}:{ch['kind']}:{ch['started']}", fix="chain", limit="chain_" + ch["kind"], chain=ch))
         if head and not col(r, "paused"):           # autopilot off: a step's first task, or a hand-off, waits for their OK (loop.py);
                                                     # stopped everything: nothing to OK until Resume, so none of it needs them
             for t in tasks.values():
                 if col(t, "held") and t["status"] in ("waiting", "working"):
-                    out.append(it("approval", f"held:{t['id']}", cell=f"t{t['id']}", at=t["created"], actor=t["giver"] if t["giver"] in agents else None,
+                    out.append(it("approval", f"held:{t['id']}", cell=f"t{t['id']}", at=t["touched"] or t["created"], actor=t["giver"] if t["giver"] in agents else None,
                                   held=t["held"], who=name(t["giver"]) if t["giver"] in agents else None, to=name(t["owner"]), what=t["what"]))
 
         for t in tasks.values():                    # given to them, and waiting for them
@@ -414,23 +421,34 @@ class Needs:
         they left (left) has quiet: true: it is still listed, never dropped, but the app groups it and doesn't count it.
         Each has at: since when it has waited (the small time on its row in the app).
         Someone asking to join or offering a machine is a person waiting: never quiet."""
+        return self.open_and_since(p, here)[0]
+
+    def open_and_since(self, p: str, here: Optional[str] = None):
+        """open_for, and when the hub first saw each setup row of theirs (setup_key: at), for the app's times."""
         if here:
             self.visited(p, here)
         groups, quiet = {}, set()
         with self.hub.store.ro() as c:
             c.execute("BEGIN")
             if not self.is_person(c, p):
-                return []
+                return [], {}
             now = self.hub.now()
             first_seen = {s["key"]: s["at"] for s in c.execute("SELECT key, at FROM needs_seen WHERE handle=? AND gone IS NULL", (p,))}
+            since = {}                               # the notebook's setup rows (no key, no computer): when the hub first saw each
             for r in self.labs_of(c, p):
                 if self.left(c, r, p, here, now):
                     quiet.add(r["id"])
                 if r["paused"]:
-                    if r["head"] == p:                   # stopped then: the switch writes the notebook's time (loop.py)
-                        groups[f"resume:{r['id']}"] = [(r, {"kind": "resume", "lab": r["id"], "cell": None, "fix": None, "at": r["updated"]})]
+                    if r["head"] == p:                   # stopped when Stop everything said so (loop.py)
+                        ev = c.execute("SELECT MAX(at) FROM lab_events WHERE lab=? AND kind='settings' AND text LIKE '% stopped everything:%'",
+                                       (r["id"],)).fetchone()[0]
+                        groups[f"resume:{r['id']}"] = [(r, {"kind": "resume", "lab": r["id"], "cell": None, "fix": None, "at": ev})]
                     continue
-                items = [x for x in self.collect(c, r, p) if x["kind"] in OPEN]
+                items = self.collect(c, r, p)
+                for x in items:
+                    if x["kind"] == "setup" and first_seen.get(x["key"]):
+                        since[x["key"]] = first_seen[x["key"]]
+                items = [x for x in items if x["kind"] in OPEN]
                 fetchok = getattr(self.hub, "fetchok", None)
                 if fetchok:
                     for ask in fetchok.open_for(c, p, r["id"]):
@@ -448,7 +466,7 @@ class Needs:
             out.append({"id": key, "kind": x["kind"], "lab": r["id"], "name": r["name"], "cell": x["cell"], "fix": x["fix"], "n": len(xs),
                         "text": self.group_line(x, len(xs)) if len(xs) > 1 else self.line(x, {}), "url": self.url(x), "at": at,
                         "quiet": r["id"] in quiet and x["kind"] not in ("join", "offer")})
-        return out
+        return out, since
 
     # ------------------------------------------------------------ telling people
     def dirty(self, lab_id: str) -> None:
@@ -589,7 +607,7 @@ def mount(app, hub, needs: Needs) -> None:
         open. What waits in notebooks you left (Needs.left) comes apart, as `quiet`: listed, not counted."""
         if me["role"] != "human":
             return {"count": 0, "items": []}
-        items = needs.open_for(me["handle"], here=here)
+        items, since = needs.open_and_since(me["handle"], here=here)
         now_, later = [x for x in items if not x.get("quiet")], [x for x in items if x.get("quiet")]
         by_lab, quiet_by_lab = {}, {}
         for x in now_:
@@ -597,7 +615,7 @@ def mount(app, hub, needs: Needs) -> None:
         for x in later:
             quiet_by_lab[x["lab"]] = quiet_by_lab.get(x["lab"], 0) + 1
         return {"count": len(now_), "by_lab": by_lab, "items": now_[:50], "quiet_by_lab": quiet_by_lab,
-                "quiet": {"count": len(later), "labs": len(quiet_by_lab), "items": later[:50]}}
+                "quiet": {"count": len(later), "labs": len(quiet_by_lab), "items": later[:50]}, "since": since}
 
     @app.get("/push/key")
     def push_key():

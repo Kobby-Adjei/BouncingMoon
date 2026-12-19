@@ -152,6 +152,20 @@ def test_each_thing_that_needs_you_says_since_when_it_has_waited(w):
     assert first == pytest.approx(seen)
     time.sleep(0.05)
     assert at()["limit"] == first
+    # a setup row in the notebook (no computer chosen, no key) has no time of its own: when the hub first saw it, by its key
+    lab = w.c.get(f"/labs/{w.lab['id']}", headers=H(w.t["kobby"])).json()
+    machine = next(p for p in lab["problems"] if p["kind"] == "machine")
+    since = w.c.get("/me/needs", headers=H(w.t["kobby"])).json()["since"]
+    key = N.setup_key(w.lab["id"], machine)
+    with w.app.state.store.ro() as db:
+        seen = db.execute("SELECT at FROM needs_seen WHERE handle='kobby' AND key=?", (key,)).fetchone()["at"]
+    assert since[key] == pytest.approx(seen)
+    # stopped everything: the head's Resume waited since the Stop, not since the notebook's last edit
+    assert w.c.put(f"/labs/{w.lab['id']}/paused", headers=H(w.t["kobby"]), json={"paused": True}).status_code == 200
+    with w.app.state.store.tx() as db:
+        db.execute("UPDATE lab_events SET at=? WHERE lab=? AND text LIKE '% stopped everything:%'", (then - 3600, w.lab["id"]))
+    assert w.c.put(f"/labs/{w.lab['id']}", headers=H(w.t["kobby"]), json={"budget": 3}).status_code == 200
+    assert at()["resume"] == pytest.approx(then - 3600)
 
 
 def test_a_run_that_calls_models_says_its_cap():

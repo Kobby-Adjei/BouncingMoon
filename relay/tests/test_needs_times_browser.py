@@ -36,6 +36,7 @@ def test_needs_you_rows_say_since_when_they_waited_and_keep_it_current():
     with app.state.store.tx() as db:
         db.execute("UPDATE task_notes SET at=? WHERE task=?", (now - 4 * 60 - 5, q))
         db.execute("UPDATE experiments SET created=? WHERE id=?", (now - 30 * 3600, run))
+    app.state.needs.flush()                          # the hub reads the notebook: setup rows (no computer) get a first-seen time
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
@@ -69,6 +70,8 @@ def test_needs_you_rows_say_since_when_they_waited_and_keep_it_current():
                 assert (ask.get_attribute("title") or "").startswith("Waiting since ")
                 run_row = pg.locator('#c-next .nrow[data-need="approve"] time.since')
                 assert re.fullmatch(r"yesterday|[A-Z][a-z]{2} \d{1,2}", run_row.text_content()), run_row.text_content()
+                setup = pg.locator('#c-next .nrow[data-need="machine"] time.since')      # no computer chosen: since the hub saw it
+                assert setup.text_content() == "now"
                 look = pg.locator("#c-next .nrow time.since").first.evaluate(
                     "e => { const s = getComputedStyle(e); return [parseFloat(s.fontSize), s.color, getComputedStyle(e.closest('.nrow')).color] }")
                 assert look[0] >= 13.5 and look[1] != look[2]          # small and grey, never below 13.5px

@@ -754,7 +754,8 @@ class Labs:
             if len(ps) >= REPEAT_AFTER:
                 at = out.index(ps[0])
                 out[:] = [p for p in out if not any(p is q for q in ps)]
-                out.insert(at, {"kind": "repeat", "who": h, "task": ps[-1]["task"], "tasks": [p["task"] for p in ps], "fix": "open_task", "at": ps[-1].get("at"),
+                out.insert(at, {"kind": "repeat", "who": h, "task": ps[-1]["task"], "tasks": [p["task"] for p in ps], "fix": "open_task",
+                                "at": min((p["at"] for p in ps if p.get("at")), default=None),      # stuck since the first of them
                                 "text": f"{name(h)} got stuck {len(ps)} times. Latest: {ps[-1]['_why']}"})
         for p in out:
             p.pop("_why", None)

@@ -7944,7 +7944,8 @@ function liveLines(box) {
   const upd = (r) => r.update && (r.lines || r.update.say.trim() !== r.text.trim());       // more to read than the line
   const brief = (r) => h("div", { class: "lv s-goal lvbrief" + (full && upd(r) ? " open" : ""), "data-line": "goal" },
     r.need ? h("span", { class: "lvdot", "aria-hidden": "true" }) : null,
-    h("span", { class: "lvgo lvline" }, r.need ? h("b", { class: "lvgoal", text: "Waits on you:" }) : null, h("span", { class: "lvt", title: r.text, text: r.text })),
+    h("span", { class: "lvgo lvline" }, r.need ? h("b", { class: "lvgoal", text: "Waits on you:" }) : null, h("span", { class: "lvt", title: r.text, text: r.text }),
+      r.need ? sinceMark(r.need.at, "lvwhen") : null),
     r.need && r.need.go ? h("button", { class: "link lvto", type: "button", "data-k": "live-go-need", onclick: r.need.go }, "Go to it") : null,
     r.need && r.need.main ? h("button", { class: "btn small primary", type: "button", "data-dock-need": "", "data-k": "live-" + r.need.main.k, title: r.need.text, "aria-label": `${r.need.main.label}: ${r.need.text}`,
       onclick: r.need.main.run }, r.need.approve ? [IC.check(), r.need.main.label] : r.need.main.label) : null,
@@ -8245,7 +8246,7 @@ function holdItem(c, id, can) {
   const more = NB.cells.filter((k) => holds(k) && k.step === c.step && k.id !== c.id).length;
   const change = () => { ui.change = { id: c.id, text: c.what }; jump(c.id); draw(); };
   const head = can && isHead();
-  return { why: holdWords(c), k: "held", at: c.chore ? null : c.id, step, task, since: c.time,      // a lead's coordinating task is folded: the bar is its place
+  return { why: holdWords(c), k: "held", at: c.chore ? null : c.id, step, task, since: c.held_at || c.time,      // a lead's coordinating task is folded: the bar is its place
     opts: head && !NB.lab.paused ? [{ label: c.hold === "step" ? "Start the next step" : "Let it start", primary: true, k: step ? "go" : "ok", run: ok(false) }] : null,
     label: head ? (fix ? "Change it" : step ? "Stop" : "Not now") : null, run: head ? (fix ? change : no) : null,
     alt: head ? (fix ? [{ label: "Stop", k: "stop", run: no }] : !step && more ? [{ label: "OK the rest of this step", k: "rest", run: ok(true) }] : null) : null };
@@ -8278,6 +8279,8 @@ function holdActs(c) {
     h("button", { class: "link", type: "button", "data-k": `hold-words-${c.id}`, onclick: x.run }, x.label),
     ...[].concat(x.alt || []).map((a) => h("button", { class: "link", type: "button", "data-k": `hold-${a.k}-${c.id}`, onclick: a.run }, a.label)));
 }
+// a setup problem (no key, no computer): the hub's name for it, whose first-seen time /me/needs gives (relay/needs.py setup_key)
+const setupKey = (lab, p) => `setup:${lab}:${p.kind}:${p.who || ""}:${p.fix || ""}`;
 // a row with no time of its own in the notebook: the hub's for the same thing in /me/needs (its cell, or a limit, or Stop)
 function needSince(x) {
   const mine = [...NEEDS.items || [], ...(NEEDS.quiet && NEEDS.quiet.items) || []].filter((n) => n.lab === LAB);
@@ -8414,7 +8417,8 @@ function nextSteps() {
         out[out.length - 1].alt = [{ label: "Choose…", k: "choose-pc", run: runtimeSheet }]; }
       else add(p.text, isHead() ? "Choose computer" : null, isHead() ? runtimeSheet : null, "machine"); }
     else if (p.kind === "machine") p.fix === "modal_key" || p.fix === "hf_key" || p.fix === "lambda_key" ? add(p.text, "Add it in Keys", () => openKeys({ hf_key: "huggingface", lambda_key: "lambda" }[p.fix] || "modal", true), "machine") : add(p.text, "Connect", runtimeSheet, "machine");
-  } finally { for (const x of out.slice(n0)) if (x.since == null && p.at) x.since = p.at; } }
+  } finally { const at = p.cause === "net" && stuckBy.get("net") ? Math.min(...stuckBy.get("net").map((q) => q.at || Infinity)) : p.at || (NEEDS.since || {})[setupKey(id, p)];
+    for (const x of out.slice(n0)) if (x.since == null && at && at !== Infinity) x.since = at; } }
   // nothing is moving in this step: the one thing the old notice bar said that nothing else here does
   for (const p of lab.problems) if (p.kind === "idle") add(p.text, p.fix === "run_step" ? "Run this step" : "Ask an agent", p.fix === "run_step" ? () => runStep(id) : () => askAgent(), "idle");
   for (const c of NB.cells) if (c.kind === "signoff" && c.yours) out.push({ why: `${c.step_name} is done and waits for your OK to move on.`, k: "signoff", at: c.id, since: c.time });
