@@ -1380,6 +1380,10 @@ table.t.rtab .num { font-family: var(--sans); font-variant-numeric: tabular-nums
 .rlinks { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 8px; font-size: 13.5px; }
 .rlinks .link { font-size: 13.5px; color: var(--ink); text-decoration: underline; text-underline-offset: 2px; }
 .runopen { margin-top: 8px; }
+/* the hub's own charts of a run's numbers: side by side across the cell, each as wide as an agent's chart */
+.runcharts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); gap: 10px 24px; margin-top: 10px; }
+.runcharts .plot { max-width: 560px; }
+.said .runcharts { margin-left: 12px; }
 
 /* Ask or tell: the box at the bottom, kept in view while the notebook scrolls */
 .askbar { position: sticky; bottom: 0; z-index: 3; display: flex; margin-top: 26px; padding: 10px 0 12px; background: linear-gradient(to bottom, transparent, var(--bg) 14px); }
