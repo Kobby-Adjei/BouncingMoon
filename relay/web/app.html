@@ -483,7 +483,7 @@ a.chk { text-decoration: none; }
 .hiddencell > .cbody > :not(.ctools):not(.hiddenline):not(.confirm) { opacity: .5; }
 .hiddencell > .gut { opacity: .5; }
 .hiddenline { margin: 0 0 6px 12px; font-size: 13px; color: var(--ink2); }
-/* your private note on a cell: grey, plain, under the cell's words; no colour, no pill */
+/* your private note on a cell: grey and plain, under the cell's words */
 .pnote { display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; width: calc(100% - 12px); box-sizing: border-box; margin: 4px 0 2px 12px; padding: 2px 12px 2px 0; border: 0; background: none; font: 13.5px/1.5 var(--sans, inherit); color: var(--ink2); text-align: left; cursor: text; white-space: pre-wrap; overflow-wrap: anywhere; }
 button.pnote:hover .pn-text { text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
 .pnote.flush { margin-left: 0; width: 100%; }
@@ -491,6 +491,7 @@ button.pnote:hover .pn-text { text-decoration: underline; text-decoration-color:
 .pnote .pn-at { margin-left: 4px; white-space: nowrap; }
 .pnote.editing { display: grid; -webkit-line-clamp: unset; overflow: visible; white-space: normal; gap: 6px; align-items: start; padding: 4px 0 6px; cursor: auto; }
 .pnote.editing textarea { width: 100%; min-height: 3.2em; resize: vertical; box-sizing: border-box; padding: 6px 8px; border: 1px solid var(--edge); border-radius: 4px; background: var(--bg); color: var(--ink); font: 15px/1.45 var(--sans, inherit); }
+@media (max-width: 760px) { .pnote.editing textarea { font-size: 16px; } }
 .pnote.editing .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .pnote.editing .hint { font-size: 13.5px; color: var(--ink2); }
 .hiddennote { margin: 14px 0 0 64px; font-size: 13.5px; color: var(--ink2); }

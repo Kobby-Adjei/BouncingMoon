@@ -829,7 +829,7 @@ def test_nothing_pops_up_unasked():
                  'toast("Deleted")', 'toast(`Made ', 'toast(`Asked ', '"This run waits for your OK."'):
         assert gone not in js, gone
     # toasts left: errors, Undo, and why nothing happened (96 before, every success among them)
-    assert js.count("toast(") <= 60, js.count("toast(")      # +1: an idea field that failed to save (it saves quietly now); +1: a copy the browser refused
+    assert js.count("toast(") <= 61, js.count("toast(")      # +1: your private notes not loaded yet (editing then would hide what is saved); +1: an idea field that failed to save (it saves quietly now); +1: a copy the browser refused
     assert "const PUSH_EVERY = 7 * 86400000" in js.replace("askedKey = \"relay-push-asked\", ", "const ")
     assert "if (ui.pushAsk !== true || !NEEDS.count) return null;" in js and "needsSeen !== null && NEEDS.count > needsSeen" in js
     assert "if (document.activeElement === document.body) ta.focus();" not in js

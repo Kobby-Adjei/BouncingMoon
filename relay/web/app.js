@@ -1113,8 +1113,8 @@ function signOut(message, was = KEY) {
   signin(message);
 }
 // writing in a cell on a phone: the Ask box and the jump pill step aside, so the keyboard and the cell have the room
-document.addEventListener("focusin", (e) => { const t = e.target; document.documentElement.classList.toggle("celledit", !!(t && t.closest && t.closest(".cell.draft, .cell .box.focus, .cell .confirm, .treplyform") && !t.closest(".askbar"))); });
-document.addEventListener("focusout", () => setTimeout(() => { const t = document.activeElement; if (!t || !t.closest || !t.closest(".cell.draft, .cell .box.focus, .cell .confirm, .treplyform")) document.documentElement.classList.remove("celledit"); }, 0));
+document.addEventListener("focusin", (e) => { const t = e.target; document.documentElement.classList.toggle("celledit", !!(t && t.closest && t.closest(".cell.draft, .cell .box.focus, .cell .confirm, .cell .pnote.editing, .treplyform") && !t.closest(".askbar"))); });
+document.addEventListener("focusout", () => setTimeout(() => { const t = document.activeElement; if (!t || !t.closest || !t.closest(".cell.draft, .cell .box.focus, .cell .confirm, .cell .pnote.editing, .treplyform")) document.documentElement.classList.remove("celledit"); }, 0));
 // a code or text draft changed in another tab: this tab shows it too, unless you're typing in one here
 addEventListener("storage", (e) => {
   if (!LAB || e.key !== draftKey(LAB)) return;
@@ -1373,8 +1373,8 @@ function openReportAt({ id, at }) {
 }
 async function openNotebook(id) {
   stopLive();
-  nbSeq++; LAB = id; NB = null; pnReset(); lastJson = ""; WHOLE.clear(); wholeTried.clear(); wholeAsk = null; ui.winLab = null; nbState = ""; askedFor = null; again = false; ui.drafts = []; ui.said = {}; ui.editing = null; ui.editBrief = null; ui.reply = null; ui.find = ""; ui.fileFilter = ""; ui.data = []; ui.showHidden = false; ui.confirm = null; ui.sel = null; ui.ver = {};
-  ui.activityPerson = "";
+  nbSeq++; LAB = id; NB = null; lastJson = ""; WHOLE.clear(); wholeTried.clear(); wholeAsk = null; ui.winLab = null; nbState = ""; askedFor = null; again = false; ui.drafts = []; ui.said = {}; ui.editing = null; ui.editBrief = null; ui.reply = null; ui.find = ""; ui.fileFilter = ""; ui.data = []; ui.showHidden = false; ui.confirm = null; ui.sel = null; ui.ver = {};
+  ui.activityPerson = ""; pnReset();
   restoreDrafts(); restoreNoteEdit(); sinceFrom(id); ui.trace = null;
   loadFiles(id);
   fill(app, shell(ICON.load("Opening notebook…", "boot notebook-load")));
@@ -1412,9 +1412,9 @@ async function refresh(force, woke) {
     fillLean(got);
     if (force || json !== lastJson) { if (json !== lastJson) lastChange = Date.now(); NB = got; lastJson = json; store.last(id); draw(force ? undefined : { live: true }); if (force) showViewer();
       loadQuestions(id);                       // Your questions: an answer may have come with this change
-      loadPnotes(id);                          // your private notes on its cells: one read, yours alone
       if (ui.side === "files" || atLastStep()) loadFiles(id); if (ui.side === "activity" && ui.acts) { ui.acts.lab = null; } }      // something changed: Files and Activity again
     else if (pendingDraw) draw({ live: true });
+    loadPnotes(id);                            // your private notes on its cells: one read, yours alone (it tries again on the next read if it failed)
   } catch (x) {
     if (id !== LAB || seq !== nbSeq || x.status === 401) return;
     if (!NB) {                                // it never opened: say so, and offer the others
@@ -2917,7 +2917,9 @@ document.addEventListener("selectionchange", () => {
   const s = document.getSelection(), n = s && s.rangeCount ? s.getRangeAt(0).commonAncestorContainer : null;
   const at = n && (n.nodeType === 1 ? n : n.parentElement), c = at && at.closest && at.closest("section.cell[data-cell]");
   const text = s ? String(s).trim() : "";
-  const can = !!(c && text && NB && isPerson() && NB.me.member && othersIn().length && !at.closest("textarea, input, [contenteditable]"));
+  const rng = s && s.rangeCount ? s.getRangeAt(0) : null;
+  const can = !!(c && text && NB && isPerson() && NB.me.member && othersIn().length && !at.closest("textarea, input, [contenteditable], .pnote")
+    && ![...c.querySelectorAll(".pnote")].some((p) => rng.intersectsNode(p)));       // your private words never go into a note others read
   if (can) { ui.textSel = { cell: c.dataset.cell, text: text.replace(/\s+/g, " ").slice(0, 600) };
     const r = s.getRangeAt(0).getBoundingClientRect();
     Object.assign(noteFab.style, { left: `${Math.max(8, Math.min(innerWidth - 120, r.left))}px`, top: `${Math.min(innerHeight - 44, r.bottom + 6)}px` }); }
@@ -5354,22 +5356,23 @@ addEventListener("pagehide", () => {               // leaving with a delete stil
 // ---- a private note on any cell: yours alone. Never sent to an agent, a shared page or a report (cellnotes.py). It is one read
 // for the notebook, made after the notebook opens, and it comes from your own sign-in only. The cell's ⋯ adds or edits it; it shows
 // as a quiet grey line under the cell's words; tapping the line edits it; saving empty text deletes it.
-const PN = { lab: null, map: {}, rev: 0 };
+const PN = { lab: null, map: {}, rev: 0, gen: 0, ok: false };      // gen: a read or save that outlives a sign-out or a notebook change is dropped; ok: this notebook's notes are in
 const PN_MAX = 2000;
-const pnReset = () => { PN.lab = null; PN.map = {}; PN.rev++; ui.pnote = null; };
+const pnReset = () => { PN.lab = null; PN.map = {}; PN.rev++; PN.gen++; PN.ok = false; ui.pnote = null; };
 async function loadPnotes(id) {
   if (!isPerson() || !NB || !NB.me || !NB.me.member || PN.lab === id) return;
-  PN.lab = id;
+  PN.lab = id; const gen = PN.gen;
   try {
     const got = await api("GET", `/labs/${enc(id)}/cell-notes`);
-    if (LAB !== id) return;
-    PN.map = got && got.notes || {}; PN.rev++;
+    if (LAB !== id || PN.gen !== gen) return;
+    PN.map = got && got.notes || {}; PN.ok = true; PN.rev++;
     if (Object.keys(PN.map).length && NB) draw({ live: true });
-  } catch { if (LAB === id) PN.lab = null; }
+  } catch { if (LAB === id && PN.gen === gen) PN.lab = null; }      // the next read of the notebook tries again
 }
 const pkey = (c) => { const b = NB && baseOf(c.id); return b ? chainKey(b) : c.id; };     // a code cell's versions share one note
 const pnotable = (c) => isPerson() && NB && NB.me && NB.me.member && c.kind !== "draft" && !!c.id;
 function editPnote(c) {
+  if (!PN.ok) { toast("Your notes are still loading. Try again in a moment."); loadPnotes(LAB); return; }      // never start on a blank that hides what is saved
   const id = pkey(c);
   ui.pnote = { id, kind: c.kind, text: PN.map[id] ? PN.map[id].text : "" }; PN.rev++; draw();
   const t = app.querySelector(`[data-k="pnote-edit-${CSS.escape(id)}"]`); if (t) { t.focus(); t.setSelectionRange(t.value.length, t.value.length); t.scrollIntoView({ block: "center" }); }
@@ -5381,17 +5384,21 @@ function pnoteLine(c, el) {
   if (!ed && !n) return el;
   let node;
   if (ed) {
-    const lab = LAB, ta = h("textarea", { class: "plain", rows: "2", maxlength: String(PN_MAX), "aria-label": "Your private note", placeholder: "Only you can see this", "data-k": "pnote-edit-" + id });
+    const lab = LAB, gen = PN.gen, ta = h("textarea", { class: "plain", rows: "2", maxlength: String(PN_MAX), "aria-label": "Your private note", placeholder: "Only you can see this", "data-k": "pnote-edit-" + id });
     ta.value = ed.text; grow(ta); ta.addEventListener("input", () => { ed.text = ta.value; });
     const err = h("p", { class: "err", role: "alert" });
     const cancel = () => { ui.pnote = null; PN.rev++; draw(); const b = app.querySelector(`[data-k="pnote-${CSS.escape(id)}"]`) || app.querySelector(`[data-k="ct-more-${CSS.escape(c.id)}"]`); if (b) b.focus(); };
     const save = async () => {
+      if (ed.busy) return;                                   // one save at a time
+      const sent = ta.value; ed.busy = true;
       try {
-        const r = await api("PUT", `/labs/${enc(lab)}/cell-notes/${enc(id)}`, { text: ta.value, kind: c.kind });
-        if (LAB !== lab) return;
+        const r = await api("PUT", `/labs/${enc(lab)}/cell-notes/${enc(id)}`, { text: sent, kind: c.kind });
+        if (LAB !== lab || PN.gen !== gen) return;
         if (r.note) PN.map[id] = r.note; else delete PN.map[id];
-        ui.pnote = null; PN.rev++; draw();
+        if (ui.pnote === ed && ed.text === sent) ui.pnote = null;      // more typed meanwhile, or another editor opened: that stays
+        PN.rev++; draw();
       } catch (x) { err.textContent = x.message; }
+      finally { ed.busy = false; }
     };
     node = h("form", { class: "pnote editing", "data-k": "pnote-form-" + id, onsubmit: (e) => { e.preventDefault(); save(); },
       onkeydown: (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); cancel(); } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save(); } } },
