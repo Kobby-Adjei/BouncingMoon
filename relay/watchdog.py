@@ -91,8 +91,8 @@ class Watchdog:
         with hub.store.tx() as c:
             now = hub.now()
             for t in self._open(c, "status='waiting' AND COALESCE(touched, created) < ?", (now - PICKUP_AFTER,)):
-                if hosted.config(c, t["owner"]) or waits(c, t) or (talk and talk.blocked(c, t["id"])):
-                    continue                              # run here, or waiting for a reason of its own
+                if hosted.config(c, t["owner"]) or waits(c, t) or (talk and talk.blocked(c, t["id"])) or tasks.not_now(c, t):
+                    continue                              # run here, or waiting for a reason of its own (a run it reads, say)
                 if not c.execute("SELECT 1 FROM agents WHERE handle=? AND role='agent'", (t["owner"],)).fetchone():
                     continue                              # a person's own task
                 lab = hub.labs.row(c, t["lab"])

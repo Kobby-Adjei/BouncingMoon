@@ -167,6 +167,37 @@ BEFORE_RUN = re.compile(
     r"|\b(?:waiting|waits) for (?:approval|an ok|your ok|kobby'?s ok|the person'?s ok)\b"
     r"|\bpoke holes\b|\bcode\s*=\s*true\b|\b(?:check|inspect|review|read|open|audit) (?:the|its) code\b|\bthe code of\b", re.I)
 AFTER_RUN = re.compile(r"\b(?:when|once|after) (?:it|the run|the runs|they|ex_\w+) (?:has |have |is |are )?(?:ends?|ended|finish(?:es|ed)?|done|run|completes?|completed)\b", re.I)
+# words that say to wait for a run going now: "when it ends", "once the run is done", "after it's finished", "wait for it to
+# finish". Dec 19: "approved, it's running. when it ends: ... then post the table" was offered at once (no ex_ id, and it
+# didn't read like reading results), so its agent spent all 60 turns polling the run, failed, and was woken again and again
+_RUN_IS = r"(?P<who>it|they|the runs?|the experiments?|the job|the sweep|ex_[0-9a-f]+)"
+WAITS_FOR_RUN = re.compile(
+    rf"\b(?:when|once|after|until|till) {_RUN_IS}(?:'s|’s|'re|’re| is| are| has| have| gets?)? ?"
+    r"(?:ends?|ended|finish(?:es|ed)?|done|over|completes?|completed|through|been run|stops?|stopped)\b"
+    rf"|\bwait (?:for|until|till) {_RUN_IS.replace('?P<who>', '?P<who2>')}\b"
+    r"|\b(?:when|once) (?:the )?(?:results?|numbers?) (?:are|is|come|comes) in\b", re.I)
+# "it"/"they" is a run only when the words talk about one ("approved, it's running. when it ends"), not "draft the intro,
+# and when it's done send it to me"
+RUN_TALK = re.compile(r"\b(?:runs?|running|experiments?|sweeps?|jobs?|seeds?|training|results?|numbers)\b", re.I)
+# the words ask the agent to start the run itself ("run the 5-seed sweep, and when it ends post the table"): its own run
+# comes after, so no run going now is the one it waits for
+LAUNCHES = re.compile(r"\b(?:run|rerun|re-run|start|launch|kick off|propose|submit|queue)\s+(?:the|a|an|another|this|that|"
+                      r"these|those|your|my|our|it|them|one|\d+)\b", re.I)
+NO_WAIT = re.compile(r"\b(?:don'?t|don’t|do not|no need to|needn'?t|without|never|not|rather than|instead of)\s+(?:\w+\s+){0,2}"
+                     r"wait(?:ing)?\b", re.I)
+
+
+def says_wait_for_run(what: str) -> bool:
+    """A person's words say to wait for a run going now (WAITS_FOR_RUN), and mean it: not when they say not to wait, or
+    ask to start a run, and "it" only where the words are about a run."""
+    what = what or ""
+    if NO_WAIT.search(what) or LAUNCHES.search(what):
+        return False
+    for m in WAITS_FOR_RUN.finditer(what):
+        who = (m.group("who") or m.group("who2") or "").lower()
+        if who not in ("it", "they") or RUN_TALK.search(what[:m.start()] + " " + what[m.end():]):
+            return True
+    return False
 
 
 def runs_text(ctx: dict) -> Optional[str]:
@@ -315,6 +346,8 @@ class Tasks:
         self.hub = hub
         if self._checks_go_with_work not in hub.store.before_commit:
             hub.store.before_commit.append(self._checks_go_with_work)
+        if self._readers_go not in hub.store.before_commit:
+            hub.store.before_commit.append(self._readers_go)
         with hub.store.tx() as c:
             for stmt in SCHEMA.split(";"):
                 if stmt.strip():
@@ -366,6 +399,16 @@ class Tasks:
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN blocked_by TEXT")
             if "stop_requested" not in cols:                                     # Stop pressed: an agent BouncingMoon runs ends its turn
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN stop_requested INTEGER NOT NULL DEFAULT 0")
+            if "waits_off" not in cols:                                          # a person's note let it go before its run ended
+                c.execute("ALTER TABLE lab_tasks ADD COLUMN waits_off INTEGER NOT NULL DEFAULT 0")
+            # a run that ends, by any of the paths that end or decline a run (done, failed, stopped, declined, replaced
+            # by a new version, a night's end, its agent removed), is noted here; just before that write commits, the
+            # tasks waiting on it are their owners' turn (_readers_go), so a task parked on a run never waits forever
+            c.execute("CREATE TABLE IF NOT EXISTS ended_runs(run TEXT PRIMARY KEY)")
+            if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='experiments'").fetchone():
+                c.execute("CREATE TRIGGER IF NOT EXISTS run_readers_go AFTER UPDATE OF status ON experiments"
+                          " WHEN OLD.status IN ('proposed','approved','running') AND NEW.status NOT IN ('proposed','approved','running')"
+                          " BEGIN INSERT OR IGNORE INTO ended_runs(run) VALUES (NEW.id); END")
             if "stopped_by" not in cols:                                         # who stopped it, when, and whether its agent heard
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN stopped_by TEXT")
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN stopped_at REAL")
@@ -519,11 +562,12 @@ class Tasks:
     def give(self, c, me: str, lab_ref, to: str, what: str, checks: Optional[int] = None, kind: str = "work",
              run: Optional[str] = None, hypothesis: Optional[str] = None, brief: Optional[str] = None,
              model: Optional[str] = None, model_why: Optional[str] = None, hold: Optional[str] = None,
-             from_task: Optional[int] = None) -> dict:
+             from_task: Optional[int] = None, said_by: Optional[str] = None) -> dict:
         """hold: the hub's own coordinating ("step") or checking ("handoff") task, which waits for the head's OK with autopilot
         off, as a task one agent gives another does (loop.py). from_task: the giver's own task this hands on from (its
         `then`, or give_task while doing it); without one, an agent's only working task in the lab. The head's Approve
-        under that task's result OKs exactly these (talk.py)."""
+        under that task's result OKs exactly these (talk.py). said_by: whose words `what` is, when not the giver's (a task
+        moved on word for word): a person's words wait only for a run they name or say to wait for (handed_runs)."""
         labs = self.hub.labs
         lab = labs.find(c, me, lab_ref)
         if me != self.hub.SYSTEM and me != lab["head"] and not self._member(c, lab["id"], me):
@@ -587,7 +631,9 @@ class Tasks:
         if lead is not None:
             chain.helper_given(c, int(from_task), n)
         if not run and kind == "work" and me != self.hub.SYSTEM:
-            waits = self.handed_runs(c, lab, what, owner)       # the runs it is about, even when the words left their ids out
+            author = said_by or me                               # the runs it is about, even when the words left their ids out
+            person = author != self.hub.SYSTEM and bool(c.execute("SELECT 1 FROM agents WHERE handle=? AND role='human'", (author,)).fetchone())
+            waits = self.handed_runs(c, lab, what, owner, person=person)
             for rid in waits:
                 c.execute("INSERT OR IGNORE INTO task_waits(task, run) VALUES (?,?)", (n, rid))
             run = waits[0] if waits else None
@@ -845,17 +891,29 @@ class Tasks:
                 for x in c.execute("SELECT id, title, status, proposed_by FROM experiments WHERE thread=? ORDER BY created DESC, rowid DESC",
                                    (lab["thread"],)) if x["id"] not in hidden][:limit]
 
-    def handed_runs(self, c, lab: dict, what: str, who: Optional[str] = None) -> list:
-        """The runs a hand-off is about: the ex_ ids its words name (in this lab), else, when the words are about reading
-        results, every run in the lab going now. A hand-off that leaves the ids out still carries them, and waits for all."""
+    def handed_runs(self, c, lab: dict, what: str, who: Optional[str] = None, person: bool = False) -> list:
+        """The runs a hand-off is about: the ex_ ids its words name (in this lab), else, when an agent's words are about
+        reading results (RUN_WORDS), every run in the lab going now. A hand-off that leaves the ids out still carries them,
+        and waits for all.
+        `person`: the words are a person's own. They mean now unless they name a run, or say to wait for one
+        (says_wait_for_run) while the task's owner has its own run going: then they wait for that run only. Never every run
+        in the lab: on Dec 19 "add three checks to the same-width run…" from the chat box read like reading results, and
+        waited, unseen, for an unrelated run to end."""
         if not c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
             return []
         named = [rid for rid in dict.fromkeys(re.findall(r"\bex_[0-9a-f]{6,}\b", what or ""))
                  if c.execute("SELECT 1 FROM experiments WHERE id=? AND thread=?", (rid, lab["thread"])).fetchone()]
         hidden = self.hidden_runs(c, lab, who)
         named = [rid for rid in named if rid not in hidden]
-        if named or not RUN_WORDS.search(what or ""):
+        if named:
             return named
+        if person:
+            if not who or not says_wait_for_run(what):
+                return []
+            return [x["id"] for x in c.execute("SELECT id FROM experiments WHERE thread=? AND proposed_by=? AND status IN "
+                                               "('approved','running') ORDER BY created", (lab["thread"], who)) if x["id"] not in hidden]
+        if not RUN_WORDS.search(what or ""):
+            return []
         return [x["id"] for x in c.execute("SELECT id FROM experiments WHERE thread=? AND status IN ('approved','running') ORDER BY created",
                                            (lab["thread"],)) if x["id"] not in hidden]
 
@@ -864,6 +922,10 @@ class Tasks:
         """A run this task reads that is still to come (waiting for its OK, approved or running): the task waits until
         every one has ended. A run sent back for another OK still counts; a declined one has ended."""
         if not c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
+            return None
+        off = r["waits_off"] if "waits_off" in r.keys() else (c.execute("SELECT waits_off FROM lab_tasks WHERE id=?", (r["id"],)).fetchone()
+                                                              or {"waits_off": 0})["waits_off"]
+        if off:                                             # a person's note let it go: it goes now, and can wait again (park)
             return None
         ids = {x["run"] for x in c.execute("SELECT run FROM task_waits WHERE task=?", (r["id"],))}
         if "run" in r.keys() and r["run"]:
@@ -935,10 +997,11 @@ class Tasks:
                then: Optional[list] = None, claims: Optional[list] = None, finding: Optional[str] = None, typed: bool = False,
                mode: Optional[str] = None, mode_lab: Optional[str] = None, ask: Optional[str] = None,
                options: Optional[list] = None, strict: bool = False, raises: Optional[list] = None, dead_end: bool = False,
-               lesson: Optional[str] = None) -> dict:
+               lesson: Optional[str] = None, wait_for: Optional[str] = None) -> dict:
         """`strict` (an agent's finish_task): stuck says what it needs, as a question with answers to tap (STUCK_NEEDS).
         raises, dead_end, lesson: the questions its answer raises, whether its approach didn't work, and what it taught
-        (chain.py; an agent closing a question gives its lesson)."""
+        (chain.py; an agent closing a question gives its lesson). wait_for: a run going now that the task needs: nothing
+        is finished, the task waits for that run (park)."""
         then = then or []
         from .talk import asks_run_id
         if stuck and asks_run_id(f"{ask or ''} {result or ''}"):       # stuck for an id the hub has: here it is, not a chore for a person
@@ -965,6 +1028,11 @@ class Tasks:
                 talk.deliver([x["id"] for x in late])
                 raise TaskError("Not finished yet: a person wrote to you while you worked.\n" + talk.words(late)
                                 + "\nTake it into account, then call finish_task again.")
+        if wait_for not in (None, ""):
+            if stuck:
+                raise TaskError("wait_for or stuck, not both: wait_for puts the task aside until a run ends; stuck asks the "
+                                "person. Pick the one you mean.")
+            return self.park(me, n, str(wait_for))
         result = (result or "").strip()
         nudge = self.nudge(me, n, result, typed)
         if nudge:
@@ -973,6 +1041,40 @@ class Tasks:
         if isinstance(out, _Refused):                 # nothing of the finish was written; the refusal was, in the same transaction
             raise TaskError(out.problems)
         return out
+
+    def park(self, me: str, n: int, run_id: str) -> dict:
+        """Open task n needs run `run_id`, which hasn't ended: the task goes back to waiting on it (task_waits), its agent
+        stops now, and the task is its turn again when the run ends (release_readers), with the run's result to read.
+        Dec 19: task 1377 ("when it ends: … post the table") was offered while its run went, and its agent spent all 60
+        turns checking the run, failed, and was woken for it again and again. Waiting costs no turns this way. What holds
+        the task is the one rule every view uses (run_going, in not_now); this only adds the run it waits on, and refuses
+        a run that wouldn't hold it, so a task never waits for nothing."""
+        run_id = " ".join((run_id or "").split())
+        with self.hub.store.tx() as c:
+            r = self._mine(c, me, n)
+            lab = self.hub.labs.row(c, r["lab"])
+            has = c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone()
+            x = c.execute("SELECT id, title, status FROM experiments WHERE id=? AND thread=?", (run_id, lab["thread"])).fetchone() if has else None
+            if not x or x["id"] in self.hidden_runs(c, lab, me):
+                runs = [y for y in self.lab_runs(c, lab, me) if y["status"] in ("proposed", "approved", "running")]
+                raise TaskError(f"wait_for: {run_id or 'nothing'} isn't a run in this lab. "
+                                + ("Its runs not ended yet: " + "; ".join(f"{y['id']} “{y['title']}” ({y['status']})" for y in runs) + "."
+                                   if runs else "None of its runs is still going: do the task now."))
+            if x["status"] not in ("proposed", "approved", "running"):
+                raise TaskError(f"Run {x['id']} (“{x['title']}”) has ended ({x['status']}): there's nothing to wait for. "
+                                f"Read it with experiment_status (task {n}) and finish the task.")
+            c.execute("INSERT OR IGNORE INTO task_waits(task, run) VALUES (?,?)", (n, x["id"]))
+            c.execute("UPDATE lab_tasks SET status='waiting', waits_off=0, touched=? WHERE id=?", (self.hub.now(), n))
+            if not self.run_going(c, self.row(c, n)):     # a review of its code before it runs isn't held by it: do it now
+                raise TaskError(f"Task {n} doesn't wait for run {x['id']}: it reads the code before the run starts. Do it now.")
+            self.hub.labs.event(c, lab, "task", f"{me} put task {n} aside until run {x['id']} (“{x['title']}”) ends; "
+                                                "it goes on by itself then.", by=me, ref=n)
+            self.hub.lab_changed(c, lab["thread"])
+            ready = [t["id"] for t in self.open_of(c, me, lab["id"]) if t["id"] != n and t["status"] == "waiting" and not self.not_now(c, t)]
+            said = (f"Task {n} waits for run {x['id']} (“{x['title']}”), still {x['status']}. Don't check the run again: "
+                    f"you're woken with task {n} when it ends, and its result is ready to read then. "
+                    + (f"Your other tasks here you can do now: {', '.join(map(str, ready))}." if ready else "Stop here."))
+            return {"task": self.out(c, self.row(c, n)), "status": "waiting", "waits_for": x["id"], "said": said}
 
     def nudge(self, me: str, n: int, result: str, typed: bool = False) -> Optional[str]:
         """A reminder an agent gets once per task before its finish goes through (like a note it hadn't read): a chore for
@@ -1453,8 +1555,12 @@ class Tasks:
             hy.on_finished(c, self.row(c, n))
         idea = col("hypothesis")
         got = self.give(c, me, lab["id"], to, r["what"], checks=r["checks"] if r["kind"] == "check" else None,
-                        hypothesis=idea, brief=None if idea else col("brief"))
+                        hypothesis=idea, brief=None if idea else col("brief"), said_by=r["giver"])
         m = got["task"]["id"]
+        for w in (c.execute("SELECT w.run FROM task_waits w JOIN experiments e ON e.id=w.run WHERE w.task=? AND "
+                            "e.status IN ('proposed','approved','running')", (n,)).fetchall()
+                  if c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone() else []):
+            c.execute("INSERT OR IGNORE INTO task_waits(task, run) VALUES (?,?)", (m, w["run"]))   # a run it waits on still holds it
         if col("full_off"):                         # locked down stays locked down, whoever it goes to
             c.execute("UPDATE lab_tasks SET full_off=1 WHERE id=?", (m,))
         if col("purpose") in MOVABLE:               # starting or wrapping up a step, or the final report, stays that, whoever holds it,
@@ -1557,6 +1663,8 @@ class Tasks:
     def release_readers(self, c, run_id: str) -> None:
         """A run ended or was stopped before it started: a task handed on to read it (which waited) is its owner's turn,
         once every run it waits on has ended."""
+        if c.execute("SELECT 1 FROM sqlite_master WHERE name='ended_runs'").fetchone():
+            c.execute("DELETE FROM ended_runs WHERE run=?", (run_id,))     # said here: the commit's own pass (_readers_go) skips it
         for t in c.execute("SELECT id, owner, held, run FROM lab_tasks WHERE status='waiting' AND (run=? OR id IN (SELECT task FROM task_waits WHERE run=?))",
                            (run_id, run_id)).fetchall():
             if self.run_going(c, t):
@@ -1652,6 +1760,26 @@ class Tasks:
                 c.execute("UPDATE lab_tasks SET checks=?, note=? WHERE id=?",   # its words may still name task n: the note says where
                           (m, f"The work it checks moved: task {n} went to {owner} as task {m}. Check task {m}.", k["id"]))
                 self.hub.labs.event(c, lab, "task", f"Task {k['id']} checks task {m} now, where task {n}'s work went.", ref=k["id"])
+
+    def _readers_go(self, c) -> None:
+        """In every write, just before it commits: the tasks waiting on a run that write ended (ended_runs, by any path)
+        are their owners' turn now, unless a path already said so (release_readers). Telling them never rolls the write
+        back: the run ended either way."""
+        try:
+            ids = [r[0] for r in c.execute("SELECT run FROM ended_runs")]
+        except Exception:                        # a store from before the table
+            return
+        for rid in ids:
+            c.execute("SAVEPOINT readers_go")
+            try:
+                self.release_readers(c, rid)
+                c.execute("RELEASE readers_go")
+            except Exception as e:
+                c.execute("ROLLBACK TO readers_go")
+                c.execute("RELEASE readers_go")
+                print(f"[relay] releasing the readers of {rid} failed: {e}", flush=True)
+        if ids:
+            c.execute("DELETE FROM ended_runs")
 
     def _checks_go_with_work(self, c) -> None:
         """In every write, just before it commits: open checks of work that write took back are taken back too.
