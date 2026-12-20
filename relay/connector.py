@@ -869,6 +869,9 @@ def mount(app, hub) -> None:
         from .tasks import runs_text
         if runs_text(x):
             lines.append(runs_text(x))
+        from .tasks import prior_text
+        if prior_text(x):
+            lines.append(prior_text(x))
         if x.get("thread"):
             lines.append("Said on this task so far:\n" + "\n".join(x["thread"]))
         if x.get("checking"):

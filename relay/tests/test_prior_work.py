@@ -358,3 +358,125 @@ def test_a_task_taken_back_while_the_hub_searches_keeps_no_answer(board, monkeyp
     with pytest.raises(HY.HypothesisError, match="taken back or closed"):
         app.state.hypotheses.prior_work("claude", h["id"], "none_found", queries=["one search", "another search"], task=n)
     assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["novelty"]["answers"] == []
+
+
+TEST = {"metric": "acc", "arm": "new", "baseline": "base", "higher": True, "seeds": 3}
+
+
+def prior_asks(app, hid):
+    with app.state.store.ro() as cx:
+        return [dict(r) for r in cx.execute("SELECT id, owner, status, what FROM lab_tasks WHERE purpose='prior_work' AND what LIKE ?",
+                                            (f"Prior work for hypothesis {hid}:%",))]
+
+
+def test_locking_a_test_asks_for_a_paper_check_once(board, monkeypatch):
+    """Nobody has to remember the paper check: the lock asks for it, once, of an agent other than the proposer."""
+    c, app, kobby, labx = board
+    searches(monkeypatch)
+    h = hyp(c, kobby, labx, TEXT)
+    assert prior_asks(app, h["id"]) == []                                        # an idea with no test yet: nothing asked
+    assert c.post(f"/hypotheses/{h['id']}/test", headers=H(kobby), json=TEST).status_code == 200
+    asks = prior_asks(app, h["id"])
+    assert len(asks) == 1 and asks[0]["owner"] in ("claude", "gpt") and "prior_work" in asks[0]["what"]
+    with app.state.store.ro() as cx:                                             # the hub's own task: it goes now, autopilot off too
+        assert not cx.execute("SELECT held FROM lab_tasks WHERE id=?", (asks[0]["id"],)).fetchone()["held"]
+    # proposed with its test by an agent: the question goes to the other agent, fresh eyes on the literature
+    with app.state.store.tx() as cx:
+        x = app.state.hypotheses.propose(cx, "claude", labx["id"], "Warmup of 2k steps beats 500 at 1B", test=TEST)
+    asks = prior_asks(app, x["id"])
+    assert [a["owner"] for a in asks] == ["gpt"]
+    # its answer closes it as usual
+    got = app.state.hypotheses.prior_work("gpt", x["id"], "none_found", queries=["warmup length 1B", "learning rate warmup steps"],
+                                         task=asks[0]["id"])
+    assert got["finished"] and prior_asks(app, x["id"])[0]["status"] == "done"
+
+
+def test_an_idea_already_searched_isnt_asked_again(board, monkeypatch):
+    c, app, kobby, labx = board
+    searches(monkeypatch)
+    h = hyp(c, kobby, labx, TEXT)
+    app.state.hypotheses.prior_work("claude", h["id"], "none_found", queries=["short-first ordering", "document order curriculum"])
+    assert c.post(f"/hypotheses/{h['id']}/test", headers=H(kobby), json=TEST).status_code == 200
+    assert prior_asks(app, h["id"]) == []                                       # it was searched already
+    # a version proposed again with its test is an idea of its own: its novelty reads by its id, so it gets its own search
+    g = hyp(c, kobby, labx, "Warmup of 2k steps beats 500 at 1B")
+    app.state.hypotheses.prior_work("claude", g["id"], "none_found", queries=["warmup length 1B", "learning rate warmup steps"])
+    new = c.post(f"/labs/{labx['id']}/hypotheses", headers=H(kobby), json={"text": "Warmup of 2k steps beats 500 at 1B", **TEST}).json()
+    assert new["id"] != g["id"] and new["test"]["metric"] == "acc", new
+    assert len(prior_asks(app, new["id"])) == 1
+
+
+def test_no_paper_check_is_asked_during_a_night_or_in_a_nearly_full_lab(board):
+    from relay.tasks import OPEN_MAX
+    c, app, kobby, labx = board
+    with app.state.store.tx() as cx:                                            # a night running in the lab
+        cx.execute("INSERT INTO campaigns(id, lab, head, status, started, ends, budget, cloud_min, gpu_min, run_min, rounds, per_round) "
+                   "VALUES ('cp_test', ?, 'kobby', 'running', 0, 1e12, 1, 0, 0, 1, 1, 1)", (labx["id"],))
+    h = hyp(c, kobby, labx, TEXT)
+    assert c.post(f"/hypotheses/{h['id']}/test", headers=H(kobby), json=TEST).status_code == 200
+    assert prior_asks(app, h["id"]) == []                                       # a night's limits are its own
+    with app.state.store.tx() as cx:
+        cx.execute("DELETE FROM campaigns WHERE id='cp_test'")
+    for i in range(OPEN_MAX - HY.PRIOR_ROOM):
+        give(app, labx["id"], "claude", f"Chore {i}.")
+    g = hyp(c, kobby, labx, "Warmup of 2k steps beats 500 at 1B")
+    assert c.post(f"/hypotheses/{g['id']}/test", headers=H(kobby), json=TEST).status_code == 200
+    assert prior_asks(app, g["id"]) == []                                       # the room left is for the lock's own work
+
+
+def test_a_paper_check_takes_a_run_from_no_test_task_until_it_starts(board):
+    """Unstarted, a paper check isn't work its agent holds, so a run that names no task is still its test task's. Once
+    started it is, like any other work: a run made during a literature search counts toward no test by guess."""
+    from relay.experiments import Experiments
+    c, app, kobby, labx = board
+    h = hyp(c, kobby, labx, TEXT)
+    assert c.post(f"/hypotheses/{h['id']}/test", headers=H(kobby), json=TEST).status_code == 200
+    ask = prior_asks(app, h["id"])[0]
+    with app.state.store.ro() as cx:
+        lab = cx.execute("SELECT * FROM labs WHERE id=?", (labx["id"],)).fetchone()
+        assert ask["id"] not in [t["id"] for t in Experiments._held(cx, lab, ask["owner"])]
+    app.state.tasks.start(ask["owner"], ask["id"])
+    with app.state.store.ro() as cx:
+        assert ask["id"] in [t["id"] for t in Experiments._held(cx, lab, ask["owner"])]
+
+
+def test_a_paper_check_that_cant_be_asked_never_blocks_the_lock(board, monkeypatch):
+    c, app, kobby, labx = board
+    def full(*a, **k):
+        raise TaskError("This lab already has 30 open tasks.")
+    monkeypatch.setattr(app.state.tasks, "give", full)
+    h = hyp(c, kobby, labx, TEXT)
+    r = c.post(f"/hypotheses/{h['id']}/test", headers=H(kobby), json=TEST)
+    assert r.status_code == 200 and r.json()["test"]["metric"] == "acc" and prior_asks(app, h["id"]) == []
+
+
+def test_work_on_an_idea_starts_with_the_papers_its_check_found(board):
+    """Connect the dots: a task on an idea opens with the close papers its prior-work answer kept, to cite and build on."""
+    from relay.tasks import prior_text
+    c, app, kobby, labx = board
+    paper_at(app)
+    h = hyp(c, kobby, labx, TEXT)
+    app.state.hypotheses.prior_work("gpt", h["id"], "close", "2401.00001", QUOTE)
+    n = give(app, labx["id"], "claude", "Find evidence.", hypothesis=h["id"])
+    ctx = app.state.tasks.start("claude", n)
+    assert ctx["prior_work"] == [{"verdict": "close", "paper": "arXiv:2401.00001", "title": "Order effects in small language models",
+                                  "quote": QUOTE}]
+    words = prior_text(ctx)
+    assert "Order effects in small language models" in words and "say what this work adds" in words
+    # a task on no idea carries none
+    m = give(app, labx["id"], "claude", "Tidy the notes.")
+    assert "prior_work" not in app.state.tasks.start("claude", m) and prior_text({}) is None
+
+
+def test_stop_everything_ends_a_paper_check_and_a_stopped_notebook_asks_none(board, monkeypatch):
+    """A paper check has no Go of its own on the page: Stop everything ends it (asked again after Resume), and a lock
+    while everything is stopped asks nothing."""
+    c, app, kobby, labx = board
+    h = hyp(c, kobby, labx, TEXT)
+    assert c.post(f"/hypotheses/{h['id']}/test", headers=H(kobby), json=TEST).status_code == 200
+    ask = prior_asks(app, h["id"])[0]
+    assert c.put(f"/labs/{labx['id']}/paused", headers=H(kobby), json={"paused": True}).status_code == 200
+    assert prior_asks(app, h["id"])[0]["status"] == "dropped"
+    g = hyp(c, kobby, labx, "Warmup of 2k steps beats 500 at 1B")
+    assert c.post(f"/hypotheses/{g['id']}/test", headers=H(kobby), json=TEST).status_code == 200
+    assert prior_asks(app, g["id"]) == []

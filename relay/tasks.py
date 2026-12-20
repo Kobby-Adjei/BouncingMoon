@@ -212,6 +212,16 @@ def runs_text(ctx: dict) -> Optional[str]:
                    + "; ".join(f"{x['id']} “{x['title']}” ({x['status']}, by {x['by']})" for x in ctx["runs"]))
     return "\n".join(out) or None
 
+
+def prior_text(ctx: dict) -> Optional[str]:
+    """For start_task: the papers a prior-work answer found for this task's idea, so the work builds on them and says
+    what it adds."""
+    ps = ctx.get("prior_work") or []
+    if not ps:
+        return None
+    return ("Papers already close to this idea (from its prior-work check; cite them, and say what this work adds): "
+            + "; ".join(f"{p['verdict']}: {p['title'] or p['paper']} ({p['paper']})" + (f" “{p['quote']}”" if p["quote"] else "") for p in ps))
+
 class _Refused(Exception):
     """A finish whose claims didn't hold up: rolled back, then recorded."""
     def __init__(self, lab: str, problems: str, offered: int):
@@ -1046,6 +1056,12 @@ class Tasks:
                 x = c.execute("SELECT id, title, status, proposed_by FROM experiments WHERE id=?", (r["run"],)).fetchone()
                 ctx["run"] = {"id": x["id"], "title": x["title"], "status": x["status"], "by": x["proposed_by"]} if x else {"id": r["run"]}
             ctx["rules"] = json.loads(lab["rules"])
+            if "hypothesis" in r.keys() and r["hypothesis"] and c.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='prior_work'").fetchone():
+                # what the literature already says about this idea, so the work builds on it: pointers, not the papers
+                ctx["prior_work"] = [{"verdict": a["verdict"], "paper": a["paper"], "title": a["title"], "quote": (a["quote"] or "")[:200]}
+                                     for a in c.execute("SELECT verdict, paper, title, quote FROM prior_work WHERE hypothesis=? "
+                                                        "AND verdict IN ('shown','close') ORDER BY created, rowid LIMIT 5", (r["hypothesis"],))]
             from .labs import brief_of
             ctx["brief"] = brief_of(lab)
             talk = getattr(self.hub, "talk", None)
@@ -1810,7 +1826,10 @@ class Tasks:
                   (self.hub.now(), self.hub.now(), lab_id))
 
     def open_in_step(self, c, lab) -> list:
-        return c.execute("SELECT * FROM lab_tasks WHERE lab=? AND step=? AND kind!='signoff' AND status IN ('waiting','working') ORDER BY id",
+        """The step's open work, which holds it from moving on. A paper check (purpose prior_work) isn't: novelty sits
+        beside the gates, so the one the hub asks when a test is locked never holds up the plan."""
+        return c.execute("SELECT * FROM lab_tasks WHERE lab=? AND step=? AND kind!='signoff' AND status IN ('waiting','working') "
+                         "AND COALESCE(purpose,'')!='prior_work' ORDER BY id",
                          (lab["id"], lab["step"])).fetchall()
 
     def _checks_follow(self, c, lab, n: int, m: int, owner: str) -> None:

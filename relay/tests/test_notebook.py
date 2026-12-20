@@ -50,7 +50,7 @@ def test_cells_come_in_the_order_the_work_happened(board):
     app.state.tasks.finish("gpt", k, "Opened the run: the numbers are its own.", [], "holds")
     nb = c.get(f"/labs/{labx['id']}/notebook", headers=H(kobby)).json()
     kinds = [x["kind"] for x in nb["cells"]]
-    assert kinds == ["idea", "task", "run", "verdict", "check"], kinds
+    assert kinds == ["idea", "novelty", "task", "run", "verdict", "check"], kinds      # the paper check its lock asked for
     idea = nb["ideas"][0]
     assert idea["label"] == "H1" and idea["declared_at"] and idea["test"]["seeds"] == 5 and idea["status"] == "survived"
     # the numbers under the verdict are the gate's own rows, with its own arithmetic

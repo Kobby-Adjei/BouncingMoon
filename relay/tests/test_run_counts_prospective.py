@@ -224,6 +224,7 @@ def test_a_test_whose_cited_runs_werent_linked_says_so(lab):
         h = db.execute("SELECT * FROM hypotheses WHERE id=?", (hid,)).fetchone()
         db.execute("SAVEPOINT x")
         db.execute("UPDATE lab_tasks SET status='waiting' WHERE id=?", (t,))      # its work aside: the citation alone
+        db.execute("UPDATE lab_tasks SET status='dropped' WHERE purpose='prior_work'")    # and the paper check its lock asked for
         db.execute("DELETE FROM hypothesis_events WHERE hypothesis=?", (hid,))
         assert app.state.hypotheses.recorded(db, h) is None                     # not "a run counts toward it"
         db.execute("ROLLBACK TO x")

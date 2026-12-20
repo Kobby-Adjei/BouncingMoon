@@ -1330,13 +1330,18 @@ class Experiments:
     @staticmethod
     def _held(c, lab, me: str, at: Optional[float] = None) -> list:
         """The tasks `me` holds open in this lab: now, or at the time `at` (created by then, and neither finished nor dropped
-        by then: tasks.py keeps dropped_at; a task that never finished counting as open)."""
+        by then: tasks.py keeps dropped_at; a task that never finished counting as open). A paper check (purpose prior_work)
+        the agent hadn't started isn't among them: nothing it did was for it yet, so the hub's own question asked when a
+        test is locked (hypotheses.ask_prior_on_lock) never takes an agent's run away from its test task. One it had
+        started is, like any other work, so a run made during a literature search counts toward no test by guess."""
         if at is None:
-            return c.execute("SELECT * FROM lab_tasks WHERE lab=? AND owner=? AND status IN ('waiting','working')", (lab["id"], me)).fetchall()
+            return c.execute("SELECT * FROM lab_tasks WHERE lab=? AND owner=? AND status IN ('waiting','working') "
+                             "AND NOT (COALESCE(purpose,'')='prior_work' AND started IS NULL)", (lab["id"], me)).fetchall()
         dropped = "dropped_at" in {r["name"] for r in c.execute("PRAGMA table_info(lab_tasks)")}
         return c.execute("SELECT * FROM lab_tasks WHERE lab=? AND owner=? AND created<=? AND (finished IS NULL OR finished>?)"
+                         " AND NOT (COALESCE(purpose,'')='prior_work' AND (started IS NULL OR started>?))"
                          + (" AND (status!='dropped' OR COALESCE(dropped_at, touched, 0)>?)" if dropped else ""),
-                         (lab["id"], me, at, at) + ((at,) if dropped else ())).fetchall()
+                         (lab["id"], me, at, at, at) + ((at,) if dropped else ())).fetchall()
 
     @staticmethod
     def _plain_then(c, t) -> bool:
