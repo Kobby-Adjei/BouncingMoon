@@ -1621,6 +1621,13 @@ def mount(app, hub) -> None:
     @app.post("/mcp", include_in_schema=False)
     async def mcp_post(request: Request):
         me = caller(request)
+        meant = (request.query_params.get("as") or "").strip().lstrip("@").lower()
+        if meant and meant != me:
+            # a helper's wake names its agent in the address (/mcp?as=<handle>): one signed in as anyone else reads
+            # another agent's tasks. Dec 19: Claude Code's sign-in helper failed and it connected with another sign-in
+            # it had stored for the same address, saw an empty list, and task 1379 waited unread
+            return JSONResponse(rpc_error(None, -32001, f"This connection is for @{meant[:40]}, but it is signed in to BouncingMoon "
+                                                        f"as @{me}. Stop: its helper wakes @{meant[:40]} again."), status_code=403)
         try:
             body = json.loads(await request.body() or b"null")
         except ValueError:

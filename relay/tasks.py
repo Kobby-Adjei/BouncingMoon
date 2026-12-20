@@ -68,6 +68,7 @@ QUIET_AFTER = 1200            # seconds a task can say "working" without a sign 
 FIX_ROUNDS = 2                # a failed check's fix, then its check failing again: this many rounds, then the person decides
 ALIVE_EVERY = 60              # a connected agent's tool calls mark its working task alive at most this often
 WAKES_AGAIN_MAX = 3           # times one working task that went quiet is given back to its agent's idle helper (wake_quiet)
+UNREAD_WAKES_MAX = 2          # times a task its helper woke the app for, and the app never read, is offered again (wake_unread)
 THEN_MAX = 3                  # tasks an agent may hand on in one finish_task
 STUCK_CHECKS_MAX = 2          # checks of one task that got stuck: after these, an agent doesn't check it again
 RESULT_MAX = 32_000           # a task's full result, kept whole: a checker reads every citation in it
@@ -376,6 +377,8 @@ class Tasks:
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN woke_again REAL")
             if "wakes_again" not in cols:                                        # how many times, in all
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN wakes_again INTEGER NOT NULL DEFAULT 0")
+            if "unread_wakes" not in cols:                                       # woken for, never read: offered again (wake_unread)
+                c.execute("ALTER TABLE lab_tasks ADD COLUMN unread_wakes INTEGER NOT NULL DEFAULT 0")
             if "net_ok" not in cols:                                             # its head let one run of it use the internet
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN net_ok INTEGER NOT NULL DEFAULT 0")
             if "seen" not in cols:                                               # when its owner first had it in front of it
@@ -752,6 +755,48 @@ class Tasks:
             self.hub.lab_changed(c, lab["thread"])
             out.append(r["id"])
         return out
+
+    def wake_unread(self, c, me: str, after: int) -> list:
+        """The one rule that offers again a task `me`'s helper woke its app for, when the app never read it. Called on the
+        helper's idle poll (/tasks/mine with `after` and a wait: its app has ended). A waiting task whose turn is at or
+        below `after` was handed to the helper, and the app it woke reads its tasks with my_tasks or start_task, which
+        mark it seen. Still unseen, so that wake never saw it. Dec 19, task 1379: Claude Code's sign-in helper
+        (headersHelper) failed on a busy Mac, so it connected with another BouncingMoon sign-in it had stored for the same
+        address, read that agent's (empty) list and stopped; the helper counted the wake as done, and nothing offered
+        the task again. It gets a new turn now, up to UNREAD_WAKES_MAX times; then the head sees it in Needs you
+        (labs.attention). Only tasks its agent can start now (not_now, the rule every view uses), not waiting on a
+        person's answer, and only for a helper that wakes an app. Inside the caller's transaction; returns the tasks."""
+        if self._runs_here(c, me):
+            return []
+        a = c.execute("SELECT * FROM agents WHERE handle=?", (me,)).fetchone()
+        if not a or "listener_app" not in a.keys() or not a["listener_app"] or not a["listener_woke"]:
+            return []                                     # a helper that only prints its tasks wakes nothing to read them
+        rows = c.execute("SELECT * FROM lab_tasks WHERE owner=? AND status='waiting' AND seen IS NULL"
+                         " AND turn<=? AND unread_wakes<=? ORDER BY turn, id", (me, int(after), UNREAD_WAKES_MAX)).fetchall()
+        talk = getattr(self.hub, "talk", None)
+        out = []
+        for r in rows:
+            if self.not_now(c, r) or (talk and talk.blocked(c, r["id"])):
+                continue
+            again = r["unread_wakes"] < UNREAD_WAKES_MAX       # else its last offer went unread too: given up, the head decides
+            if not c.execute("UPDATE lab_tasks SET turn=COALESCE(?, turn), unread_wakes=unread_wakes+1 WHERE id=? AND status='waiting'"
+                             " AND seen IS NULL AND turn<=? AND unread_wakes=?",
+                             (self._turn(c) if again else None, r["id"], int(after), r["unread_wakes"])).rowcount:
+                continue
+            lab = self.hub.labs.row(c, r["lab"])
+            self.hub.labs.event(c, lab, "task", f"{r['owner']}'s app was woken for task {r['id']} but never read it, so "
+                                                "BouncingMoon woke it again." if again else
+                                f"{r['owner']}'s app was woken for task {r['id']} {r['unread_wakes'] + 1} times and never read it. "
+                                f"{lab['head']} decides who does it.", ref=r["id"])
+            self.hub.lab_changed(c, lab["thread"])
+            if again:
+                out.append(r["id"])
+        return out
+
+    def unread(self, c, r) -> bool:
+        """Its helper woke the app for it, offered it UNREAD_WAKES_MAX times more, and it was never read (wake_unread)."""
+        return bool(r["status"] == "waiting" and not r["seen"] and "unread_wakes" in r.keys()
+                    and (r["unread_wakes"] or 0) > UNREAD_WAKES_MAX)
 
     def _runs_here(self, c, h: str) -> bool:
         hosted = getattr(self.hub, "hosted", None)
@@ -2228,6 +2273,7 @@ def mount(app, hub, tasks: Tasks) -> None:
                         c.execute("SAVEPOINT wake_quiet")
                         try:
                             tasks.wake_quiet(c, h)
+                            tasks.wake_unread(c, h, after)
                         except sqlite3.OperationalError:
                             c.execute("ROLLBACK TO wake_quiet")
                             raise
