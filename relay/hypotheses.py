@@ -1036,7 +1036,8 @@ def backfill_cited_runs(c, now: float, failed_out: Optional[list] = None) -> dic
             return False
         if not c.execute("SELECT 1 FROM metrics WHERE run=? LIMIT 1", (x["id"],)).fetchone():
             return False
-        if not measures(h, x["code"] or "", x["log"] or ""):
+        recorded = [dict(m) for m in c.execute("SELECT DISTINCT name, arm FROM metrics WHERE run=?", (x["id"],))]
+        if not measures(h, x["code"] or "", rows=recorded):
             return False                             # it prints the test's metric for both its arms (or its arm, against a bar)
         t = c.execute("SELECT * FROM lab_tasks WHERE id=?", (x["task"],)).fetchone()
         a = c.execute("SELECT role FROM agents WHERE handle=?", (x["proposed_by"],)).fetchone()

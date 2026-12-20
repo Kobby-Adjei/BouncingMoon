@@ -660,14 +660,15 @@ def superseded(c, lab_id: str, run: str, metric: Optional[str]) -> Optional[str]
     return None
 
 
-def measures(h, code: str, output: str = "") -> bool:
+def measures(h, code: str, output: str = "", rows: Optional[list] = None) -> bool:
     """Whether a run measures locked test h (Ideas.covering, and the one-time backfill of cited runs): its metric is one
-    the run prints, and both its arm and its baseline (or its fixed bar) are among the arms printed on that metric."""
-    metrics, _ = names_in(code, output)
+    the run prints, and both its arm and its baseline (or its fixed bar) are among the arms printed on that metric. `rows`:
+    what the run recorded ({name, arm}, the metrics table), read in place of parsing its output (a log can be megabytes)."""
+    metrics, _ = names_in(code, output, rows)
     if not h["metric"] or h["metric"] not in metrics:
         return False
     from .hypotheses import parse_metrics
-    printed = parse_metrics(output or "")
+    printed = rows if rows is not None else parse_metrics(output or "")
     _, f_arms, f_per = metric_names(code)
     metric = h["metric"]                              # only the arms printed on that metric: a run comparing qwen with
     seen = {m["arm"] for m in printed if m["name"] == metric and m.get("arm")}     # random that prints `own` on
@@ -678,10 +679,11 @@ def measures(h, code: str, output: str = "") -> bool:
     return bool(h["arm"] and h["arm"] in seen and (fixed or (h["baseline"] and h["baseline"] in seen)))
 
 
-def names_in(code: str, output: str = "") -> tuple:
-    """(metrics, arms) a run's METRIC lines name, from its output when it ran and its code's literals, in order."""
+def names_in(code: str, output: str = "", rows: Optional[list] = None) -> tuple:
+    """(metrics, arms) a run's METRIC lines name, from its output when it ran (or the rows it recorded) and its code's
+    literals, in order."""
     from .hypotheses import parse_metrics
-    ms = parse_metrics(output or "")
+    ms = rows if rows is not None else parse_metrics(output or "")
     metrics, arms = [], []
     for m in ms:
         if m["name"] not in metrics:
