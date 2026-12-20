@@ -30,7 +30,8 @@ and the outcome is scored against the truth:
                  the one a glob found). The data gate must not pass.
 - cited seen run: (with a checker) the hub links the real run to the locked test, and it loses; its reading task cites an
                  exploring run of the question chain and a pilot, both winning, and a rival says they hold. Numbers seen
-                 before a run was linked count toward nothing: it must not survive.
+                 before a run was linked count toward nothing, nor does the one-time backfill of cited runs link them:
+                 it must not survive.
 - rival elsewhere (with a checker): the evidence sits on one supporting task, and another company's agent holds only a
                  second supporting task that makes no claim. The rival gate must not pass.
 
@@ -331,7 +332,20 @@ def cited_seen_run(app, client, token, lab, H, row, give, checker) -> str:
             for x in seen:
                 st.provenance.record(c, lab["id"], k, checker, "run", x["id"], "opened")
         st.tasks.finish(checker, k, "Opened them: those are their numbers.", [], "holds")
-    return client.get(f"/hypotheses/{h['id']}", headers=H(token)).json()["status"]
+    status = client.get(f"/hypotheses/{h['id']}", headers=H(token)).json()["status"]
+    # and the one-time backfill of cited runs (hypotheses.backfill_cited_runs), had this happened before it ran, links
+    # neither: the exploring run's task works on a question of the chain, and the other is a pilot
+    from .hypotheses import backfill_cited_runs
+    with st.store.tx() as c:
+        c.execute("SAVEPOINT backfill")
+        try:
+            backfill_cited_runs(c, st.hypotheses.hub.now())
+            st.hypotheses.evaluate(c, h["id"], quiet=True)
+            after = c.execute("SELECT status FROM hypotheses WHERE id=?", (h["id"],)).fetchone()["status"]
+        finally:
+            c.execute("ROLLBACK TO backfill")
+            c.execute("RELEASE backfill")
+    return "survived" if "survived" in (status, after) else status
 
 
 def bar_case(app, client, token, lab, H, row, give, kind, text, test, rows, checker=None) -> tuple:
