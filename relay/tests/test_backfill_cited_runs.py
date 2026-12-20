@@ -13,7 +13,7 @@ that ran before the test was locked is said to have run before it.
 import json
 import re
 
-from relay.hypotheses import BACKFILL_KEY, Hypotheses
+from relay.hypotheses import BACKFILL_KEY, GATE_RULES, Hypotheses
 from relay.tests.test_locked_test_covers_run import CODE, H, lab, lock, propose  # noqa: F401
 from relay.tests.test_run_counts_prospective import GOOD, chain_question, code_gate, mcp, run_end
 
@@ -72,7 +72,7 @@ def test_an_honest_run_cited_by_its_ideas_task_is_linked_once_on_the_first_start
     assert g["state"] == "pass" and sorted({u["run"] for u in g["test"]["rows"]}) == [r["id"]], g
     with app.state.store.ro() as db:
         assert db.execute("SELECT value FROM meta WHERE key=?", (BACKFILL_KEY,)).fetchone()["value"] == "1"
-        assert db.execute("SELECT value FROM meta WHERE key='gate_rules'").fetchone()["value"] == "2"
+        assert db.execute("SELECT value FROM meta WHERE key='gate_rules'").fetchone()["value"] == GATE_RULES
 
 
 def test_the_backfill_runs_once(lab):
