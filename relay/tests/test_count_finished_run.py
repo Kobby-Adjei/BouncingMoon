@@ -389,3 +389,29 @@ def test_a_run_waiting_to_be_counted_keeps_its_idea_open(lab, monkeypatch):
     assert h["status"] == "testing" and h["gates"]["code"]["why"] == "uncounted", (h["status"], h["gates"]["code"])
     assert card(c, kob, x, hid)["count_ready"]["run"] == run
     assert count(c, kob, hid, run).status_code == 200
+
+
+def test_a_losing_run_shows_on_an_idea_closed_on_nothing(lab, monkeypatch):
+    """No picking: a run that measures an idea closed on nothing holds it open as a run waiting to be counted, the way it
+    would an open one, so its head can't count the runs that won and leave out the ones that lost."""
+    c, app, kob, bob, x, task = lab
+    hid = lock(c, kob, x)
+    close_on_nothing(c, app, kob, x, hid)
+    run = old_run(c, app, monkeypatch, bob, x, task, arms=(("qwen", 2.40), ("untouched", 2.31)))   # a loss
+    h = idea(c, kob, hid)
+    assert h["status"] == "testing" and h["gates"]["code"]["why"] == "uncounted", (h["status"], h["gates"]["code"])
+    assert card(c, kob, x, hid)["count_ready"]["run"] == run
+
+
+def test_an_idea_waiting_on_its_replication_isnt_closed_again_by_the_old_report(lab, monkeypatch):
+    c, app, kob, bob, x, task = lab
+    r = c.post(f"/labs/{x['id']}/hypotheses", headers=H(kob), json={
+        "text": "With the size fix qwen's code loss stays below 2.0664", "metric": METRIC, "arm": "qwen", "bar_value": 2.0664,
+        "higher": False, "seeds": 3, "bar": True})
+    assert r.status_code == 200, r.text
+    hid = r.json()["id"]
+    close_on_nothing(c, app, kob, x, hid)
+    assert count(c, kob, hid, old_run(c, app, monkeypatch, bob, x, task)).status_code == 200
+    h = idea(c, kob, hid)
+    assert h["status"] == "testing" and h["gates"]["code"]["why"] == "replicate" and h["reason"] is None, (h["status"], h["reason"])
+    assert count(c, kob, hid, old_run(c, app, monkeypatch, bob, x, task, title="Size fix, again")).status_code == 200
