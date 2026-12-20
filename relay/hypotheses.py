@@ -1244,14 +1244,17 @@ class Hypotheses:
     def _left_out(self, c, r):
         """The first run with numbers that the locked test r measures and that doesn't count toward it yet (ideas.py
         countable: one the hub would have linked when it was proposed), or None."""
-        if r["status"] not in ("untested", "testing") or r["declared_at"] is None:
+        if r["declared_at"] is None or r["status"] not in ("untested", "testing", "inconclusive"):
             return None
         ideas = getattr(self.hub, "ideas", None)
         if ideas is None:   # never judged blind to them: worked out before the hub is wired, it fails (safe_evaluate keeps the
             #                 old verdict, and the start-up pass is tried again next start), where it once passed on what counted
             raise RuntimeError("hypotheses.hub.ideas isn't wired: an open locked test can't be judged before it is (hub.py)")
+        # one closed on nothing waits on the run too, as an open one would: its head can't count only the runs that won
+        if r["status"] == "inconclusive" and not ideas.closed_on_nothing(c, r):
+            return None
         lab = c.execute("SELECT * FROM labs WHERE id=?", (r["lab"],)).fetchone()
-        late = ideas.uncounted(c, lab, r, numbered=True, first=True) if lab else []
+        late = ideas.uncounted(c, lab, r, numbered=True, first=True, closed_ok=True) if lab else []
         return late[0] if late else None
 
     def test_rows(self, c, r, tasks: list, run_refs: list) -> list:
@@ -1424,10 +1427,22 @@ class Hypotheses:
             c.execute("INSERT INTO metrics(lab,task,run,name,value,seed,arm,created,grp) VALUES (?,?,?,?,?,?,?,?,?)",
                       (lab, task, run, m["name"], m["value"], m["seed"], m["arm"], self.hub.now(), group_key(m.get("group"))))
         if ms:                                    # new numbers: every hypothesis they could count for is worked out again
-            for h in self._touched_by(c, task, run):
+            for h in sorted(set(self._touched_by(c, task, run)) | set(self._measured_by(c, lab, {m["name"] for m in ms}))):
                 if self.safe_evaluate(c, h):
                     self.safe_ask_rival(c, h)
         return len(ms)
+
+    def _measured_by(self, c, lab: str, names: set) -> list:
+        """The locked tests in the lab on a metric these numbers name that a run may still count toward: open, or closed
+        on nothing (ideas.closed_on_nothing). Each is worked out again, so a run nobody linked shows on it as one waiting to
+        be counted, whether it won or lost (its head can't leave out a losing one by counting only the winners)."""
+        ideas = getattr(self.hub, "ideas", None)
+        if not names or ideas is None:
+            return []
+        q = ",".join("?" * len(names))
+        return [r["id"] for r in c.execute(f"SELECT * FROM hypotheses WHERE lab=? AND declared_at IS NOT NULL AND decided_by IS NULL "
+                                           f"AND status IN ('untested','testing','inconclusive') AND metric IN ({q})", (lab, *sorted(names)))
+                if r["status"] != "inconclusive" or ideas.closed_on_nothing(c, r)]
 
     def _touched_by(self, c, task: Optional[int], run: Optional[str]) -> list:
         hs = set()
@@ -1891,8 +1906,12 @@ class Hypotheses:
                 status, reason = "inconclusive", next(x["says"] for x in g.values() if x["state"] == "fail")
                 if lost:                              # a loss nobody else has checked: labels swapped or a wrong direction look the same
                     reason = (reason + " Not called falsified until another agent opens that run and its check holds.")[:600]
-            elif (done := c.execute("SELECT * FROM lab_tasks WHERE hypothesis=? AND kind='work' AND status IN ('done','stuck') ORDER BY finished DESC",
-                                    (hid,)).fetchall()) and not self.pending(c, hid) and not any(
+            # a locked test whose run waits to be counted, or whose counted numbers passed (a replication still to come
+            # included), isn't closed by its tasks ending: the runs decide (Dec 20: an agent's report of a crash closed an
+            # idea whose full run then couldn't count)
+            elif not (r["metric"] and (code.get("why") in ("uncounted", "replicate") or code.get("state") == "pass")) and (
+                    done := c.execute("SELECT * FROM lab_tasks WHERE hypothesis=? AND kind='work' AND status IN ('done','stuck') ORDER BY finished DESC",
+                                      (hid,)).fetchall()) and not self.pending(c, hid) and not any(
                     t["finding"] == "supports" for t in done):
                 t = done[0]                               # every test is over and none supported it: not settled either way
                 status, reason = "inconclusive", f"{t['owner']}: {t['summary'] or t['result'] or t['status']}"[:600]

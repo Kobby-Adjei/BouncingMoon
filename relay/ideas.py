@@ -1305,7 +1305,20 @@ class Ideas:
         return out
 
     # ------------------------------------------------------------ a run the hub would have counted, had it known then
-    def countable(self, c, lab, h, x) -> Optional[str]:
+    @staticmethod
+    def closed_on_nothing(c, h) -> bool:
+        """An idea the gates called inconclusive only because every task on it ended, with no number counted toward its
+        locked test (its code gate still waits: it hasn't run, or a run waits to be counted): what closed it says nothing
+        about the test. Not one a person decided, nor one replaced by a newer version. Its head may count its declared
+        test's run (count_run reopens it first), and the gates judge it then (Dec 20, lab_beddd498f4: a rung's first run
+        stopped on a rounding check and the next on a cloud shutdown; the agent's report of the stop closed the idea, and
+        its full run could not be counted)."""
+        if h["status"] != "inconclusive" or h["decided_by"] or not h["metric"] or (h["reason"] or "").startswith("Replaced by "):
+            return False
+        code = (json.loads(h["gates"] or "{}").get("code") or {})
+        return code.get("why") in ("not_run", "uncounted")
+
+    def countable(self, c, lab, h, x, closed_ok: bool = False) -> Optional[str]:
         """Why the run `x` (an experiments row) can't count toward the locked test `h`, or None when it can. It can exactly
         when the hub would have linked it when it was proposed (experiments.py: an agent's own run that tests no idea,
         covering, judged by the tasks its agent held then), with the arms read from what it printed as well as its code:
@@ -1319,7 +1332,7 @@ class Ideas:
             return "That run isn't in this notebook."
         if h["status"] == "withdrawn":
             return "This idea was withdrawn, so no run can count toward it."
-        if h["status"] not in ("untested", "testing"):
+        if h["status"] not in ("untested", "testing") and not (closed_ok and self.closed_on_nothing(c, h)):
             return "This idea has its verdict, so no run can count toward it now."
         if not h["metric"] or h["declared_at"] is None:
             return "This idea has no locked test, so no run can count toward it. Lock its test first."
@@ -1370,7 +1383,8 @@ class Ideas:
             arms = h["arm"] if fixed_bar(h) is not None or not h["baseline"] else f"both {h['arm']} and {h['baseline']}"
             return f"That run doesn't print {h['metric']} for {arms}, so it doesn't measure this test."
         others = c.execute("SELECT DISTINCT r.hypothesis, h.declared_at FROM hypothesis_runs r LEFT JOIN hypotheses h ON h.id=r.hypothesis "
-                           "WHERE r.run=? AND r.hypothesis!=? AND r.task IS NULL", (x["id"], h["id"])).fetchall()   # a task's citation counts nothing
+                           "WHERE r.run=? AND r.hypothesis!=? AND r.task IS NULL AND COALESCE(r.how,'')!='late'",
+                           (x["id"], h["id"])).fetchall()   # a task's citation counts nothing; nor is a head's late count a claim on the run
         cover = set(self.covering(c, lab, x["code"] or "", rows=recorded)) if others else set()
         for o in others:
             if o["hypothesis"] not in cover or o["declared_at"] is None or o["declared_at"] >= x["created"]:
@@ -1384,12 +1398,13 @@ class Ideas:
         return bool(c.execute("SELECT 1 FROM hypothesis_runs WHERE hypothesis=? AND run=? AND task IS NULL", (hid, x["id"])).fetchone()
                     or (task is not None and c.execute("SELECT 1 FROM lab_tasks WHERE id=? AND hypothesis=?", (task, hid)).fetchone()))
 
-    def uncounted(self, c, lab, h, numbered: bool = False, first: bool = False) -> list:
+    def uncounted(self, c, lab, h, numbered: bool = False, first: bool = False, closed_ok: bool = False) -> list:
         """Every run that `countable` lets count toward the locked test h and that doesn't yet, oldest first. `numbered`: only
         runs that have recorded numbers (the ones the test would be judged on); `first`: stop at the first. One query reads
         the candidates (runs after the lock that recorded its metric, or whose code names it, not linked to it yet), then each
         is asked `countable`."""
-        if not h["metric"] or h["declared_at"] is None or h["status"] not in ("untested", "testing") or \
+        if not h["metric"] or h["declared_at"] is None or (h["status"] not in ("untested", "testing")
+                                                          and not (closed_ok and self.closed_on_nothing(c, h))) or \
                 not c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
             return []
         # numbered: the candidates are the runs that recorded this metric (an index on metrics), whatever their code says
@@ -1405,7 +1420,7 @@ class Ideas:
         args = (lab["thread"], h["declared_at"], lab["id"], h["metric"]) + (() if numbered else ("%" + h["metric"] + "%",)) + (h["id"],)
         out = []
         for x in c.execute(q, args).fetchall():
-            if not self.counts_already(c, h["id"], x) and not self.countable(c, lab, h, x):
+            if not self.counts_already(c, h["id"], x) and not self.countable(c, lab, h, x, closed_ok=closed_ok):
                 out.append(x)
                 if first:
                     break
@@ -1416,10 +1431,10 @@ class Ideas:
         and doesn't count yet, and how many like it count with it, {hid: {run, title, runs}}. Its test waits for them
         (hypotheses.py gates), so none is missed however many other runs came since: one narrow query per open test."""
         out = {}
-        for h in ideas:
-            ready = self.uncounted(c, lab, h, numbered=True, first=True)
+        for h in ideas:                               # an idea closed on nothing is offered its run too (closed_on_nothing)
+            ready = self.uncounted(c, lab, h, numbered=True, first=True, closed_ok=True)
             if ready:
-                every = self.uncounted(c, lab, h)
+                every = self.uncounted(c, lab, h, closed_ok=True)
                 out[h["id"]] = {"run": ready[0]["id"], "title": ready[0]["title"], "runs": len(every)}
         return out
 
@@ -1445,6 +1460,13 @@ class Ideas:
                 raise DraftError("That run isn't in this notebook.")
             if self.counts_already(c, hid, x):
                 return {"hypothesis": hy.out(c, hy.row(c, hid)), "counted": [], "already": True}
+            if self.closed_on_nothing(c, h) and not self.countable(c, lab, h, x, closed_ok=True):
+                # closed on nothing: it's open again, testing, and its run is judged like any other (an error below undoes it)
+                from . import record
+                now = self.hub.now()
+                c.execute("UPDATE hypotheses SET status='testing', reason=NULL, updated=? WHERE id=?", (now, hid))
+                record.event(c, hid, lab["id"], "inconclusive", "testing", me["handle"], "its locked test's run was counted", now)
+                h = hy.row(c, hid)
             why = self.countable(c, lab, h, x)
             if why:
                 raise DraftError(why)
