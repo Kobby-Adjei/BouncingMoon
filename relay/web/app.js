@@ -5989,8 +5989,8 @@ function plainStatus(x) {
   if (x.status === "falsified" || why === "wrong_way") return ["Didn't hold.", `${why === "wrong_way" ? "The run went the other way." : "The checks found it doesn't hold."}`];
   if (x.status === "inconclusive") return ["Not settled.", `${why === "noise" ? "The difference could be chance." : "The checks can't tell yet."}`];
   if (!t) return ["Not tested yet.", "No test is locked, so only sources can settle it."];
-  if (why === "ran_before") return ["Not tested yet.", "Every run it cites ran before its test was locked, so their numbers can't count. It needs a run proposed after the lock."];
-  if (why === "not_linked") return ["Not tested yet.", "The runs cited weren't linked to its test before they ran, so their numbers don't count. It needs a run proposed for it."];
+  if (why === "ran_before") return ["Not tested yet.", "A run it cites ran before its test was locked, so its numbers can't count. It needs a run proposed after the lock."];
+  if (why === "not_linked") return ["Not tested yet.", `The runs cited weren't linked to its test before they ran${((code.cited || {}).ran_before || []).length ? ", or ran before it was locked" : ""}, so their numbers don't count. It needs a run proposed for it.`];
   if (why === "uncounted") return ["Not judged yet.", "A run measures its test and doesn't count yet. Once it counts, with every run like it, the test is judged."];
   if (why === "not_run" || x.status === "untested") return ["Not tested yet.", "It needs a run that tries both versions its locked test compares."];
   const going = { few_seeds: "It needs more runs before chance can be ruled out.", noise: "So far the difference could be chance.", replicate: "It passed once; a second run on fresh seeds must pass too.",

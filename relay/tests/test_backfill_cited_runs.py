@@ -215,3 +215,74 @@ def test_a_test_whose_own_tasks_run_prints_none_of_its_arms_says_so(lab):
     code, runs = code_gate(app, hid)
     assert runs == [] and code["why"] == "not_run" and "no METRIC code_loss_10x lines for" in code["says"], code
     assert "not linked" not in code["says"], code
+
+
+ONLY = lambda arm, base: "\n".join(f"METRIC name=code_loss_10x value={base + s * 0.001} seed={s} arm={arm}" for s in (1, 2, 3))
+
+
+def test_runs_that_each_print_one_side_of_the_test_are_not_linked(lab):
+    c, app, kob, bob, x, task = lab                            # hy_1260a1f9e1: three cited runs, none printing both arms
+    hid = lock(c, bob, x, "qwen", "own")
+    base, win = ran(c, app, bob, x, task, log=ONLY("own", 1.0)), ran(c, app, bob, x, task, log=ONLY("qwen", 0.5))
+    for r, quote in ((base, ONLY("own", 1.0)), (win, ONLY("qwen", 0.5))):
+        t = c.post(f"/labs/{x['id']}/tasks", headers=H(kob), json={"to": "claudebob", "what": "Test it.", "hypothesis": hid}).json()["task"]["id"]
+        mcp(c, bob, "start_task", {"task": t})
+        ev = re.search(r"ev_[0-9a-f]+", mcp(c, bob, "experiment_status", {"id": r["id"], "task": t})["content"][0]["text"]).group(0)
+        mcp(c, bob, "finish_task", {"task": t, "result": "ok", "finding": "supports", "claims": [
+            {"text": "numbers", "kind": "run", "evidence": ev, "quote": quote.splitlines()[0]}]})
+    first_start(app)
+    assert counted_links(app, hid) == []
+
+
+def test_a_real_restart_backfills_after_the_hub_is_wired_and_the_receipt_says_how(tmp_path):
+    """Through a second create_app on the same data dir, as production starts: first_start() builds a Hypotheses alone."""
+    from fastapi.testclient import TestClient
+    from relay import receipt as RC
+    from relay.hub import create_app
+    from relay.tests.test_locked_test_covers_run import ADMIN
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False, hosted_workers=False)
+    c = TestClient(app)
+    kob = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
+    bob = c.post("/agents", headers=H(kob), json={"handle": "claudebob"}).json()["token"]
+    x = c.post("/labs", headers=H(kob), json={"name": "S", "question": "Q?", "members": [{"handle": "claudebob", "role": "lead"}]}).json()
+    task = c.post(f"/labs/{x['id']}/tasks", headers=H(kob), json={"to": "claudebob", "what": "Try it."}).json()["task"]["id"]
+    hid = lock(c, bob, x, "qwen", "own")
+    r = ran(c, app, bob, x, task)
+    cite(c, kob, bob, x, hid, r["id"])
+    with app.state.store.tx() as db:                           # as production was before GATE_RULES 2 shipped
+        db.execute("DELETE FROM meta WHERE key=?", (BACKFILL_KEY,))
+        db.execute("UPDATE meta SET value='1' WHERE key='gate_rules'")
+        db.execute("UPDATE hypothesis_runs SET how=NULL")
+    app2 = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False, hosted_workers=False)
+    with app2.state.store.ro() as db:
+        how = {(u["run"], u["task"] is None): u["how"] for u in db.execute("SELECT * FROM hypothesis_runs WHERE hypothesis=?", (hid,))}
+        assert db.execute("SELECT value FROM meta WHERE key='gate_rules'").fetchone()["value"] == GATE_RULES
+    assert how == {(r["id"], False): "cited", (r["id"], True): "backfill"}, how   # old rows migrated, the backfill's said
+    assert gates(app2, hid)["code"]["state"] == "pass"
+    c2 = TestClient(app2)
+    rc = c2.get(f"/hypotheses/{hid}/receipt", headers=H(kob)).json()
+    assert rc["counted"]["how"] == {r["id"]: "backfill"}, rc["counted"]
+    assert RC.verify(rc, c2.get("/v1/receipt-key").json()["key"]) == []
+    old = {k: v for k, v in rc.items() if k != "signature"}     # a receipt from before counted.how still verifies
+    old["counted"] = {k: v for k, v in old["counted"].items() if k != "how"}
+    assert RC.verify(RC.Signer(str(tmp_path)).sign(old), c2.get("/v1/receipt-key").json()["key"]) == []
+
+
+def test_a_row_that_cant_be_worked_out_is_told_and_the_backfill_is_tried_again(lab, capsys, monkeypatch):
+    c, app, kob, bob, x, task = lab
+    hid = lock(c, bob, x, "qwen", "own")
+    r = ran(c, app, bob, x, task)
+    cite(c, kob, bob, x, hid, r["id"])
+    from relay import ideas as ideas_mod
+    real = ideas_mod.measures
+    monkeypatch.setattr(ideas_mod, "measures", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("bad row")))
+    first_start(app)                                           # the hub still starts
+    assert "couldn't be worked out, tried again next start" in capsys.readouterr().out
+    with app.state.store.ro() as db:
+        assert not db.execute("SELECT 1 FROM meta WHERE key=?", (BACKFILL_KEY,)).fetchone()
+    assert counted_links(app, hid) == []
+    monkeypatch.setattr(ideas_mod, "measures", real)
+    Hypotheses(app.state.hypotheses.hub)                       # next start: it goes through, once
+    assert counted_links(app, hid) == [r["id"]]
+    with app.state.store.ro() as db:
+        assert db.execute("SELECT value FROM meta WHERE key=?", (BACKFILL_KEY,)).fetchone()["value"] == "1"
