@@ -1891,8 +1891,11 @@ class Hypotheses:
                 status, reason = "inconclusive", next(x["says"] for x in g.values() if x["state"] == "fail")
                 if lost:                              # a loss nobody else has checked: labels swapped or a wrong direction look the same
                     reason = (reason + " Not called falsified until another agent opens that run and its check holds.")[:600]
-            elif (done := c.execute("SELECT * FROM lab_tasks WHERE hypothesis=? AND kind='work' AND status IN ('done','stuck') ORDER BY finished DESC",
-                                    (hid,)).fetchall()) and not self.pending(c, hid) and not any(
+            # a locked test whose run waits to be counted, or whose counted numbers passed, isn't closed by its tasks ending:
+            # the run decides (Dec 20: an agent's report of a crash closed an idea whose full run then couldn't count)
+            elif not (r["metric"] and (code.get("why") == "uncounted" or code.get("state") == "pass")) and (
+                    done := c.execute("SELECT * FROM lab_tasks WHERE hypothesis=? AND kind='work' AND status IN ('done','stuck') ORDER BY finished DESC",
+                                      (hid,)).fetchall()) and not self.pending(c, hid) and not any(
                     t["finding"] == "supports" for t in done):
                 t = done[0]                               # every test is over and none supported it: not settled either way
                 status, reason = "inconclusive", f"{t['owner']}: {t['summary'] or t['result'] or t['status']}"[:600]

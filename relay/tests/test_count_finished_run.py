@@ -328,6 +328,12 @@ def test_a_run_counts_toward_an_idea_closed_on_nothing(lab, monkeypatch):
     assert card(c, kob, x, hid)["count_ready"] is None
     h = idea(c, kob, hid)
     assert h["gates"]["code"]["state"] == "pass" and h["gates"]["code"]["why"] == "pass", h["gates"]["code"]
+    # open again, and judged by its run: not closed again by the old report while its other gates wait
+    assert h["status"] == "testing" and h["reason"] is None, (h["status"], h["reason"])
+    # a later run like it still counts toward it, the way it would toward any open test
+    more = old_run(c, app, monkeypatch, bob, x, task, title="Size fix, again")
+    assert card(c, kob, x, hid)["count_ready"]["run"] == more
+    assert count(c, kob, hid, more).status_code == 200
 
 
 def test_an_idea_with_numbers_or_a_persons_verdict_still_takes_no_run(lab, monkeypatch):
@@ -345,3 +351,41 @@ def test_an_idea_with_numbers_or_a_persons_verdict_still_takes_no_run(lab, monke
         assert not app.state.ideas.closed_on_nothing(db, h)
         fake = dict(h); fake["decided_by"] = None; fake["gates"] = '{"code": {"state": "fail", "why": "wrong_way"}}'
         assert not app.state.ideas.closed_on_nothing(db, fake)
+
+
+def lock_vs(c, tok, lab, base):
+    r = c.post(f"/labs/{lab['id']}/hypotheses", headers=H(tok), json={
+        "text": f"qwen beats {base} on the size fix loss", "metric": METRIC, "arm": "qwen", "baseline": base, "higher": False, "seeds": 3})
+    assert r.status_code == 200, r.text
+    return r.json()["id"]
+
+
+def test_counting_toward_a_reopened_idea_takes_the_run_from_no_other_test(lab, monkeypatch):
+    """No picking: a head's count toward one idea is never a claim on the run against another test it measures, so a
+    losing run can't be kept from that test by counting it somewhere else first."""
+    c, app, kob, bob, x, task = lab
+    a = lock_vs(c, kob, x, "own")
+    close_on_nothing(c, app, kob, x, a)
+    b = lock_vs(c, kob, x, "random")
+    run = old_run(c, app, monkeypatch, bob, x, task, arms=(("qwen", 2.0), ("own", 2.5), ("random", 1.5)))   # a loss for b
+    assert card(c, kob, x, b)["count_ready"]["run"] == run
+    assert count(c, kob, a, run).status_code == 200
+    assert card(c, kob, x, b)["count_ready"]["run"] == run                   # b still waits for it
+    r = count(c, kob, b, run)
+    assert r.status_code == 200 and r.json()["counted"] == [run], r.text
+    assert idea(c, kob, b)["gates"]["code"]["why"] == "wrong_way"
+
+
+def test_a_run_waiting_to_be_counted_keeps_its_idea_open(lab, monkeypatch):
+    """The full run finished before the agent's report of an earlier stop: the test waits for it, so the report doesn't
+    close the idea, and the run is offered to its head."""
+    c, app, kob, bob, x, task = lab
+    hid = lock(c, kob, x)
+    run = old_run(c, app, monkeypatch, bob, x, task)
+    n = c.post(f"/labs/{x['id']}/tasks", headers=H(kob), json={"to": "claudebob", "what": "Read the run that stopped.",
+                                                               "hypothesis": hid}).json()["task"]["id"]
+    app.state.tasks.finish("claudebob", n, "An earlier run stopped on a setup check.", [], finding="inconclusive")
+    h = idea(c, kob, hid)
+    assert h["status"] == "testing" and h["gates"]["code"]["why"] == "uncounted", (h["status"], h["gates"]["code"])
+    assert card(c, kob, x, hid)["count_ready"]["run"] == run
+    assert count(c, kob, hid, run).status_code == 200
