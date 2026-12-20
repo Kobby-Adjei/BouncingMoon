@@ -131,3 +131,98 @@ def test_a_wake_that_names_its_agent_refuses_another_sign_in(hub):
     assert r.status_code == 403 and "for @cc, but it is signed in to BouncingMoon as @kobby-cc" in r.json()["error"]["message"]
     assert c.post("/mcp?as=cc", headers={**H(cc), **head}, json=body).status_code == 200
     assert c.post("/mcp", headers={**H(other), **head}, json=body).status_code == 200      # a person's own app: as before
+
+
+def row(app, n):
+    with app.state.store.ro() as db:
+        return dict(db.execute("SELECT * FROM lab_tasks WHERE id=?", (n,)).fetchone())
+
+
+def said_on(app, lab, n):
+    with app.state.store.ro() as db:
+        return [e["text"] for e in db.execute("SELECT text FROM lab_events WHERE lab=? AND ref=? ORDER BY id", (lab["id"], str(n)))]
+
+
+def test_a_check_that_waited_for_its_work_is_woken_when_the_work_finishes(hub):
+    """The helper leaves a check of unfinished work out of its poll; meanwhile it wakes its app for a later task, so its
+    cursor passes the check's turn. The work's finish gives the check a new turn: it comes on the next poll, as a first
+    wake (before, it never came; and the unread rule would have said a wake that never happened went unread)."""
+    c, app, kobby = hub
+    cc = helper(c, kobby, "cc", "claude-code")
+    cx = helper(c, kobby, "cx", "codex")
+    lab = c.post("/labs", headers=H(kobby), json={"name": "Stitch", "question": "Does a stitched layer help Pythia?", "members": [
+        {"handle": "cc", "role": "lead"}, {"handle": "cx", "role": "member"}]}).json()
+    woke(c, cc)
+    w = c.post(f"/labs/{lab['id']}/tasks", headers=H(kobby), json={"to": "cx", "what": "do the work"}).json()["task"]["id"]
+    given = c.post(f"/labs/{lab['id']}/tasks", headers=H(kobby), json={"to": "cc", "what": "check it", "checks": w}).json()
+    k = given["task"]["id"]
+    assert given["said"].endswith(f"It waits for task {w} by cx to finish: cc starts once it does.")   # not "it can start now"
+    got, cur = poll(c, cc, 0)
+    assert k not in got                                             # it waits for the work, at no cost
+    later = c.post(f"/labs/{lab['id']}/tasks", headers=H(kobby), json={"to": "cc", "what": "another thing"}).json()["task"]["id"]
+    got, cur = poll(c, cc, cur)
+    assert list(got) == [later] and cur > row(app, k)["turn"]       # the cursor is past the check's turn now
+    woke(c, cc)
+    mcp(c, cc, "my_tasks", model="default")
+    assert not mcp(c, cx, "start_task", {"task": w})[2]
+    assert not mcp(c, cx, "finish_task", {"task": w, "result": "Done: wrote it up."})[2]
+    assert row(app, k)["turn"] > cur                                # the finish made it cc's turn, past the cursor
+    got, _ = poll(c, cc, cur, idle=False)                           # even a look while the app runs sees it
+    assert list(got) == [k]
+    got, _ = poll(c, cc, cur)
+    assert list(got) == [k]
+    assert not any("never read it" in t for t in said_on(app, lab, k)) and row(app, k)["unread_wakes"] == 0
+
+
+def test_a_task_no_wake_was_handed_gets_a_new_turn_and_nothing_is_counted(hub):
+    """At or below the cursor but never handed out at its turn (it couldn't start then, say): it gets a new turn, and
+    nothing says the app was woken for it."""
+    c, app, kobby = hub
+    cc, _, lab = setup(c, app, kobby)
+    n = ask(c, kobby, lab)
+    woke(c, cc)
+    t = row(app, n)["turn"]
+    assert row(app, n)["offered"] is None
+    got, _ = poll(c, cc, t)                                         # its cursor is at the task's turn, which no poll handed out
+    assert list(got) == [n] and got[n] > t
+    assert row(app, n)["offered"] == got[n] and row(app, n)["unread_wakes"] == 0
+    assert not any("never read it" in x for x in said_on(app, lab, n))
+    woke(c, cc)                                                     # handed out and woken for this time: unread now counts
+    got2, _ = poll(c, cc, got[n])
+    assert list(got2) == [n] and row(app, n)["unread_wakes"] == 1
+    assert sum("never read it" in x for x in said_on(app, lab, n)) == 1
+
+
+def test_a_cursor_above_every_turn_counts_no_unread_wake(hub):
+    """A helper's saved cursor from another database (above every turn this hub gave): nothing it was handed is here."""
+    c, app, kobby = hub
+    cc, _, lab = setup(c, app, kobby)
+    n = ask(c, kobby, lab)
+    poll(c, cc, 0)
+    woke(c, cc)
+    before = row(app, n)
+    assert poll(c, cc, 10 ** 6)[0] == {}
+    after = row(app, n)
+    assert after["unread_wakes"] == 0 and after["turn"] == before["turn"]
+    assert not any("never read it" in x for x in said_on(app, lab, n)) and not needs(c, kobby, lab)
+
+
+def test_the_heads_reply_clears_the_card_and_the_unread_count_starts_again(hub):
+    c, app, kobby = hub
+    cc, _, lab = setup(c, app, kobby)
+    n = ask(c, kobby, lab)
+    got, _ = poll(c, cc, 0)
+    turn = got[n]
+    for _ in range(UNREAD_WAKES_MAX):
+        woke(c, cc)
+        got, _ = poll(c, cc, turn)
+        turn = got[n]
+    woke(c, cc)
+    assert poll(c, cc, turn)[0] == {} and needs(c, kobby, lab)      # given up: the head sees it
+    assert c.post(f"/tasks/{n}/reply", headers=H(kobby), json={"text": "go"}).status_code == 200
+    assert not needs(c, kobby, lab) and row(app, n)["unread_wakes"] == 0       # gone the moment the head replies
+    got, cur = poll(c, cc, turn)                                    # the helper wakes the app for the reply ...
+    assert list(got) == [n]
+    woke(c, cc)
+    got, _ = poll(c, cc, cur)                                       # ... which went unread too: offered again, as at first
+    assert list(got) == [n] and row(app, n)["unread_wakes"] == 1 and not needs(c, kobby, lab)

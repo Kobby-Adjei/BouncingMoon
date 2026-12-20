@@ -237,7 +237,7 @@ class Watchdog:
                 lab = hub.labs.row(c, r["lab"])
                 hub.labs.event(c, lab, "task", f"BouncingMoon closed {r['owner']}'s question on task {r['id']}: {why}", ref=r["id"])
                 if r["blocking"] or not r["q_proposal"]:      # a question to a person always held the task (talk.waits)
-                    c.execute("UPDATE lab_tasks SET turn=?, seen=NULL, touched=? WHERE id=?", (tasks._turn(c), now, r["id"]))
+                    c.execute("UPDATE lab_tasks SET turn=?, seen=NULL, unread_wakes=0, touched=? WHERE id=?", (tasks._turn(c), now, r["id"]))
                     tasks._woke(r["owner"], r["id"])
                 hub.lab_changed(c, lab["thread"])
                 closed.append((r["id"], r["q"]))
