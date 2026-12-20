@@ -320,7 +320,9 @@ def test_sign_in_and_adding_agents_are_kept():
     assert sw.count("reload()") >= 4 and sw.count("location.reload()") == 1 and 'sessionStorage.setItem("bm_ask_focus", LAB)' in sw
     assert 'document.addEventListener("focusout"' in sw and "field(e.target) && empty(e.target)) whenStill()" in sw
     assert 'for (const k of ["keydown", "pointermove", "wheel", "scroll"]) document.addEventListener(k, active, { capture: true, passive: true });' in sw
-    assert 'for (const k of ["pointerup", "pointercancel"])' in sw and "if (held || Date.now() - activeAt < STILL) return whenStill();" in sw
+    assert 'for (const k of ["pointerup", "pointercancel"])' in sw and "if (held || busy() || Date.now() - activeAt < STILL) return whenStill();" in sw
+    # a tap under way holds the load too: a menu open, a press on its way, a row saying what a tap did, selected text
+    assert "!!openMenu || ui.sending.size > 0 || [...(ui.doneRows || new Map()).values()].some((v) => v.until > Date.now())" in sw
     assert "!held && Date.now() - activeAt > 30000" in sw and "setTimeout(() => { if (stale && !busy()" not in sw
     html = open(os.path.join(WEB, "app.html")).read()
     assert "html:has(dialog:modal), html:has(dialog:modal) body, html:has(.reader), html:has(.reader) body { overflow: hidden;" in html   # nothing scrolls beneath a sheet

@@ -1,12 +1,16 @@
 """Needs you, in Chrome against a hub served here, as the owner saw it on Dec 19 (lab_beddd498f4):
 
 - after a run's Approve, its row stays a moment saying what the tap did, and "your OK" is said to you, not your handle's;
-- Decline run from the row's ⋯ says Declined there, never the Approve button's "Approved, queued to run";
+- Decline run from the row's ⋯ says Declined there, with the grey mark, never the Approve button's "Approved, queued to run";
+- an Approve on a run declined elsewhere meanwhile says what the hub said ("Nothing to approve: it declined"), never "Approved";
+- a page a deploy made stale doesn't load again under an open ⋯ menu, or under the row a tap left saying what it did;
 - the bar's "Needs you N" and Where you are's "Waits on you · N things" are one count;
 - opening a notebook twice while its first read is on its way never puts the loading screen back over the Ask box.
 """
+import json
 import socket
 import tempfile
+import urllib.request
 import threading
 import time
 
@@ -81,11 +85,25 @@ def served():
                 if "is not found" not in str(e):
                     raise
                 pytest.skip(f"no Chrome: {e}")
-            yield b, port, {"kob": kob, "lab": lab["id"], "run": run["id"], "hid": hid, "other": other["id"], "nay": nay["id"]}
+            yield b, port, {"kob": kob, "bob": bob, "lab": lab["id"], "run": run["id"], "hid": hid, "other": other["id"], "nay": nay["id"],
+                            "thread": other["thread"], "task": ot}
             b.close()
     finally:
         server.should_exit = True
         t.join(10)
+
+
+def call(port, tok, method, path, body=None):
+    r = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method=method, headers={**H(tok), "Content-Type": "application/json"},
+                               data=json.dumps(body if body is not None else {}).encode())
+    with urllib.request.urlopen(r) as x:
+        return json.loads(x.read() or b"null")
+
+
+def propose(port, s, title):
+    """a fresh run in the Decline here notebook, its code its own (a twin of a waiting run isn't approved)"""
+    return call(port, s["bob"], "POST", "/experiments", {"thread": s["thread"], "title": title, "minutes": 2, "task": s["task"],
+                                                         "code": f"print({title!r})"})["id"]
 
 
 def page(b, port, s):
@@ -175,5 +193,73 @@ def test_decline_from_the_menu_says_declined_not_approved(served):
     done = pg.wait_for_selector(f'#c-next [data-k="next-done-approve-r{s["nay"]}"]')
     said = done.text_content()
     assert "Declined" in said and "Approved" not in said, said
+    assert not errors, errors
+    pg.context.close()
+
+
+def test_decline_says_declined_with_the_grey_mark(served):
+    b, port, s = served
+    run = propose(port, s, "Grey on decline")
+    pg, errors = page(b, port, s)
+    pg.goto(f"http://127.0.0.1:{port}/app#n/{s['other']}")
+    pg.reload(wait_until="load")
+    pg.click(f'#c-next [data-uid="approve-r{run}"] [data-k^="next-more-"]')
+    pg.click('.menu button:has-text("Decline run")')
+    done = pg.wait_for_selector(f'#c-next [data-k="next-done-approve-r{run}"]')
+    assert done.query_selector(".smk .chdot") and not done.query_selector(".smk.ok"), done.inner_html()   # grey: set aside, not done and held up
+    assert not errors, errors
+    pg.context.close()
+
+
+def test_approve_after_a_decline_elsewhere_says_what_the_hub_said(served):
+    b, port, s = served
+    run = propose(port, s, "Declined elsewhere")
+    pg, errors = page(b, port, s)
+    pg.goto(f"http://127.0.0.1:{port}/app#n/{s['other']}")
+    pg.reload(wait_until="load")
+    pg.click(f'#c-next [data-uid="approve-r{run}"] [data-k^="next-approve"]')
+    pg.wait_for_selector('dialog[open] button:has-text("Approve run")')
+    call(port, s["kob"], "POST", f"/experiments/{run}/decline")                        # someone declines it elsewhere, the sheet still open
+    pg.click('dialog[open] button:has-text("Approve run")')
+    done = pg.wait_for_selector(f'#c-next [data-k="next-done-approve-r{run}"]')
+    said = done.text_content()
+    assert "Nothing to approve" in said and "declined" in said and "Approved" not in said, said
+    assert done.query_selector(".smk .chdot") and not done.query_selector(".smk.ok"), done.inner_html()
+    assert not errors, errors
+    pg.context.close()
+
+
+def test_a_stale_page_waits_for_the_menu_and_the_row_a_tap_left(served):
+    b, port, s = served
+    run = propose(port, s, "Decline on a stale page")
+    pg, errors = page(b, port, s)
+    pg.goto(f"http://127.0.0.1:{port}/app#n/{s['other']}")
+    pg.reload(wait_until="load")
+    pg.wait_for_selector(f'#c-next [data-uid="approve-r{run}"]')
+    assert pg.evaluate("() => 'serviceWorker' in navigator")
+    pg.click('[data-k="ask-text"]')                                                    # a field in use: a deploy waits on it
+    pg.evaluate("""() => { window.__here = true;                                       // a deploy's new copy takes over (its first is this device's own)
+      navigator.serviceWorker.dispatchEvent(new Event('controllerchange')); navigator.serviceWorker.dispatchEvent(new Event('controllerchange')); }""")
+    assert pg.evaluate("() => window.__here")
+    # the focus leaves the empty field for the row's ⋯: the menu open holds the load, however long it stays open
+    pg.click(f'#c-next [data-uid="approve-r{run}"] [data-k^="next-more-"]')
+    time.sleep(4)
+    assert pg.evaluate("() => window.__here") and pg.locator('.menu button:has-text("Decline run")').is_visible()
+    pg.click('.menu button:has-text("Decline run")')
+    done = f'#c-next [data-k="next-done-approve-r{run}"]'
+    pg.wait_for_selector(done)
+    t0 = time.time()
+    time.sleep(6.5)                                                                    # the row saying Declined keeps its 8 s
+    assert pg.evaluate("() => window.__here") and pg.locator(done).count(), time.time() - t0
+    # and once it's gone and the page is still, the new copy loads
+    for _ in range(100):
+        try:
+            if not pg.evaluate("() => window.__here"):
+                break
+        except Exception:
+            pass
+        time.sleep(0.1)
+    pg.wait_for_load_state("load")
+    assert not pg.evaluate("() => window.__here")
     assert not errors, errors
     pg.context.close()
