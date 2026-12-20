@@ -2552,7 +2552,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     from . import hypotheses as hypotheses_mod
     hypotheses = hypotheses_mod.Hypotheses(SimpleNamespace(store=store, now=_now, SYSTEM=SYSTEM, labs=labs, tasks=tasks,
                                                             provenance=provenance, person_of=person_of, lab_changed=lab_changed,
-                                                            datachecks=datachecks))
+                                                            datachecks=datachecks))   # start(): below, once wired
     app.state.hypotheses = hypotheses
     hypotheses_mod.mount(app, SimpleNamespace(auth=auth, store=store, open_gate=open_gate), hypotheses)
     from . import receipt as receipt_mod             # a verdict anyone can check without trusting the hub (receipt.py)
@@ -2589,6 +2589,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     app.state.ideas = ideas
     ideas.hub.experiments = experiments           # a drafted idea is locked with the run it was drafted for, as one approval
     experiments.hub.ideas = ideas                 # a run that measures the question with no idea gets one drafted
+    hypotheses.start()                            # the start-up pass, once what a verdict reads is wired (hypotheses.py)
     ideas_mod.mount(app, SimpleNamespace(auth=auth), ideas)
     from . import show as show_mod                # an agent shows a decision, a plan or a result as blocks the app draws
     show = show_mod.Show(SimpleNamespace(store=store, now=_now, labs=labs, tasks=tasks, talk=talk, experiments=experiments,

@@ -119,6 +119,10 @@ def test_a_falsified_receipt_includes_the_check_that_falsified_it(board):
     assert rt_row["hypothesis"] is None
     rt = rt_row["id"]
     app.state.tasks.finish("claude", rt, "It hurt.", [], finding="inconclusive")
+    with app.state.store.tx() as cx:                 # the head counts the finished run toward h (a late link, as ideas.count_run
+        # makes it): a citation counts nothing
+        app.state.hypotheses.link_run(cx, "kobby", app.state.labs.row(cx, labx["id"]), h["id"], xid, late=True)
+        app.state.hypotheses.safe_evaluate(cx, h["id"])
     s = give(app, labx["id"], "claude", "Cite run.", hypothesis=h["id"])
     with app.state.store.tx() as cx:
         er = app.state.provenance.record(cx, labx["id"], s, "claude", "run", xid, log)

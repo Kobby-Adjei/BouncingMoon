@@ -166,6 +166,22 @@ def came_from(c, t) -> list:
     return out
 
 
+def given_for_question(c, t) -> bool:
+    """Task t was given to work on a question of the chain, or came from such work (came_from: handed on, split off,
+    reading its run): its runs explore. Told by what was fixed when the work was given, never by who the chain names
+    today: a plain task whose answer closes the notebook's own question (Chain.record, at its finish) joins that question
+    only then, after its runs, so that membership doesn't count (Chain.task_set, read now, would count it)."""
+    if not c.execute("SELECT 1 FROM sqlite_master WHERE name='questions'").fetchone():
+        return False
+    for u in [t, *came_from(c, t)]:
+        for q in c.execute("SELECT * FROM questions WHERE lab=? AND (task=? OR EXISTS (SELECT 1 FROM json_each(tasks) j WHERE j.value=?))",
+                           (u["lab"], u["id"], u["id"])).fetchall():
+            if q["parent"] is None and q["done"] is not None and u["finished"] is not None and q["done"] >= u["finished"] - 1:
+                continue                             # the notebook's own question, answered by this work as it finished
+            return True
+    return False
+
+
 def limit_reached(c, lab, now: float) -> Optional[dict]:
     """The chain stopped picking at its hours or money limit with questions still waiting: what Needs you says, with an
     estimate from what the waiting questions say they need (minutes of GPU, dollars), or None."""
@@ -293,7 +309,8 @@ class Chain:
     def of_task(self, c, n: int):
         return c.execute("SELECT * FROM questions WHERE task=? ORDER BY id DESC LIMIT 1", (n,)).fetchone()
 
-    def task_set(self, c, lab_id: str) -> set:
+    @staticmethod
+    def task_set(c, lab_id: str) -> set:
         """Every task that worked on a question in this lab: their runs are exploring."""
         out = set()
         for r in c.execute("SELECT task, tasks FROM questions WHERE lab=?", (lab_id,)):

@@ -138,12 +138,12 @@ def test_the_rival_must_check_the_work_that_backs_it(board):
         raise RuntimeError("bad row")
     HY.Hypotheses.evaluate = broken                                     # one re-evaluation fails: the marker stays old, to try again
     try:
-        HY.Hypotheses(app.state.hypotheses.hub)
+        HY.Hypotheses(app.state.hypotheses.hub, start=True)
     finally:
         HY.Hypotheses.evaluate = real
     with app.state.store.ro() as cx:
         assert cx.execute("SELECT value FROM meta WHERE key='rival_rule'").fetchone()["value"] == "1"
-    HY.Hypotheses(app.state.hypotheses.hub)
+    HY.Hypotheses(app.state.hypotheses.hub, start=True)
     assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["status"] == "survived"
     with app.state.store.ro() as cx:
         assert cx.execute("SELECT value FROM meta WHERE key='rival_rule'").fetchone()["value"] == HY.RIVAL_RULE

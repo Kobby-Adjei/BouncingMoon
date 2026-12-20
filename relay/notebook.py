@@ -337,6 +337,28 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                     asked_last[t["owner"]] = max(asked_last.get(t["owner"], 0), t["finished"])
         col = lambda t, k: t[k] if k in t.keys() else None
         idea_of = lambda t: col(t, "hypothesis") or (col(by_id[t["checks"]], "hypothesis") if t["checks"] in by_id else None)
+        # what a run's numbers count toward, as the gate reads them (hypotheses.gates, test_rows): the idea its own task
+        # tests, or one it was linked to before it ran (no task); only an idea with a locked test, and not a run that
+        # started before the test was locked. Not idea_of: a check's runs don't count toward the idea of the work it checks.
+        # A run cell's idea, pilot and explore marks come from this too, so they say what the app's "Counts toward" line
+        # says (app.js countsLine)
+        locked = {h["id"]: h["declared_at"] for h in c.execute(
+            "SELECT id, declared_at FROM hypotheses WHERE lab=? AND metric IS NOT NULL AND declared_at IS NOT NULL AND status!='withdrawn'",
+            (r["id"],))} if has("hypotheses") else {}
+        before = {}
+        if locked and has("hypothesis_runs"):
+            for u in c.execute("SELECT u.run, u.hypothesis FROM hypotheses h JOIN hypothesis_runs u ON u.hypothesis=h.id "
+                               "WHERE h.lab=? AND u.task IS NULL ORDER BY u.rowid", (r["id"],)):
+                before.setdefault(u["run"], []).append(u["hypothesis"])
+
+        def counts_of(ref, t, created=None, started=None):
+            if not locked:
+                return []
+            own = col(t, "hypothesis") if t else None
+            hs = ([own] if own else []) + [h for h in before.get(ref, []) if h != own]
+            # a run that started before the test was locked could have been watched first (test_rows)
+            return [h for h in hs if h in locked and not (created is not None and started is not None
+                                                         and created <= locked[h] and started <= locked[h])]
         asks = {}                                        # idea -> open prior-work searches; paper -> open source questions
         pre = tk.prefetch(c, r["id"]) if hasattr(tk, "prefetch") else None      # every task's files, checks and runs, at once
         claimed = prov.of_lab(c, r["id"]) if prov and has("claims") else {}       # every task's claims, at once
@@ -373,6 +395,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                     "seconds": round(t["finished"] - (t["started"] or t["created"])) if t["finished"] else None,
                     "doing": o.get("doing"), "progress": _tail(o.get("progress"), 2000) if t["status"] == "working" else None,
                     "quiet": o["quiet"], "reach": o["reach"], "cost": o.get("cost") or 0, "idea": idea_of(t), "purpose": purpose,
+                    "counts": counts_of(None, t) if t["kind"] == "work" else [],      # what a run it proposes would count toward, by its task alone
                     "step": t["step"], "thread": said_on.get(t["id"], []), "asking": None if public else o.get("asking"),
                     "model": o.get("model"), "model_label": o.get("model_label"), "model_mode": o.get("model_mode"),
                     "model_pick": None if public else o.get("model_pick"), "model_usual": o.get("model_usual"),
@@ -432,10 +455,6 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
             if x.get("closing_ask") and (newest.get(x["by"]) is not x or (x["finished"] or 0) < asked_last.get(x["by"], 0)):
                 x["closing_ask"]["older"] = True
         tick("tasks")
-        # runs counted toward an idea, whatever linked them (a task testing it, a claim citing them, locked with it)
-        ran_for = {u["run"]: u["hypothesis"] for u in c.execute(
-            "SELECT u.run, u.hypothesis FROM hypotheses h JOIN hypothesis_runs u ON u.hypothesis=h.id WHERE h.lab=? ORDER BY u.rowid",
-            (r["id"],))} if has("hypothesis_runs") and has("hypotheses") else {}
         measures = lambda text: "METRIC " in (text or "")
         # ---- code an agent ran in the lab's cloud machine: the code, and the output the hub itself saw
         if has("code_runs"):
@@ -452,11 +471,12 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                     continue
                 last = again.get(x["id"])
                 t = by_id.get(x["task"])
-                counts = (idea_of(t) if t else None) or ran_for.get(f"code_run:{x['id']}")
+                cnt = counts_of(f"code_run:{x['id']}", t, created=x["created"], started=x["created"])
+                counts = cnt[0] if cnt else (idea_of(t) if t else None)     # the idea it counts toward, else the one its task is about
                 manifest = json.loads(x["manifest"] or "{}") if whole_output else {}
                 cells.append({"kind": "run", "id": f"r{x['id']}", "run": x["id"], "ref": f"code_run:{x['id']}", "time": x["created"], "by": x["by"],
-                              "task": x["task"], "idea": counts, "check": bool(t and t["kind"] == "check"),
-                              "pilot": bool(not counts and measures(x["stdout"]) and not (t and t["kind"] == "check")),
+                              "task": x["task"], "idea": counts, "check": bool(t and t["kind"] == "check"), "counts": cnt,
+                              "pilot": bool(not counts and measures(x["stdout"]) and not (t and t["kind"] == "check")),     # counts toward nothing, its task about no idea
                               **code_of(x["code"]), "stdout": output(x["stdout"]), "stderr": output(x["stderr"], 3000),
                               **({"kept": k} if not whole_output and (k := _kept(x["stdout"])) else {}),
                               "exit_code": x["exit_code"], "seconds": x["seconds"], "rerun": dict(last) if last else None,
@@ -469,17 +489,13 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
         # ---- runs that wait for an OK (or ran after one), on the lab's machine
         from .modelcalls import summary as calls_summary     # a run's model calls, in one line (modelcalls.py)
         if has("experiments"):
-            linked = {}                                  # a person's own run, done to test an idea
-            if has("hypothesis_runs"):
-                linked = {u["run"]: u["hypothesis"] for u in c.execute(
-                    "SELECT h.run, h.hypothesis FROM hypothesis_runs h JOIN experiments x ON x.id=h.run WHERE x.thread=? AND h.task IS NULL",
-                    (r["thread"],))}
             for x in c.execute("SELECT * FROM experiments WHERE thread=? ORDER BY created", (r["thread"],)):
                 e = hub.experiments.out(x, full=True, files=False)
                 if e["task"] in hidden:
                     continue
                 t = by_id.get(e["task"]) if e["task"] else None
-                counts = (idea_of(t) if t else None) or linked.get(e["id"]) or ran_for.get(e["id"])
+                cnt = counts_of(e["id"], t, e["created"], e.get("started"))
+                counts = cnt[0] if cnt else (idea_of(t) if t else None)     # the idea it counts toward, else the one its task is about
                 cells.append({"kind": "experiment", "id": e["id"], "ref": e["id"], "time": e["created"], "by": e["proposed_by"], "title": e["title"],
                               "pilot": bool(not counts and (e.get("pilot") or measures(e["code"]) or measures(e["log"]))),
                               "why": e["why"], **code_of(e["code"]), "log": output(e["log"]), "status": e["status"], "minutes": e["minutes"],
@@ -487,6 +503,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                               "seconds": e["seconds"], "runner": e["runner"], "error": e["error"], "exit_code": e["exit_code"],
                               "approved_by": e["approved_by"], "network": e["network"], "gpu": e["gpu"],
                               "task": e["task"], "idea": counts,
+                              "counts": cnt, **({"ideas": cnt} if len(cnt) > 1 else {}),     # (ideas: it counts toward more than one)
                               "stop_requested": e["stop_requested"], "replaces": e.get("replaces"), "from_run": e.get("from_run"), "quiet": e.get("quiet"),
                               **({"warnings": e["warnings"]} if e.get("warnings") and e["status"] == "proposed" else {}),
                               "started": e.get("started"),      # a running run's clock counts from here, not from when it was proposed
@@ -658,7 +675,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                     v["charts"] = charts
     tick("charts")
     for x in shown:                                  # a run on a question of the chain is exploring: it counts toward no verdict
-        if x["kind"] in ("run", "experiment") and x.get("task") in exploring and not x.get("idea"):
+        if x["kind"] in ("run", "experiment") and x.get("task") in exploring and not x.get("counts"):
             x["explore"] = True
     from . import narrate
     narrate.attach(shown, said_lines, lab)

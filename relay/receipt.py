@@ -29,8 +29,9 @@ What is recomputed, so changing any number fails: the code gate's verdict, from 
 was recorded (the receipt carries them all, and the verifier picks the counted ones itself with the same rules, the
 planned seeds and the replication bar included). Given every counted run's output, it rebuilds those numbers from
 the outputs too, so a number left out or swapped is caught. What is the hub's word (signed, not recomputed): the
-overall status, the evidence and check gates, who checked what, what a "runner" run printed (the user's own
-machine reported it), and novelty (which papers the hub opened and what its searches returned).
+overall status, a code gate it holds back on facts outside the numbers (HUB_WORD: it must never read as a pass), the
+evidence and check gates, who checked what, what a "runner" run printed (the user's own machine reported it), and
+novelty (which papers the hub opened and what its searches returned).
 
 Format: version 1 is UTF-8 JSON; the signature is over the receipt without its "signature" field, serialized with
 keys sorted, no spaces, non-ASCII as is, and numbers as Python's json writes them. Keep the file's bytes as they come:
@@ -52,6 +53,15 @@ from typing import Optional
 
 KIND = "bouncingmoon.verdict"
 VERSION = 1
+# a code gate the hub holds back on facts outside the receipt's numbers (hypotheses.py gates): its reason, the state it
+# must read (never pass), and the reason its numbers alone must give for it to stand in place of (None: any). A receipt
+# saying one of these is the hub's word, as the status is; one that reads as a pass with it doesn't hold
+HUB_WORD = {
+    "run_failed": ("fail", None),         # a run it cites failed (provenance)
+    "declared_late": ("fail", None),      # its test was declared after a task testing it had run
+    "not_linked": ("waiting", "not_run"),     # its cited runs weren't linked before they ran: they add no numbers
+    "ran_before": ("waiting", "not_run"),     # its cited runs ran before the test was locked
+}
 
 
 def canonical(obj) -> bytes:
@@ -154,6 +164,16 @@ def _hidden(c, r, tasks: list, checks: list, runs: list) -> list:
             for h in c.execute("SELECT * FROM lab_hidden WHERE lab=? ORDER BY at", (r["lab"],)) if h["cell"] in keys]
 
 
+def _how(c, hid: str, ref: str) -> str:
+    """How a counted run came to count toward hid (hypotheses.HOW): its link with no task, or "task", a run in a task
+    that tests it. Before `how` was kept: "proposal"."""
+    cols = {r["name"] for r in c.execute("PRAGMA table_info(hypothesis_runs)")}
+    if "how" not in cols:
+        return "proposal" if c.execute("SELECT 1 FROM hypothesis_runs WHERE hypothesis=? AND run=? AND task IS NULL", (hid, ref)).fetchone() else "task"
+    x = c.execute("SELECT how FROM hypothesis_runs WHERE hypothesis=? AND run=? AND task IS NULL ORDER BY created LIMIT 1", (hid, ref)).fetchone()
+    return (x["how"] or "proposal") if x else "task"
+
+
 def build(c, hid: str, origin: str = "") -> dict:
     """The unsigned receipt for one hypothesis, as the hub's record has it now."""
     from .hypotheses import GATES_VERSION, SEEDS_MIN
@@ -247,14 +267,18 @@ def build(c, hid: str, origin: str = "") -> dict:
                      "rows": [{k: u.get(k) for k in keep} for u in d.get("rows") or []], "planned": d.get("planned"),
                      "p_win": d.get("p_win"), "p_loss": d.get("p_loss"), "alpha": d.get("alpha"), "effect": d.get("effect"),
                      "delta": delta(d) if d.get("arms") else None,
-                     "extra": d.get("extra"), "repeats": d.get("repeats"), "seeds_min": SEEDS_MIN} if d else None),
+                     "extra": d.get("extra"), "repeats": d.get("repeats"), "seeds_min": SEEDS_MIN,
+                     # how each counted run came to count: "task" (a task testing it), or its link (hypotheses.HOW). "late"
+                     # and "backfill" were linked after the run ran, by a rule that reads only what was fixed when it was proposed
+                     "how": {ref: _how(c, hid, ref) for ref in sorted(set(d.get("runs") or []))}} if d else None),
         "runs": [x for x in (_run(c, ref) for ref in runs) if x],
         "lineage": _lineage(c, d.get("runs") or []),     # where each counted run came from: versions, variant, builds-on
         "evidence": evidence,
         "checks": checks,
         "novelty": nov,                            # beside the verdict, never part of it: prior-work answers the hub kept
         "recomputed": ["the code gate's verdict and p-values, from counted.eligible"],
-        "attested": ["status", "the evidence and rival gates", "checks", "what runner-witnessed runs printed", "novelty", "lineage"],
+        "attested": ["status", "the evidence and rival gates", "checks", "what runner-witnessed runs printed", "novelty", "lineage",
+                     "how each counted run came to count (counted.how)"],
     }
 
 
@@ -303,9 +327,17 @@ def verify(receipt: dict, key_hex: Optional[str] = None, outputs: Optional[dict]
             a, b = d.get(name), k.get(name)
             if (a is None) != (b is None) or (a is not None and not math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-15)):
                 problems.append(f"{name} recomputed from its numbers is {a}, not the {b} it states.")
-        stated = ((receipt.get("gates") or {}).get("code") or {}).get("why")
+        code = (receipt.get("gates") or {}).get("code") or {}
+        stated = code.get("why")
         j = judge(d, t["metric"], bool((receipt.get("hypothesis") or {}).get("bar")), t.get("seeds"), version)["why"]
-        if stated != "run_failed" and j != stated:            # a failed run is the hub's word; every other verdict recomputes
+        if stated in HUB_WORD:                               # the hub's word over what the numbers give: never a pass
+            state, over = HUB_WORD[stated]
+            if code.get("state") != state or (receipt.get("status") == "survived" and not receipt.get("decided_by")):
+                problems.append(f"Its code gate says {stated}, which holds a test back, yet it reads {code.get('state')} "
+                                f"and the idea {receipt.get('status')}.")
+            elif over and j != over:
+                problems.append(f"Its numbers give the verdict {j}; {stated} stands only over {over}.")
+        elif j != stated:                                    # every other verdict recomputes from its numbers
             problems.append(f"Its numbers give the verdict {j}, not the {stated} it states.")
     if "lineage" in receipt and k is not None:              # each counted run carries its own chain, ending at itself
         chains = {x.get("run"): x for x in receipt.get("lineage") or []}
@@ -382,6 +414,9 @@ def main(argv=None) -> int:   # pragma: no cover - a command; verify() is what's
         print(f"  Its test: {receipt['test']['words']}.")
     if receipt.get("counted"):
         print(f"  Its verdict recomputes from its {len(receipt['counted']['rows'])} counted numbers (gates version {receipt.get('gates_version')}).")
+        after = sorted(ref for ref, how in (receipt["counted"].get("how") or {}).items() if how in ("late", "backfill"))
+        if after:                                 # receipts from before `how` was kept have none: nothing is said
+            print(f"  Linked to the test after they ran (the head's count, an import's reruns, or the one-time backfill): {', '.join(after)}.")
     if hub_runs:
         print(f"  Witnessed by the hub: {', '.join(hub_runs)}.")
     if own:

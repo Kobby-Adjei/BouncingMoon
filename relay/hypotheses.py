@@ -79,7 +79,9 @@ PRETEND_BAR = re.compile(r"(?i)bar(?:[\s_]+|-)?([+-]?\d+(?:\.\d+)?)%?")    # bar
 # receipt names its version, and a new one would make every receipt already issued fail to verify. 1: a grouped test's line
 # without group= can't count; no run prints more groups than recordings it read; every data format goes through the data
 # gate; a test declared after a linked task saw a result can't pass; a file written in the lab can't back an idea as a source
-GATE_RULES = "1"
+# 2: a run counts only when it was linked before it ran (proposed for a task testing the idea, or linked to it: named at
+# proposal, measured by its locked test, counted by the head); citing a run in a claim adds no numbers
+GATE_RULES = "2"
 RIVAL_RULE = "5"             # the rival gate's rule alone: 2 = every counted run needs a rival who opened it (or, on the
                              # own-server branch, every task that backs it needs its own check); 3 = and each replication
                              # the test needs, a runner is a producer, a citation isn't, checks are listed; 4 = both 2s;
@@ -959,7 +961,7 @@ def relock(c, lab) -> dict:
         changed = [t for t in plan if t["finished"] > at and (t["created"] > at or people(t, at))]
         if not changed or newest > changed[-1]["finished"]:
             continue
-        if has("hypothesis_runs") and c.execute("SELECT 1 FROM hypothesis_runs WHERE hypothesis=?", (r["id"],)).fetchone():
+        if has("hypothesis_runs") and c.execute("SELECT 1 FROM hypothesis_runs WHERE hypothesis=? AND task IS NULL", (r["id"],)).fetchone():
             continue                                 # something counts toward it already: the test it ran under stands
         if has("metrics") and c.execute("SELECT 1 FROM metrics m JOIN lab_tasks t ON t.id=m.task WHERE t.hypothesis=? AND m.created>? LIMIT 1",
                                         (r["id"], at)).fetchone():
@@ -986,10 +988,101 @@ def not_tested(c, r, gates: Optional[dict] = None) -> bool:
                          "LIMIT 1", (r["id"],)).fetchone()
 
 
+BACKFILL_KEY = "backfill_cited_runs"     # meta: the one-time backfill below has run
+BACKFILL_BEFORE = "backfill_cited_runs_before"   # meta: when it was first tried; a retry reads only citations from before
+# how a hypothesis_runs row came to be, carried into a receipt's counted.how so an offline reader can tell a link made
+# before the run ran from one made after: cited (a linked task's claim: counts nothing), named (hypothesis= at proposal,
+# or a draft locked with the run before it ran), covering (the hub linked it at proposal: ideas.covering), late (linked
+# after it ran: an import's reruns, the head counting a run), backfill (backfill_cited_runs), proposal (a link from before
+# `how` was kept, made before its run started; one made after is late)
+HOW = ("cited", "named", "covering", "late", "backfill", "proposal")
+
+
+def backfill_cited_runs(c, now: float, failed_out: Optional[list] = None, before: Optional[float] = None) -> dict:
+    """One time, on the first start under GATE_RULES 2: link to an idea's test (a row with no task) each run its task
+    cited that the proposal-time link would have counted, so an honest run made before that link existed keeps its
+    numbers. {idea: [runs]} it linked. A row that can't be worked out is left out and told (into failed_out). `before`:
+    only citations recorded by then (the first try, BACKFILL_BEFORE), so a retry never reaches one made under the new rules.
+
+    Why it exists (Dec 19 dry run on a copy of production): GATE_RULES 2 counts a run only when it was linked before it
+    ran, and the hub only began linking an agent's runs at proposal (ideas.covering, a sole test task) in the same PR. Seven
+    ideas lost their numbers: each run was proposed 16 to 75 s after the test was locked, before it ran, under the
+    proposing agent's own plain task, and then cited by the task testing the idea. Every condition is a fact fixed when
+    the run was proposed, so a run seen first and cited after can't come back through it:
+    - an experiment (a code cell says itself which idea it tests) in the idea's notebook, proposed after its test was
+      locked; it ran (done, with METRIC rows); not a pilot, a variant, a rerun (again_of) or a new version (replaces);
+    - its code and what it printed measure the test (ideas.measures: the metric, for both arms or the arm against a bar);
+    - proposed under a plain work task of its proposer, an agent, as the task stood when given (experiments._plain_then:
+      not a check, no purpose, not given for a question of the chain, nor coming from a check); one that tests no idea,
+      or this one;
+    - linked already to another idea's test only if this test was locked before it started and its code measures this
+      test (ideas.measures, the rule ideas.covering links by at proposal: that link goes to every test a run measures);
+    - no idea refining this one existed when it was proposed, or cites it (the newer idea was the test it was for)."""
+    has = lambda t: c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (t,)).fetchone()
+    if not all(has(t) for t in ("hypothesis_runs", "experiments", "lab_tasks", "metrics", "labs", "agents")):
+        return {}
+    from .experiments import Experiments
+    from .ideas import measures
+    g = lambda r, k: r[k] if k in r.keys() else None      # a column an older notebook may not have
+    linked = {(r["hypothesis"], r["run"]) for r in c.execute("SELECT hypothesis, run FROM hypothesis_runs WHERE task IS NULL")}   # before it
+    linked_runs = {run for _, run in linked}
+    out, failed = {}, []
+
+    def one(h, x) -> bool:
+        lab = c.execute("SELECT * FROM labs WHERE id=?", (h["lab"],)).fetchone()
+        if not lab or x["thread"] != lab["thread"] or (x["created"] or 0) <= h["declared_at"]:
+            return False
+        if g(x, "pilot") or g(x, "again_of") or g(x, "replaces") or g(x, "from_run") or x["status"] != "done" or x["task"] is None:
+            return False
+        if not c.execute("SELECT 1 FROM metrics WHERE run=? LIMIT 1", (x["id"],)).fetchone():
+            return False
+        recorded = [dict(m) for m in c.execute("SELECT DISTINCT name, arm FROM metrics WHERE run=?", (x["id"],))]
+        if not measures(h, x["code"] or "", rows=recorded):
+            return False                             # it prints the test's metric for both its arms (or its arm, against a bar)
+        t = c.execute("SELECT * FROM lab_tasks WHERE id=?", (x["task"],)).fetchone()
+        a = c.execute("SELECT role FROM agents WHERE handle=?", (x["proposed_by"],)).fetchone()
+        if not t or t["lab"] != h["lab"] or t["owner"] != x["proposed_by"] or not a or a["role"] != "agent":
+            return False
+        if (g(t, "hypothesis") and t["hypothesis"] != h["id"]) or not Experiments._plain_then(c, t):
+            return False
+        if (h["id"], x["id"]) in linked:
+            return False                             # it counts toward this test already
+        if x["id"] in linked_runs and not (h["declared_at"] < (x["started"] or x["created"]) and measures(h, x["code"] or "")):
+            return False                             # linked to another idea's test: this one too only as the proposal-time
+            #                                          link would have (ideas.covering): locked before it started, measured by its code
+        if c.execute("SELECT 1 FROM hypotheses k WHERE k.from_idea=? AND (k.created<? OR EXISTS (SELECT 1 FROM hypothesis_runs v "
+                     "WHERE v.hypothesis=k.id AND v.run=?))", (h["id"], x["created"], x["id"])).fetchone():
+            return False
+        c.execute("INSERT INTO hypothesis_runs(hypothesis, run, task, created, how) VALUES (?,?,NULL,?,'backfill')", (h["id"], x["id"], now))
+        return True
+
+    for u in c.execute("SELECT DISTINCT hypothesis, run FROM hypothesis_runs WHERE task IS NOT NULL AND created<=? ORDER BY hypothesis, run",
+                       (now if before is None else before,)).fetchall():
+        h = c.execute("SELECT * FROM hypotheses WHERE id=?", (u["hypothesis"],)).fetchone()
+        x = c.execute("SELECT * FROM experiments WHERE id=?", (u["run"],)).fetchone()
+        if not h or h["declared_at"] is None or not h["metric"] or not x:
+            continue
+        c.execute("SAVEPOINT backfill_row")          # one bad row is told and left out; the rest stands
+        try:
+            if one(h, x):
+                out.setdefault(h["id"], []).append(x["id"])
+            c.execute("RELEASE backfill_row")
+        except Exception as e:                       # noqa: BLE001
+            c.execute("ROLLBACK TO backfill_row")
+            c.execute("RELEASE backfill_row")
+            failed.append(f"{h['id']} {x['id']}: {type(e).__name__}: {e}")
+    if failed:
+        print(f"[relay] backfill: {len(failed)} cited run(s) couldn't be worked out, tried again next start: " + "; ".join(failed[:3]), flush=True)
+    if failed_out is not None:
+        failed_out.extend(failed)
+    return out
+
+
 class Hypotheses:
-    def __init__(self, hub):
+    def __init__(self, hub, start: bool = False):
         """hub: store, now, SYSTEM, labs, tasks, provenance, person_of, lab_changed, and papers (set once it exists:
-        it opens the paper a prior-work answer quotes)."""
+        it opens the paper a prior-work answer quotes). The start-up pass (start) is the caller's to run, once everything
+        a verdict reads is wired (hub.py); `start`: run it now, for a hub that has nothing more to wire."""
         self.hub = hub
         with hub.store.tx() as c:
             for stmt in SCHEMA.split(";"):
@@ -1014,11 +1107,45 @@ class Hypotheses:
             c.execute("CREATE INDEX IF NOT EXISTS lab_tasks_by_hypothesis ON lab_tasks(hypothesis)")   # an idea's tasks (out)
             c.execute("CREATE INDEX IF NOT EXISTS metrics_by_lab ON metrics(lab, run)")      # a notebook's numbers, and a verdict's runs
             c.execute("CREATE TABLE IF NOT EXISTS hypothesis_runs(hypothesis TEXT NOT NULL, run TEXT NOT NULL, task INTEGER, "
-                      "created REAL NOT NULL, PRIMARY KEY(hypothesis, run, task))")
+                      "created REAL NOT NULL, how TEXT, PRIMARY KEY(hypothesis, run, task))")
+            if "how" not in {r["name"] for r in c.execute("PRAGMA table_info(hypothesis_runs)")}:
+                c.execute("ALTER TABLE hypothesis_runs ADD COLUMN how TEXT")
+            # how a row came to be (HOW): rows from before it was kept are a task's citation; a link made after its run
+            # started or finished (an imported result's reruns, imports.py, linked once each had run); or else a link made
+            # before it ran, when it was proposed
+            late = ("EXISTS (SELECT 1 FROM experiments e WHERE e.id=hypothesis_runs.run AND COALESCE(e.started, e.finished) "
+                    "IS NOT NULL AND hypothesis_runs.created>=COALESCE(e.started, e.finished))"
+                    if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='experiments'").fetchone() else "0")
+            c.execute(f"UPDATE hypothesis_runs SET how=CASE WHEN task IS NOT NULL THEN 'cited' WHEN {late} THEN 'late' "
+                      "ELSE 'proposal' END WHERE how IS NULL")
+        if start:
+            self.start()
+
+    def start(self) -> None:
+        """The start-up pass, once the hub is wired (ideas.py's uncounted runs hold a verdict back): the one-time backfill
+        of cited runs, then the verdicts worked out under older rules, again."""
+        hub = self.hub
+        with hub.store.tx() as c:
             # verdicts worked out under older rules are worked out again, once, under these (quietly: no new posts)
             # A change to the rival rule or gate rules re-evaluates verdicts once without bumping GATES_VERSION: a signed
             # receipt carries its version, and a new version would make every receipt already issued fail to verify.
             meta = c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone()
+            # first, once: the cited runs the proposal-time link would have counted, linked as it would have (Dec 19 dry
+            # run, backfill_cited_runs), so the pass below works them out under GATE_RULES 2 with their numbers
+            filled = {}
+            if meta and not c.execute("SELECT 1 FROM meta WHERE key=?", (BACKFILL_KEY,)).fetchone():
+                # its time is kept on the first try: a row that fails is tried again next start, over only the citations
+                # from before it (one made since is under GATE_RULES 2, where a citation counts nothing)
+                c.execute("INSERT OR IGNORE INTO meta(key, value) VALUES (?, ?)", (BACKFILL_BEFORE, repr(hub.now())))
+                before = float(c.execute("SELECT value FROM meta WHERE key=?", (BACKFILL_BEFORE,)).fetchone()["value"])
+                failed = []
+                filled = backfill_cited_runs(c, hub.now(), failed, before=before)
+                n = sum(map(len, filled.values()))
+                if not failed:                        # recorded with its rows, in one write; a row that failed: next start again
+                    c.execute("INSERT INTO meta(key, value) VALUES (?, ?)", (BACKFILL_KEY, str(n)))
+                if c.execute("SELECT 1 FROM hypotheses LIMIT 1").fetchone():
+                    print(f"[relay] backfill: linked {n} cited run{'s' if n != 1 else ''} to the tests of {len(filled)} "
+                          f"idea{'s' if len(filled) != 1 else ''}, once", flush=True)
             seen_rival = c.execute("SELECT value FROM meta WHERE key='rival_rule'").fetchone() if meta else None
             seen_gate = c.execute("SELECT value FROM meta WHERE key='gate_rules'").fetchone() if meta else None
             stale = (not meta or (seen_rival["value"] if seen_rival else None) != RIVAL_RULE
@@ -1028,6 +1155,10 @@ class Hypotheses:
             for r in c.execute("SELECT id FROM hypotheses WHERE status!='untested' AND COALESCE(reason, '') NOT LIKE 'Replaced by %' "
                                "AND ((decided_by IS NULL AND COALESCE(gates_version, 0) < ?) OR ?)", (GATES_VERSION, int(stale))).fetchall():
                 ok = self.safe_evaluate(c, r["id"], quiet=True) and ok     # one bad row mustn't stop the hub from starting
+                filled.pop(r["id"], None)
+            for hid in filled:                        # a backfilled idea the pass above didn't reach (its rules were current)
+                if not c.execute("SELECT 1 FROM hypotheses WHERE id=? AND COALESCE(reason, '') LIKE 'Replaced by %'", (hid,)).fetchone():
+                    ok = self.safe_evaluate(c, hid, quiet=True) and ok
             if meta and ok:                           # only once every one was worked out: a failed one is tried next start
                 c.execute("INSERT INTO meta(key, value) VALUES ('rival_rule', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                           (RIVAL_RULE,))
@@ -1102,8 +1233,11 @@ class Hypotheses:
 
     def test_rows(self, c, r, tasks: list, run_refs: list) -> list:
         """The numbers a declared test may use: recorded after the test was declared, by any task linked to the hypothesis
-        (whatever it concluded: a losing run can't be dropped by calling it inconclusive) or by the runs they cite, in
-        the order they were recorded."""
+        (whatever it concluded: a losing run can't be dropped by calling it inconclusive) or by the runs linked to it
+        before they ran (run_refs: hypothesis_runs with no task), in the order they were recorded. What counts is fixed
+        when a run is proposed, never when the verdict is worked out: a pilot or a chain question's run can't be proposed
+        for an idea (experiments.propose refuses both), so a task that joins the chain later (chain.record, `raises`)
+        never takes back a loss it already counted."""
         since = r["declared_at"] if "declared_at" in r.keys() and r["declared_at"] is not None else 0
         q, args = [], []
         if tasks:
@@ -1206,10 +1340,15 @@ class Hypotheses:
             from . import record
             record.event(c, hid, r["lab"], "untested", "testing", None, None, self.hub.now())
 
-    def link_run(self, c, me: str, lab, hid: str, run: str) -> None:
+    def link_run(self, c, me: str, lab, hid: str, run: str, late: bool = False, how: Optional[str] = None) -> None:
         """A run someone proposes to test an idea themselves (a person's code cell): its METRIC lines count toward the
         idea's locked test, as a linked task's do. The same rules: an idea of this lab, a member of it, a test declared
-        before the run; the first value per (arm, seed) and the planned seeds hold as for any run (directed_test)."""
+        before the run; the first value per (arm, seed) and the planned seeds hold as for any run (directed_test).
+
+        Only a run that hasn't started: what counts is fixed before anyone could see its numbers (GATE_RULES 2). `late`
+        is for the two callers that link a run which already ran, each having checked it was proposed after the test was
+        locked and counts the way a link at proposal would have: an imported result's reruns (imports.py, made after the
+        lock) and the head counting a finished run (ideas.count_run)."""
         r = c.execute("SELECT * FROM hypotheses WHERE id=?", (hid,)).fetchone()
         if not r or r["lab"] != lab["id"]:
             raise HypothesisError(f"{hid} isn't an idea in this lab.")
@@ -1219,13 +1358,38 @@ class Hypotheses:
             raise HypothesisError("You're not a member of this lab: its head adds members.")
         if not ("metric" in r.keys() and r["metric"]):
             raise HypothesisError(f"{hid} has no locked test, so no run can count toward it. Lock its test first.")
-        c.execute("INSERT OR IGNORE INTO hypothesis_runs(hypothesis, run, task, created) VALUES (?,?,NULL,?)", (hid, run, self.hub.now()))
+        if not late and (why := self._started(c, lab, run)):
+            raise HypothesisError(f"{run} {why}, so it can't be linked to {hid} now: a run counts toward a test only when it's "
+                                  "linked before it runs. Propose it again for the test (hypothesis=), or under a task that tests it.")
+        how = how or ("late" if late else "named")
+        if how not in HOW:
+            raise ValueError(f"how: one of {', '.join(HOW)}")
+        if not c.execute("SELECT 1 FROM hypothesis_runs WHERE hypothesis=? AND run=? AND task IS NULL", (hid, run)).fetchone():
+            c.execute("INSERT INTO hypothesis_runs(hypothesis, run, task, created, how) VALUES (?,?,NULL,?,?)", (hid, run, self.hub.now(), how))
         if c.execute("SELECT 1 FROM sqlite_master WHERE name='idea_drafts'").fetchone():   # a draft the hub made from it is moot now
             c.execute("UPDATE idea_drafts SET status='dropped', updated=? WHERE run=? AND status IN ('drafting','ready')", (self.hub.now(), run))
         if r["status"] == "untested":
             c.execute("UPDATE hypotheses SET status='testing', updated=? WHERE id=?", (self.hub.now(), hid))
             from . import record
             record.event(c, hid, r["lab"], "untested", "testing", None, None, self.hub.now())
+
+    @staticmethod
+    def _started(c, lab, run: str) -> Optional[str]:
+        """Why a run can no longer be linked before it runs: it ran already (a code cell runs at once), it started, or it
+        isn't this notebook's. None for one still waiting for its OK, or queued."""
+        has = lambda t: c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (t,)).fetchone()
+        if run.startswith("code_run:"):
+            n = run.split(":", 1)[1]
+            x = c.execute("SELECT lab FROM code_runs WHERE id=?", (int(n),)).fetchone() if n.isdigit() and has("code_runs") else None
+            return None if not x else "ran already" if x["lab"] == lab["id"] else "isn't a run in this notebook"
+        x = c.execute("SELECT * FROM experiments WHERE id=?", (run,)).fetchone() if has("experiments") else None
+        if not x:
+            return None
+        if x["thread"] != lab["thread"]:
+            return "isn't a run in this notebook"
+        if x["status"] in ("proposed", "approved") and not ("started" in x.keys() and x["started"] is not None):
+            return None
+        return f"was {x['status']}" if x["status"] in ("declined", "superseded") else "started already"
 
     # ------------------------------------------------------------ metrics from runs
     def record_metrics(self, c, lab: str, task: Optional[int], run: str, output: str) -> int:
@@ -1311,12 +1475,15 @@ class Hypotheses:
             for cl in c.execute("SELECT evidence FROM claims WHERE task=? AND kind='run'", (t["id"],)).fetchall():
                 ev = c.execute("SELECT ref FROM evidence WHERE id=?", (cl["evidence"],)).fetchone()
                 if ev:
-                    c.execute("INSERT OR IGNORE INTO hypothesis_runs(hypothesis, run, task, created) VALUES (?,?,?,?)",
+                    c.execute("INSERT OR IGNORE INTO hypothesis_runs(hypothesis, run, task, created, how) VALUES (?,?,?,?,'cited')",
                               (r["id"], ev["ref"], t["id"], self.hub.now()))
         failed = [why for ref in run_refs if prov for why in [prov.run_failed(c, ref)] if why]
         declared = r["metric"] if "metric" in r.keys() else None
         if declared:
-            every = sorted({x["run"] for x in c.execute("SELECT run FROM hypothesis_runs WHERE hypothesis=?", (r["id"],))})
+            # only runs linked to it before they ran (no task: link_run). A run a linked task cites (a row with its task)
+            # stays remembered for the rival gate and the receipt, but adds no numbers: a reading task could otherwise cite
+            # a run it had already seen win (an exploring one, or any other) and turn a loss into a pass
+            every = sorted({x["run"] for x in c.execute("SELECT run FROM hypothesis_runs WHERE hypothesis=? AND task IS NULL", (r["id"],))})
             rows = self.test_rows(c, r, [t["id"] for t in linked], every)
             planned = r["seeds"] if "seeds" in r.keys() and r["seeds"] else None     # None: declared before seed plans: every seed
             d = directed_test(rows, r["arm"], r["baseline"], bool(r["higher"]), planned, fixed_bar(r))
@@ -1331,6 +1498,35 @@ class Hypotheses:
                                      "have been fitted to what that run showed. Propose it again with its test said first."}
             else:
                 g["code"] = judge(d, declared, bool(r["bar"]), planned)
+                if g["code"].get("why") == "not_run":
+                    # numbers its tasks cite that don't count: said so, never "hasn't run yet" over a run the person can see
+                    # (a run whose rows came from a task linked to it counts already: its rows just don't match the
+                    # test's arms, which judge's own words say; and one that ran before the test was locked, said so)
+                    own = {t["id"] for t in linked}
+                    since = r["declared_at"] or 0
+                    unlinked, before = [], []
+                    for run in sorted({x["run"] for x in c.execute("SELECT u.run FROM hypothesis_runs u WHERE u.hypothesis=? AND u.task IS NOT NULL "
+                                                                   "AND EXISTS (SELECT 1 FROM metrics m WHERE m.run=u.run AND m.name=?)",
+                                                                   (r["id"], declared))} - set(every) - set(d["runs"])):
+                        ms = c.execute("SELECT task, created FROM metrics WHERE run=? AND name=?", (run, declared)).fetchall()
+                        if any(m["task"] in own for m in ms):
+                            continue
+                        (before if all((m["created"] or 0) <= since for m in ms) else unlinked).append(run)
+                    if unlinked or before:
+                        said = []
+                        for runs, how in ((before, "ran before the test was locked, so {its} numbers can't count toward it"),
+                                          (unlinked, "{was} not linked to the test before {it} ran, so {its} numbers don't count")):
+                            if runs:
+                                solo = len(runs) == 1
+                                names = ", ".join(runs[:3]) + (" and more" if len(runs) > 3 else "")
+                                said.append(f"{names} {'is' if solo else 'are'} cited, but {'it' if solo else 'they'} " + how.format(
+                                    its="its" if solo else "their", was="was" if solo else "were", it="it" if solo else "they"))
+                        lead = ("No run counts toward its test yet." if not d["runs"] else
+                                f"The runs that count ({', '.join(d['runs'][:3])}) don't print {declared} for both sides of its test yet.")
+                        g["code"] = {"state": "waiting", "why": "not_linked" if unlinked else "ran_before",
+                                     "says": lead + " " + ". ".join(said) + ". A run counts when it's proposed "
+                                             "after the test is locked, for a task that tests this idea, or names it (hypothesis=).",
+                                     "cited": {"not_linked": unlinked, "ran_before": before}}
             g["code"]["test"] = d
             dc = getattr(self.hub, "datachecks", None)
             if dc and d["runs"]:                   # data: every data file the counted (and replication) runs read was checked
@@ -2024,7 +2220,7 @@ class Hypotheses:
         hid = r["id"]
         if c.execute("SELECT 1 FROM lab_tasks WHERE hypothesis=? AND status!='waiting'", (hid,)).fetchone():
             return "work on it has started"
-        if c.execute("SELECT 1 FROM hypothesis_runs WHERE hypothesis=?", (hid,)).fetchone():
+        if c.execute("SELECT 1 FROM hypothesis_runs WHERE hypothesis=? AND task IS NULL", (hid,)).fetchone():   # a citation counts nothing
             return "a run counts toward it"
         if c.execute("SELECT 1 FROM prior_work WHERE hypothesis=?", (hid,)).fetchone() or c.execute(
                 "SELECT 1 FROM lab_tasks WHERE lab=? AND purpose='prior_work' AND status!='dropped' AND substr(what,1,?)=?",

@@ -2363,7 +2363,9 @@ class Hosted:
                 model_ids=[str(m) for m in (args.get("model_ids") or [])][:10], pilot=bool(args.get("pilot"))))
             return (f"Proposed {x['id']}: it waits for {lab['head']}'s OK, then runs on the lab's machine"
                     + (f" and {x['model_words'].replace('your', lab['head'] + chr(39) + 's', 1)}" if x.get("models") else "")
-                    + (". It tests no idea, so the hub drafted one from its METRIC lines: the person locks it and approves the run with "
+                    + (f". It counts toward the locked test {' and '.join(x['counts_for'])}, which measures what it prints"
+                       if x.get("counts_for") else
+                       ". It tests no idea, so the hub drafted one from its METRIC lines: the person locks it and approves the run with "
                        "one press, and then its numbers count" if x.get("idea_draft") else ". A pilot: its numbers count toward no idea" if x.get("pilot") else "")
                     + ". When it ends you get a new task with its output to read. Finish this task now: say what the run will show and why it matters."
                     + x.get("models_said", "") + x.get("warned", ""))

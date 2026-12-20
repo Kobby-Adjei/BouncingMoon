@@ -1,10 +1,12 @@
 """Needs you, in Chrome against a hub served here, as the owner saw it on Dec 19 (lab_beddd498f4):
 
-- after a run's Approve, its row stays a moment saying what the tap did, and "your OK" is said to you, not your handle's;
+- a run's Approve says which locked test the run counts toward, and after the tap its row stays a moment saying what the
+  tap did, and "your OK" is said to you, not your handle's;
 - Decline run from the row's ⋯ says Declined there, with the grey mark, never the Approve button's "Approved, queued to run";
 - an Approve on a run declined elsewhere meanwhile says what the hub said ("Nothing to approve: it declined"), never "Approved";
 - a page a deploy made stale doesn't load again under an open ⋯ menu, or under the row a tap left saying what it did;
 - the bar's "Needs you N" and Where you are's "Waits on you · N things" are one count;
+- a test the hub drafted from a run whose task has since closed no longer asks to be locked;
 - opening a notebook twice while its first read is on its way never puts the loading screen back over the Ask box.
 """
 import json
@@ -43,6 +45,7 @@ def served():
     assert c.post(f"/labs/{lab['id']}/begin", headers=H(kob)).status_code == 200
     c.post("/cloud/key", headers=H(kob), json={"token_id": "ak-1", "token_secret": "as-2"})
     c.put(f"/labs/{lab['id']}", headers=H(kob), json={"runtime": "cloud"})
+    work = c.post(f"/labs/{lab['id']}/tasks", headers=H(kob), json={"to": "claudebob", "what": "Try 10x the training steps."}).json()["task"]["id"]
     old = c.post(f"/labs/{lab['id']}/tasks", headers=H(kob), json={"to": "claudebob", "what": "A wikitext control."}).json()["task"]["id"]
     # yesterday: a run that tested no idea, its draft never locked, and its task closed since
     x = c.post("/experiments", headers=H(bob), json={"thread": lab["thread"], "title": "Wikitext-fit control v2", "minutes": 2, "task": old,
@@ -51,14 +54,12 @@ def served():
     with app.state.store.tx() as db:
         db.execute("UPDATE experiments SET status='done' WHERE id=?", (x["id"],))
         db.execute("UPDATE lab_tasks SET status='done' WHERE id=?", (old,))
-    # today: the agent locks its test, then submits the run it is for under the task that tests it
+    # today: the agent locks its test, then submits the run it is for under the person's plain ask
     hid = c.post(f"/labs/{lab['id']}/hypotheses", headers=H(bob), json={"text": "With 10x the steps, qwen layers beat own layers on code loss",
                  "metric": "code_loss_10x", "arm": "qwen", "baseline": "own", "higher": False, "seeds": 3}).json()["id"]
-    work = c.post(f"/labs/{lab['id']}/tasks", headers=H(kob), json={"to": "claudebob", "what": "Try 10x the training steps.",
-                                                                     "hypothesis": hid}).json()["task"]["id"]
     run = c.post("/experiments", headers=H(bob), json={"thread": lab["thread"], "title": "Why-loop 1a: 10x training steps", "minutes": 2,
                                                        "task": work, "code": CODE}).json()
-    assert run["status"] == "proposed" and not run["idea_draft"], run
+    assert run["counts_for"] == [hid]
     # another notebook: a run to decline from its row's ⋯
     other = c.post("/labs", headers=H(kob), json={"name": "Decline here", "question": "Does it hold?",
                                                   "members": [{"handle": "claudebob", "role": "lead"}]}).json()
@@ -117,14 +118,16 @@ def page(b, port, s):
     return pg, errors
 
 
-def test_approve_stays_a_moment_after_the_tap_saying_what_it_did(served):
+def test_approve_says_its_test_and_stays_a_moment_after_the_tap(served):
     b, port, s = served
     pg, errors = page(b, port, s)
     pg.goto(f"http://127.0.0.1:{port}/app#n/{s['lab']}")
     pg.reload(wait_until="load")
     row = pg.wait_for_selector('#c-next [data-need="approve"]')
     said = row.text_content()
-    assert "your OK" in said and "kobby's OK" not in said, said                      # said to kobby: "your OK"
+    assert "Counts toward H" in said and "code_loss_10x" in said, said             # which test its numbers go to, in one line
+    # yesterday's drafted test, its task closed since: no longer in Needs you
+    assert not pg.locator('#c-next [data-need="lock-run"]').count()
     # one count: the bar's header and Where you are say the same number
     n = int(pg.text_content('[data-k="next-count"]'))
     assert n == pg.locator("#c-next .nrow").count()

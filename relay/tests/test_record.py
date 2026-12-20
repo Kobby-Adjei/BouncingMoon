@@ -88,16 +88,16 @@ def test_stops_are_counted_by_reason(board):
     assert r["status"] == {"true": ["survived"] * 3, "wrong_way": ["falsified"] * 3, "noise": ["inconclusive"] * 2,
                            "one_recording": ["inconclusive"],
                            "unchecked_run": ["testing"], "unchecked_replication": ["testing"], "runner_checks_itself": ["testing"],
-                           "failed_run_check": ["inconclusive"],
+                           "failed_run_check": ["inconclusive"], "cited_seen_run": ["inconclusive"],
                            "rival_elsewhere": ["testing"], "imported_unrerun": ["untested"],
                            "bar_true": ["survived"], "bar_spread": ["inconclusive"], "pretend_arm": ["inconclusive"],
                            "bar_named_arm": ["falsified"]}, r["status"]   # a rival checked the wrong task: still open
     rec = c.get(f"/labs/{labx['id']}/record", headers=H(kobby)).json()
     k = rec["caught"]
-    assert k["settled"] == 14 and k["stopped"] == 10 and k["stopped_by"] == {"wrong_way": 4, "noise": 3, "check_failed": 1, "ungrouped": 1,
-                                                                               "pretend_bar": 1} and k["judged"] == 16
-    assert rec["sentences"]["stopped"] == ("The gates stopped 10 of 14 hypotheses they settled: 4 went the wrong way, 3 could be chance, "
+    assert k["settled"] == 15 and k["stopped"] == 11 and k["stopped_by"] == {"wrong_way": 5, "noise": 3, "check_failed": 1, "ungrouped": 1,
+                                                                               "pretend_bar": 1} and k["judged"] == 17
+    assert rec["sentences"]["stopped"] == ("The gates stopped 11 of 15 hypotheses they settled: 5 went the wrong way, 3 could be chance, "
                                            "1 failed a check, 1 counted rows for a made-up baseline arm, 1 had clips that didn't say their recording.")
     assert "about 0.2 would still clear that bar" in rec["sentences"]["chance"]
-    assert "15 from runs' own output" in rec["sentences"]["refused"] and "rerun" in rec and "reproduced" not in rec
+    assert "17 from runs' own output" in rec["sentences"]["refused"] and "rerun" in rec and "reproduced" not in rec
     assert k["by_agent"] == [{"by": "claude", "refused": 2, "times": 2}]

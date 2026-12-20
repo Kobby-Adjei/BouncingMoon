@@ -292,7 +292,8 @@ def test_of(c, x: dict) -> Optional[dict]:
                 k = c.execute("SELECT hypothesis FROM lab_tasks WHERE id=?", (t["checks"],)).fetchone()
                 hid = k["hypothesis"] if k else None
     if not hid and has(c, "hypothesis_runs"):
-        k = c.execute("SELECT hypothesis FROM hypothesis_runs WHERE run=? ORDER BY created LIMIT 1", (x["ref"],)).fetchone()
+        # a link made before it ran (no task): a run a task only cites counts toward nothing (hypotheses GATE_RULES 2)
+        k = c.execute("SELECT hypothesis FROM hypothesis_runs WHERE run=? AND task IS NULL ORDER BY created LIMIT 1", (x["ref"],)).fetchone()
         hid = k["hypothesis"] if k else None
     h = c.execute("SELECT * FROM hypotheses WHERE id=?", (hid,)).fetchone() if hid and has(c, "hypotheses") else None
     if not h or "metric" not in h.keys() or not h["metric"]:

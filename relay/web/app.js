@@ -4627,7 +4627,8 @@ function asksFor(cells, me) {
       const sh = (c.shows || []).find((s) => s.ask === q.id && s.open), b = sh && sh.blocks.find((k) => k.type === "choices");
       out.push({ cell: c.id, task: c.task, by: c.by, ask: q.id, text: b ? b.prompt : q.text, at: q.at, proposal: q.proposal || null, blocking: !!q.blocking, forRun: q.for_run || null,
         again: q.proposal ? null : answeredBefore(cells, c.by, b ? b.prompt : q.text, q.id),
-        options: b ? b.options.map((o, i) => runGone(o, cells) ? null : { label: o.label, show: sh.id, i, primary: !!o.primary }).filter(Boolean)     // a start button whose run no longer waits: left out
+        options: b ? b.options.map((o, i) => runGone(o, cells) ? null : { label: o.label, show: sh.id, i, primary: !!o.primary,
+            ...(o.action && o.action.kind === "approve_run" ? { run: o.action.ref } : {}) }).filter(Boolean)     // a start button whose run no longer waits: left out
           : (q.options || []).map((o, i) => ({ label: o, i })) });
     }
   }
@@ -5024,7 +5025,8 @@ function draftIdeaCell(c) {
         : h("span", null, "Redoing the test from your note"), h("span", { class: "keepon", text: ` · ${KEEP_GOING}` }),
       may && c.status === "drafting" ? h("button", { class: "link", type: "button", "data-k": "hubdraft-" + id,
         onclick: here(lab, press(async () => { await api("POST", `/idea-drafts/${enc(id)}/hub`); return "Drafted here, from your words"; })) }, "Don't wait: draft it here") : null)
-    : h("p", { class: "hint dsaid" }, who_, ". Once locked, the hub judges it as written, and changes after any result show as a re-lock.");
+    : h("p", { class: "hint dsaid" }, who_, ". Once locked, the hub judges it as written, and changes after any result show as a re-lock.",
+      c.superseded ? h("span", { "data-k": "moot-" + id, text: ` ${c.superseded}, so it no longer waits on you.` }) : null);
   const an = askedNote(c);
   const asked = an ? h("p", { class: "asked", "data-k": "asked-" + id, title: an.text },
     `${an.by === ME.handle ? "You" : nm(an.by)} asked, ${hhmm(an.at)}: “${short(an.text, 600)}”`) : null;
@@ -5136,6 +5138,15 @@ function headLine(head, key) {
 }
 const pilotMark = (c) => c.explore ? h("span", { class: "pilot", title: "A run on a question of the chain: it explores, and its numbers count toward no verdict.", text: "exploring · counts toward no verdict" })
   : c.pilot ? h("span", { class: "pilot", title: "This run tests no idea with a locked test, so its numbers count toward no verdict.", text: "tests no idea yet · Lock one to count it" }) : null;
+// which locked test a run's numbers will count toward, in one short line beside its Approve in Needs you: the test's own
+// words ("Counts toward H53: qwen beats own on code_loss_10x"), or that it counts toward none. Only what the hub says its
+// numbers count toward (cell.counts, relay/notebook.py counts_of): a check's run shows its checked idea, and counts toward none
+function countsLine(r) {
+  if (!r || r.kind !== "experiment") return null;
+  const tests = (r.counts || []).map(idea).filter(Boolean);
+  if (tests.length) return "Counts toward " + tests.map((x) => `${x.label ? x.label + " " : ""}(${short(x.test && x.test.words || iname(x), 70)})`).join(" and ");
+  return r.explore ? "Counts toward no test: it explores a question of the chain" : "Counts toward no locked test";
+}
 function resultsBox(res, key) { return res.length ? h("pre", { class: "out res", "data-k": "res-" + key, text: res.join("\n") }) : null; }
 // ---- a run that ended shows its result, not its output: a state dot and word with the agent's one line (else its own
 // SUMMARY line), the numbers it reported as METRIC lines in a small table, a caption in the run's own words, then Code
@@ -5916,10 +5927,10 @@ function forestPlot(list, title) {
 }
 
 // ---- the verdict: worked out by the hub from the METRIC lines above it. No model is involved.
-const LEAD = { pass: "beats chance", noise: "could be chance", wrong_way: "went the other way", few_seeds: "needs more seeds", not_run: "hasn't run yet", flat: "can't be judged: the seeds changed nothing",
+const LEAD = { pass: "beats chance", noise: "could be chance", wrong_way: "went the other way", few_seeds: "needs more seeds", not_run: "hasn't run yet", not_linked: "has no counted run yet", ran_before: "has no counted run yet", flat: "can't be judged: the seeds changed nothing",
   broken: "can't be judged: its numbers are too extreme", replicate: "beat chance once, and needs a second run on new seeds", run_failed: "can't be judged: a run failed", undeclared: "has no locked test",
   one_group: "can't be judged: n = 1 recording", few_groups: "can't be judged: too few recordings" };
-const CHANCE = { pass: "beats chance", noise: "could be chance", wrong_way: "went the other way", few_seeds: "needs more seeds", not_run: "not run yet", flat: "the seeds changed nothing",
+const CHANCE = { pass: "beats chance", noise: "could be chance", wrong_way: "went the other way", few_seeds: "needs more seeds", not_run: "not run yet", not_linked: "no counted run", ran_before: "no counted run", flat: "the seeds changed nothing",
   broken: "numbers can't be compared", replicate: "needs a second run", run_failed: "a run failed", undeclared: "no test locked", one_group: "n = 1 recording", few_groups: "too few recordings" };
 function statsText(x) {
   const t = x.gates.code.test, st = x.stats;
@@ -5973,6 +5984,8 @@ function plainStatus(x) {
   if (x.status === "falsified" || why === "wrong_way") return ["Didn't hold.", `${why === "wrong_way" ? "The run went the other way." : "The checks found it doesn't hold."}`];
   if (x.status === "inconclusive") return ["Not settled.", `${why === "noise" ? "The difference could be chance." : "The checks can't tell yet."}`];
   if (!t) return ["Not tested yet.", "No test is locked, so only sources can settle it."];
+  if (why === "ran_before") return ["Not tested yet.", "A run it cites ran before its test was locked, so its numbers can't count. It needs a run proposed after the lock."];
+  if (why === "not_linked") return ["Not tested yet.", `The runs cited weren't linked to its test before they ran${((code.cited || {}).ran_before || []).length ? ", or ran before it was locked" : ""}, so their numbers don't count. It needs a run proposed for it.`];
   if (why === "not_run" || x.status === "untested") return ["Not tested yet.", "It needs a run that tries both versions its locked test compares."];
   const going = { few_seeds: "It needs more runs before chance can be ruled out.", noise: "So far the difference could be chance.", replicate: "It passed once; a second run on fresh seeds must pass too.",
     flat: "Its runs gave the same number every time, so it can't be judged yet.", pass: "Its run beat the comparison. The other checks are still open." };
@@ -8448,7 +8461,8 @@ function nextSteps() {
           return r.did === "approved the run" ? `${o.label}: approved, queued to run` : `Sent to ${nm(c.by)}: ${o.label}`; }
         await api("POST", `/tasks/${task}/reply`, { text: o.label, ask: qid }); return `Answered: ${o.label}`; })) })) : null;
     out.push({ why: q.again ? `${nm(c.by)} asks again: “${short(q.text, 120)}” You answered “${short(q.again.text, 40)}” ${ago(q.again.at) === "now" ? "just now" : ago(q.again.at) + " ago"}.`
-        : `${nm(c.by)} asks you: “${short(q.text, 140)}”` + (q.blocking ? " It waits for your answer." : ""), full: `${nm(c.by)} asks you: “${q.text}”`, label: can ? (opts ? "Answer in words" : "Answer") : null, run: here(id, words), k: "question", at: cid, uid: `q${qid}`, since: q.at, opts });
+        : `${nm(c.by)} asks you: “${short(q.text, 140)}”` + (q.blocking ? " It waits for your answer." : ""), full: `${nm(c.by)} asks you: “${q.text}”`, label: can ? (opts ? "Answer in words" : "Answer") : null, run: here(id, words), k: "question", at: cid, uid: `q${qid}`, since: q.at, opts,
+      counts: (() => { const ref = (q.options.find((o) => o.run) || {}).run; return ref ? countsLine(NB.cells.find((k) => k.id === ref)) : null; })() });
   }
   // your agent, working as Full Claude Code, waits for your OK to open a web page (relay/fetchok.py): Not now after 10 minutes
   for (const f of NB.fetch_asks || []) {
@@ -8475,13 +8489,15 @@ function nextSteps() {
       continue;
     }
     out.push({ why: `${nm(c.by)} proposes: “${short(c.closing_ask.text.replace(/^Needs from you:\s*/i, ""), 120)}”`, full: `${nm(c.by)} proposes: “${c.closing_ask.text.replace(/^Needs from you:\s*/i, "")}”`, label: can ? "Approve" : null, k: "proposal", at: cid, since: c.finished || c.time,
+      counts: c.closing_ask.run && (c.counts || []).length ? countsLine({ kind: "experiment", counts: c.counts }) : null,      // the run isn't made yet: only its task's own test is known
       done: `Approved, ${nm(c.by)} goes ahead`,
       run: here(id, press(async () => { const x = await api("POST", `/tasks/${task}/reply`, approveBody(c.closing_ask));      // approved elsewhere first: the hub says so
         return { text: x.said || "Approved", already: !!x.already || x.did === "settled" }; })),
       alt: can ? [{ label: "Not yet", k: "notyet", run: () => markNotYet(id, task) }, { label: "See it", k: "see", run: () => jump(cid) }] : null });
   }
   // a run that measures the question with no idea: the drafted test, locked with the run in one press
-  for (const d of NB.cells) if (d.kind === "draft" && d.run && d.status === "ready" && (d.by === ME.handle || isHead())) {
+  // once the work moved on (a later run, its task closed, a test locked since: relay/ideas.py superseded) it stays a cell only
+  for (const d of NB.cells) if (d.kind === "draft" && d.run && d.status === "ready" && !d.superseded && (d.by === ME.handle || isHead())) {
     const did = d.id, waits = d.run.status === "proposed";
     const runCell = NB.cells.find((k) => k.id === d.run.id), proposer = (runCell && runCell.by) || d.by;      // who proposed the run
     out.push({ why: (folded.has(d.run.id) ? `${asksOf(d.run.id)} ` : "") + `${nm(proposer)}'s run ${d.run.title === "code run" ? "" : `“${short(d.run.title, 60)}” `}measures the question but tests no idea. ` + (waits ? "Lock the drafted test and it runs with it, so its numbers count." : "Lock the drafted test, then run it again so its numbers count."),
@@ -8511,7 +8527,7 @@ function nextSteps() {
     if (p.kind === "approval") { const run = p.run, info = NB.cells.find((k) => k.id === run);
       const yours = p.text.replace(`for ${ME.handle}'s OK`, "for your OK");      // the agent's question, then the run it asks about
       add(folded.has(run) ? `${asksOf(run)} ${yours}` : yours, p.by === ME.handle ? approveWords(info, "Review run") : "Go to it", p.by === ME.handle ? here(id, () => reviewRun(id, run, info)) : () => jump(run), "approve"); out[out.length - 1].uid = "r" + run;
-      Object.assign(out[out.length - 1], { at: run, runApproval: p.by === ME.handle, done: "Approved, queued to run", ...(folded.has(run) ? { full: `${asksOf(run, true)} ${yours}`, asks: folded.get(run).ask } : {}) });
+      Object.assign(out[out.length - 1], { at: run, runApproval: p.by === ME.handle, counts: countsLine(info), done: "Approved, queued to run", ...(folded.has(run) ? { full: `${asksOf(run, true)} ${yours}`, asks: folded.get(run).ask } : {}) });
       if (p.by === ME.handle && can) out[out.length - 1].alt = [autoOffer() ? { label: AUTO_WORDS, k: "auto", run: approveAuto(id, run) } : null,
         ...(isHead() ? taken() : []).map((o) => ({ label: `Review run on ${o.name}`, k: "on-" + o.machine, run: here(id, () => reviewRun(id, run, info, o)) })),
         { label: "Decline run", k: "decline", run: here(id, press(async () => { await api("POST", `/experiments/${enc(run)}/decline`); loadNeeds(true); return { text: "Declined", grey: true }; })) }]; }
@@ -8671,7 +8687,8 @@ function needsBar(pick) {
     const said = plainRefs(x.why), q = /^(.{1,60}?) asks: (.+)$/.exec(said);
     const words = [x.mark && !q ? h("span", { class: "ic no", role: "img", title: "Stuck", "aria-label": "Stuck" }, IC.x()) : null,
       q ? h("span", null, ...names(q[1], true), " asks: ", h("b", { class: "nq", text: q[2] })) : x.sub ? h("b", { class: "nlead" }, ...names(said, true)) : h("span", null, ...names(said, true)),
-      x.sub ? h("span", { class: "nsub", text: x.sub }) : null];
+      x.sub ? h("span", { class: "nsub", text: x.sub }) : null,
+      x.counts ? h("span", { class: "nsub", "data-k": `counts-${x.uid || x.at || i}`, text: x.counts }) : null];
     const m = x.main, icon = m && m.icon;
     let mk = m && m.k;
     if (mk) { if (seenK.has(mk)) mk = `${mk}-${i}`; seenK.add(mk); }
