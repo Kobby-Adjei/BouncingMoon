@@ -778,11 +778,11 @@ class Page:
         return "\n".join(out)
 
     LEAD = {"pass": "beats chance", "noise": "could be chance", "wrong_way": "went the other way", "few_seeds": "needs more seeds",
-            "not_run": "hasn't run yet", "not_linked": "has no counted run yet", "uncounted": "waits for a run that doesn't count yet", "flat": "can't be judged: the seeds changed nothing", "broken": "can't be judged: its numbers are too extreme",
+            "not_run": "hasn't run yet", "not_linked": "has no counted run yet", "ran_before": "has no counted run yet", "uncounted": "waits for a run that doesn't count yet", "flat": "can't be judged: the seeds changed nothing", "broken": "can't be judged: its numbers are too extreme",
             "replicate": "beat chance once, and needs a second run on new seeds", "run_failed": "can't be judged: a run failed",
             "undeclared": "has no locked test"}
     CHANCE = {"pass": "beats chance", "noise": "could be chance", "wrong_way": "went the other way", "few_seeds": "needs more seeds",
-              "not_run": "not run yet", "not_linked": "no counted run", "uncounted": "a run not counted yet", "flat": "the seeds changed nothing", "broken": "numbers can't be compared", "replicate": "needs a second run",
+              "not_run": "not run yet", "not_linked": "no counted run", "ran_before": "no counted run", "uncounted": "a run not counted yet", "flat": "the seeds changed nothing", "broken": "numbers can't be compared", "replicate": "needs a second run",
               "run_failed": "a run failed", "undeclared": "no test locked", "one_group": "n = 1 recording", "few_groups": "too few recordings"}
 
     def idea_checks(self, x) -> str:
