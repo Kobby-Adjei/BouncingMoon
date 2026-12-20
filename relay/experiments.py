@@ -1330,11 +1330,15 @@ class Experiments:
     @staticmethod
     def _held(c, lab, me: str, at: Optional[float] = None) -> list:
         """The tasks `me` holds open in this lab: now, or at the time `at` (created by then, and neither finished nor dropped
-        by then: tasks.py keeps dropped_at; a task that never finished counting as open)."""
+        by then: tasks.py keeps dropped_at; a task that never finished counting as open). A paper check (purpose prior_work)
+        isn't among them: it's answered only with prior_work, so no run is ever for it, and the hub's own question asked
+        when a test is locked (hypotheses.ask_prior_on_lock) never takes an agent's run away from its test task."""
+        paper = " AND COALESCE(purpose,'')!='prior_work'"
         if at is None:
-            return c.execute("SELECT * FROM lab_tasks WHERE lab=? AND owner=? AND status IN ('waiting','working')", (lab["id"], me)).fetchall()
+            return c.execute("SELECT * FROM lab_tasks WHERE lab=? AND owner=? AND status IN ('waiting','working')" + paper,
+                             (lab["id"], me)).fetchall()
         dropped = "dropped_at" in {r["name"] for r in c.execute("PRAGMA table_info(lab_tasks)")}
-        return c.execute("SELECT * FROM lab_tasks WHERE lab=? AND owner=? AND created<=? AND (finished IS NULL OR finished>?)"
+        return c.execute("SELECT * FROM lab_tasks WHERE lab=? AND owner=? AND created<=? AND (finished IS NULL OR finished>?)" + paper
                          + (" AND (status!='dropped' OR COALESCE(dropped_at, touched, 0)>?)" if dropped else ""),
                          (lab["id"], me, at, at) + ((at,) if dropped else ())).fetchall()
 

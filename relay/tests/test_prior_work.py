@@ -358,3 +358,74 @@ def test_a_task_taken_back_while_the_hub_searches_keeps_no_answer(board, monkeyp
     with pytest.raises(HY.HypothesisError, match="taken back or closed"):
         app.state.hypotheses.prior_work("claude", h["id"], "none_found", queries=["one search", "another search"], task=n)
     assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["novelty"]["answers"] == []
+
+
+TEST = {"metric": "acc", "arm": "new", "baseline": "base", "higher": True, "seeds": 3}
+
+
+def prior_asks(app, hid):
+    with app.state.store.ro() as cx:
+        return [dict(r) for r in cx.execute("SELECT id, owner, status, what FROM lab_tasks WHERE purpose='prior_work' AND what LIKE ?",
+                                            (f"Prior work for hypothesis {hid}:%",))]
+
+
+def test_locking_a_test_asks_for_a_paper_check_once(board, monkeypatch):
+    """Nobody has to remember the paper check: the lock asks for it, once, of an agent other than the proposer."""
+    c, app, kobby, labx = board
+    searches(monkeypatch)
+    h = hyp(c, kobby, labx, TEXT)
+    assert prior_asks(app, h["id"]) == []                                        # an idea with no test yet: nothing asked
+    assert c.post(f"/hypotheses/{h['id']}/test", headers=H(kobby), json=TEST).status_code == 200
+    asks = prior_asks(app, h["id"])
+    assert len(asks) == 1 and asks[0]["owner"] in ("claude", "gpt") and "prior_work" in asks[0]["what"]
+    with pytest.raises(TaskError, match="waits for kobby's OK"):                 # a hand-off: with autopilot off it waits for the head
+        app.state.hypotheses.prior_work(asks[0]["owner"], h["id"], "none_found", queries=["a b", "c d"], task=asks[0]["id"])
+    c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"autopilot": True})
+    # proposed with its test by an agent: the question goes to the other agent, fresh eyes on the literature
+    with app.state.store.tx() as cx:
+        x = app.state.hypotheses.propose(cx, "claude", labx["id"], "Warmup of 2k steps beats 500 at 1B", test=TEST)
+    asks = prior_asks(app, x["id"])
+    assert [a["owner"] for a in asks] == ["gpt"]
+    # its answer closes it as usual
+    got = app.state.hypotheses.prior_work("gpt", x["id"], "none_found", queries=["warmup length 1B", "learning rate warmup steps"],
+                                         task=asks[0]["id"])
+    assert got["finished"] and prior_asks(app, x["id"])[0]["status"] == "done"
+
+
+def test_an_idea_already_searched_isnt_asked_again(board, monkeypatch):
+    c, app, kobby, labx = board
+    searches(monkeypatch)
+    h = hyp(c, kobby, labx, TEXT)
+    app.state.hypotheses.prior_work("claude", h["id"], "none_found", queries=["short-first ordering", "document order curriculum"])
+    # the same idea proposed again with its test replaces the old one, and carries its search: no second question
+    new = c.post(f"/labs/{labx['id']}/hypotheses", headers=H(kobby), json={"text": TEXT, **TEST}).json()
+    assert new["id"] != h["id"] and new["test"]["metric"] == "acc", new
+    assert prior_asks(app, new["id"]) == [] and prior_asks(app, h["id"]) == []
+
+
+def test_a_paper_check_that_cant_be_asked_never_blocks_the_lock(board, monkeypatch):
+    c, app, kobby, labx = board
+    def full(*a, **k):
+        raise TaskError("This lab already has 30 open tasks.")
+    monkeypatch.setattr(app.state.tasks, "give", full)
+    h = hyp(c, kobby, labx, TEXT)
+    r = c.post(f"/hypotheses/{h['id']}/test", headers=H(kobby), json=TEST)
+    assert r.status_code == 200 and r.json()["test"]["metric"] == "acc" and prior_asks(app, h["id"]) == []
+
+
+def test_work_on_an_idea_starts_with_the_papers_its_check_found(board):
+    """Connect the dots: a task on an idea opens with the close papers its prior-work answer kept, to cite and build on."""
+    from relay.tasks import prior_text
+    c, app, kobby, labx = board
+    paper_at(app)
+    h = hyp(c, kobby, labx, TEXT)
+    app.state.hypotheses.prior_work("gpt", h["id"], "close", "2401.00001", QUOTE)
+    n = give(app, labx["id"], "claude", "Find evidence.", hypothesis=h["id"])
+    ctx = app.state.tasks.start("claude", n)
+    assert ctx["prior_work"] == [{"verdict": "close", "paper": "arXiv:2401.00001", "title": "Order effects in small language models",
+                                  "quote": QUOTE}]
+    words = prior_text(ctx)
+    assert "Order effects in small language models" in words and "say what this work adds" in words
+    # a task on no idea carries none
+    m = give(app, labx["id"], "claude", "Tidy the notes.")
+    assert "prior_work" not in app.state.tasks.start("claude", m) and prior_text({}) is None

@@ -2466,6 +2466,9 @@ class Hosted:
         from .tasks import runs_text
         if runs_text(ctx):                             # its run, and the lab's runs by title: an id is never asked of a person
             lines.append(runs_text(ctx))
+        from .tasks import prior_text
+        if prior_text(ctx):
+            lines.append(prior_text(ctx))
         if ctx.get("thread"):                          # what was said on it before: notes, its questions and the answers
             lines.append("Said on this task so far (carry on from there):\n" + "\n".join(ctx["thread"]))
         if ctx.get("checking"):
