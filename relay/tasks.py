@@ -1444,6 +1444,7 @@ class Tasks:
             c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE id=?", (self.hub.now(), n))
             self._ended(c, n)
             self._drop_checks_of(c, lab, n)
+            running = self._stop_runs(c, n, self.hub.now())   # no longer needed: a run waiting for its OK never starts
             if open_:                                   # a finished task taken back retracts its result (a check's verdict)
                 self._finished(c, self.row(c, n))       # the step's last open task gone: its coordinator may wrap it up
             hy = getattr(self.hub, "hypotheses", None)
@@ -1451,7 +1452,29 @@ class Tasks:
                 hy.on_finished(c, self.row(c, n))
             self.hub.labs.event(c, lab, "task", f"Task {n} taken back from {r['owner']}: it's no longer needed.", by=me, ref=n)
             self.hub.lab_changed(c, lab["thread"])
-            return self.out(c, self.row(c, n))
+            out = self.out(c, self.row(c, n))
+        cloud = getattr(self.hub, "cloud", None)
+        if cloud and running:                           # a code cell running in its cloud machine ends with it, as on Stop
+            try:
+                cloud.close(n)
+            except Exception:
+                logging.getLogger("relay.tasks").exception("closing task %s's cloud machine failed", n)
+        return out
+
+    def _stop_runs(self, c, n: int, now: float) -> int:
+        """A stopped or dropped task's runs: one running is told to stop (its machine ends it, keeping what it printed); one
+        not started yet never will. Returns how many were running."""
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
+            return 0
+        running = 0
+        for x in c.execute("SELECT id, status FROM experiments WHERE task=? AND status IN ('proposed','approved','running')", (n,)).fetchall():
+            if x["status"] == "running":
+                c.execute("UPDATE experiments SET stop_requested=1, updated=? WHERE id=?", (now, x["id"]))
+                running += 1
+            else:
+                c.execute("UPDATE experiments SET status='stopped', finished=?, updated=? WHERE id=?", (now, now, x["id"]))
+                self.release_readers(c, x["id"])
+        return running
 
     # ------------------------------------------------------------ Stop, and what comes after it
     # A person's Stop on one task gives it its own status, `stopped`, rather than `stuck`: stuck means "it waits on you to
@@ -1479,13 +1502,7 @@ class Tasks:
                              "doing=NULL, touched=? WHERE id=? AND status IN ('waiting','working')", (me, now, now, n)).rowcount:
                 raise TaskError(f"Task {n} finished before the stop reached it." if r["status"] == "done" else f"Task {n} isn't running.")
             self._ended(c, n)                               # a question it asked you closes, with why (talk.close_asks)
-            if c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
-                for x in c.execute("SELECT id, status FROM experiments WHERE task=? AND status IN ('proposed','approved','running')", (n,)).fetchall():
-                    if x["status"] == "running":            # its machine sees Stop and ends it, keeping what it printed
-                        c.execute("UPDATE experiments SET stop_requested=1, updated=? WHERE id=?", (now, x["id"]))
-                    else:                                   # not started: it never will
-                        c.execute("UPDATE experiments SET status='stopped', finished=?, updated=? WHERE id=?", (now, now, x["id"]))
-                        self.release_readers(c, x["id"])
+            self._stop_runs(c, n, now)
             hy = getattr(self.hub, "hypotheses", None)
             if hy:
                 hy.on_finished(c, self.row(c, n))
