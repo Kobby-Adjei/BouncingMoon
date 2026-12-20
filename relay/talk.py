@@ -817,7 +817,7 @@ class Talk:
         with self.hub.store.tx() as c:
             self._note(c, n, lab["id"], me, text, effect="already approved")
             self.hub.lab_changed(c, lab["thread"])
-        return {"task": n, "did": "approved", "ok": [], "said": said}
+        return {"task": n, "did": "approved", "ok": [], "already": True, "said": said}     # already: the app says said, not "Approved"
 
     def _reroute(self, c, me: str, r, lab, text: str) -> Optional[dict]:
         """An instruction replied on a task that can't act on it (a check, or a task made for one exact answer) goes to
