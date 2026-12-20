@@ -644,7 +644,7 @@ class Talk:
                     c.execute("UPDATE task_notes SET closed=? WHERE id=?", (hub.now(), q["id"]))
                     hub.labs.event(c, lab, "task", f"{me} answered {owner} on task {n}: {gist(text, 30)}", by=me, ref=n)
                     if waits(q):                            # it stopped for this: its turn again, so it starts or wakes
-                        c.execute("UPDATE lab_tasks SET turn=?, seen=NULL, touched=? WHERE id=?", (tasks._turn(c), hub.now(), n))
+                        c.execute("UPDATE lab_tasks SET turn=?, seen=NULL, unread_wakes=0, touched=? WHERE id=?", (tasks._turn(c), hub.now(), n))
                         tasks._woke(owner, n)
                     hub.lab_changed(c, lab["thread"])
                     return {"task": n, "note": a, "did": "answered", "said": f"Answered. {owner} gets it " +
@@ -656,7 +656,7 @@ class Talk:
                 if held:                                     # a person's word on a task waiting for a run: it goes now, with
                     c.execute("UPDATE lab_tasks SET waits_off=1 WHERE id=?", (n,))   # the note (it can wait again, finish_task wait_for)
                 if status == "waiting":                      # not started: it goes with what the task asks, a new turn
-                    c.execute("UPDATE lab_tasks SET turn=?, seen=NULL, touched=? WHERE id=?", (tasks._turn(c), hub.now(), n))
+                    c.execute("UPDATE lab_tasks SET turn=?, seen=NULL, unread_wakes=0, touched=? WHERE id=?", (tasks._turn(c), hub.now(), n))
                     tasks._woke(owner, n)
                 hub.lab_changed(c, lab["thread"])
                 how, _ = tasks.reach(c, owner)
@@ -817,7 +817,7 @@ class Talk:
         with self.hub.store.tx() as c:
             self._note(c, n, lab["id"], me, text, effect="already approved")
             self.hub.lab_changed(c, lab["thread"])
-        return {"task": n, "did": "approved", "ok": [], "said": said}
+        return {"task": n, "did": "approved", "ok": [], "already": True, "said": said}     # already: the app says said, not "Approved"
 
     def _reroute(self, c, me: str, r, lab, text: str) -> Optional[dict]:
         """An instruction replied on a task that can't act on it (a check, or a task made for one exact answer) goes to
@@ -1098,7 +1098,7 @@ class Talk:
         c.execute("UPDATE task_notes SET closed=? WHERE id=?", (now, q["id"]))
         if waits(q) and t["status"] in ("waiting", "working"):      # it stopped for this: its turn again
             tasks = self.hub.tasks
-            c.execute("UPDATE lab_tasks SET turn=?, seen=NULL, touched=? WHERE id=?", (tasks._turn(c), now, n))
+            c.execute("UPDATE lab_tasks SET turn=?, seen=NULL, unread_wakes=0, touched=? WHERE id=?", (tasks._turn(c), now, n))
             if wake:                                 # at start (tidy) the hosted workers aren't up: they pick up the turn
                 tasks._woke(t["owner"], n)
 

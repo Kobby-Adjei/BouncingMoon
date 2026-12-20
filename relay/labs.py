@@ -746,6 +746,16 @@ class Labs:
                         out.append({"kind": "asleep", "who": t["owner"], "task": t["id"], "fix": "start_helper", "app": a["listener_app"], "at": t["touched"] or t["created"],
                                     "text": f"{name(t['owner'])} has “{gist(t['what'])}” waiting, but its computer isn't listening."})
                         continue
+                if connected and a["listener_app"] and tk.unread(c, t) and not tk.not_now(c, t) and not (getattr(hub, "talk", None) and hub.talk.blocked(c, t["id"])):
+                    # its helper woke the app for it again and again, and the app never read it (tasks.wake_unread): Dec 19,
+                    # Claude Code connected with another BouncingMoon sign-in when its helper's failed, and saw nothing
+                    app_ = providers.HELPER_APPS.get(a["listener_app"] or "", "Its app")
+                    out.append({"kind": "quiet", "who": t["owner"], "task": t["id"], "fix": "open_task", "cause": "unread",
+                                "at": t["touched"] or t["created"],
+                                "text": f"{name(t['owner'])} was woken for “{gist(t['what'])}” {t['unread_wakes']} times "
+                                        f"and never read it. {app_} may be signed in to BouncingMoon as another agent. "
+                                        "Give it to another agent, or reply to wake it again."})
+                    continue
                 # an agent the hub doesn't run hasn't picked its task up in a long while (its app is out of usage, or nobody
                 # opened its chat): the person sees it, and can give it to another agent or drop it
                 from .loop import waits
