@@ -41,7 +41,27 @@ def test_a_dropped_task_gets_no_new_run_and_its_old_run_is_left_as_it_was(lab):
     assert r.status_code == 400 and "taken back" in r.text, r.text
     with app.state.store.ro() as db:
         n = db.execute("SELECT COUNT(*) FROM experiments WHERE task=?", (task,)).fetchone()[0]
-    assert n == 1 and status(app, first) == "stopped"
+    with app.state.store.ro() as db:                      # the refused new version wrote nothing (the old run isn't "replaced")
+        e = db.execute("SELECT error, replaces FROM experiments WHERE id=?", (first,)).fetchone()
+    assert n == 1 and status(app, first) == "stopped" and not e["error"], dict(e)
+
+
+def test_dropping_a_finished_task_leaves_its_runs_going(lab):
+    c, app, kob, bob, x, task = lab
+    eid = propose(c, bob, x, task).json()["id"]           # it may count toward an idea in its own right
+    with app.state.store.tx() as db:
+        db.execute("UPDATE lab_tasks SET status='done' WHERE id=?", (task,))
+    c.post(f"/tasks/{task}/drop", headers=H(kob))
+    assert status(app, eid) == "proposed"
+
+
+def test_the_drop_says_its_runs_wont_run(lab):
+    c, app, kob, bob, x, task = lab
+    propose(c, bob, x, task)
+    c.post(f"/tasks/{task}/drop", headers=H(kob))
+    with app.state.store.ro() as db:
+        said = db.execute("SELECT text FROM lab_events WHERE ref=? ORDER BY rowid DESC LIMIT 1", (str(task),)).fetchone()
+    assert said and "won't run" in said[0], said
 
 
 def test_a_stopped_task_gets_no_new_run_until_it_is_resumed(lab):

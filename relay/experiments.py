@@ -1177,8 +1177,9 @@ class Experiments:
                               (body.task, me, thread)).fetchone() if c.execute(
                     "SELECT 1 FROM sqlite_master WHERE name='lab_tasks'").fetchone() else None
                 if t and t["status"] == "dropped":      # taken back: nothing of it waits for an OK (a new version included)
-                    raise ExperimentError(f"Task {body.task} was taken back, so it gets no new runs. If this run "
-                                          f"is still worth doing, ask {lab['head']} for a task to run it under.")
+                    raise ExperimentError(f"Task {body.task} was taken back, so it gets no new runs. If this run is still worth "
+                                          + ("doing, give it a new task." if me == lab["head"] else
+                                             f"doing, ask {lab['head']} for a task to run it under."))
                 if t and t["status"] == "stopped":
                     raise ExperimentError(f"Task {body.task} is stopped, so it gets no new runs until a person resumes it.")
                 if t:

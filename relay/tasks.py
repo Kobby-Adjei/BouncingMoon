@@ -1444,37 +1444,43 @@ class Tasks:
             c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE id=?", (self.hub.now(), n))
             self._ended(c, n)
             self._drop_checks_of(c, lab, n)
-            running = self._stop_runs(c, n, self.hub.now())   # no longer needed: a run waiting for its OK never starts
+            waiting = running = 0
+            if open_:                                   # no longer needed: its runs stop, as on Stop (a finished task's runs
+                waiting, running = self._stop_runs(c, n, self.hub.now())  # may count toward an idea in their own right)
             if open_:                                   # a finished task taken back retracts its result (a check's verdict)
                 self._finished(c, self.row(c, n))       # the step's last open task gone: its coordinator may wrap it up
             hy = getattr(self.hub, "hypotheses", None)
             if hy:
                 hy.on_finished(c, self.row(c, n))
-            self.hub.labs.event(c, lab, "task", f"Task {n} taken back from {r['owner']}: it's no longer needed.", by=me, ref=n)
+            runs = ((" Its run that hadn't started won't run." if waiting == 1 else
+                     f" Its {waiting} runs that hadn't started won't run." if waiting else "")
+                    + (" Its running run is told to stop." if running == 1 else
+                       f" Its {running} running runs are told to stop." if running else ""))
+            self.hub.labs.event(c, lab, "task", f"Task {n} taken back from {r['owner']}: it's no longer needed.{runs}", by=me, ref=n)
             self.hub.lab_changed(c, lab["thread"])
             out = self.out(c, self.row(c, n))
         cloud = getattr(self.hub, "cloud", None)
-        if cloud and running:                           # a code cell running in its cloud machine ends with it, as on Stop
+        if cloud and open_:                             # a code cell running in its cloud machine ends with it, as on Stop
             try:
                 cloud.close(n)
             except Exception:
                 logging.getLogger("relay.tasks").exception("closing task %s's cloud machine failed", n)
         return out
 
-    def _stop_runs(self, c, n: int, now: float) -> int:
+    def _stop_runs(self, c, n: int, now: float) -> tuple:
         """A stopped or dropped task's runs: one running is told to stop (its machine ends it, keeping what it printed); one
-        not started yet never will. Returns how many were running."""
+        not started yet never will. Returns how many hadn't started, and how many were running."""
         if not c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
-            return 0
-        running = 0
-        for x in c.execute("SELECT id, status FROM experiments WHERE task=? AND status IN ('proposed','approved','running')", (n,)).fetchall():
+            return 0, 0
+        rows = c.execute("SELECT id, status FROM experiments WHERE task=? AND status IN ('proposed','approved','running')", (n,)).fetchall()
+        for x in rows:
             if x["status"] == "running":
                 c.execute("UPDATE experiments SET stop_requested=1, updated=? WHERE id=?", (now, x["id"]))
-                running += 1
             else:
                 c.execute("UPDATE experiments SET status='stopped', finished=?, updated=? WHERE id=?", (now, now, x["id"]))
                 self.release_readers(c, x["id"])
-        return running
+        running = sum(x["status"] == "running" for x in rows)
+        return len(rows) - running, running
 
     # ------------------------------------------------------------ Stop, and what comes after it
     # A person's Stop on one task gives it its own status, `stopped`, rather than `stuck`: stuck means "it waits on you to
