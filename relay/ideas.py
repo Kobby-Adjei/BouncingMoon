@@ -20,6 +20,7 @@ counts toward anything until it is locked.
 from __future__ import annotations
 
 import ast
+import functools
 import json
 import math
 import re
@@ -419,6 +420,19 @@ FUNCS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 
 
 def metric_names(code: str) -> tuple:
+    """_metric_names, kept for the last few codes read: one run's code is read for every locked test it may measure
+    (ideas.covering, measures), and parsing it is most of that time. Fresh lists each call."""
+    m, a, per = _metric_names_kept(code or "")
+    return list(m), list(a), {k: list(v) for k, v in per.items()}
+
+
+@functools.lru_cache(maxsize=64)
+def _metric_names_kept(code: str) -> tuple:
+    m, a, per = _metric_names(code)
+    return tuple(m), tuple(a), {k: tuple(v) for k, v in per.items()}
+
+
+def _metric_names(code: str) -> tuple:
     """(metrics, arms, arms by metric) the code's METRIC lines can print, read from its f-strings in the order they come:
     `arm={k}` inside `for k in ['own_tuned', 'real_stitched']` is those two arms, `arm={k}_stitched` their names with
     _stitched. A name takes its values from the loop it sits in, else from what it is assigned. Only names the code
