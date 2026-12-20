@@ -176,8 +176,8 @@ def _direction(words: list) -> frozenset:
 
 def same_words(a: str, b: str) -> bool:
     """The same sentence, whatever its capitals, spacing or closing full stop. Nothing else is dropped: a sign, an
-    operator or a letter of another alphabet can change the claim ("> 80%" against "< 80%")."""
-    w = lambda x: " ".join((x or "").casefold().split()).rstrip(" .!;")
+    operator or a letter of another alphabet can change the claim ("> 80%" against "< 80%", "n!" against "n")."""
+    w = lambda x: " ".join((x or "").casefold().split()).rstrip(" .")
     return w(a) == w(b)
 
 
@@ -2240,7 +2240,7 @@ class Hypotheses:
         """The rule: an idea whose test was just locked gets one paper check, asked by the hub, so nobody has to remember
         to press "Has anyone shown this?". The hub's own task, so it goes now, autopilot or not (loop.hold_for), to an
         agent of the lab, one other than the proposer when there is one. Not asked when the idea already has an answer
-        or a question out; nor during a night (a night's limits are its own, and nothing ends a search it started);
+        or a question out; nor while everything is stopped; nor during a night (a night's limits are its own, and nothing ends a search it started);
         nor when the lab is nearly full, so the lock's own work (its run) keeps room. Novelty stays beside the gates:
         nothing waits for it. Never fails the lock."""
         c.execute("SAVEPOINT prior_ask")
@@ -2262,11 +2262,14 @@ class Hypotheses:
                 (len(PRIOR_TASK.format(hid)), PRIOR_TASK.format(hid))).fetchone():
             return None
         lab = c.execute("SELECT * FROM labs WHERE id=?", (r["lab"],)).fetchone()
+        from .loop import paused
+        if paused(lab):
+            return None                                # stopped: nothing new starts (loop.py)
         if c.execute("SELECT 1 FROM sqlite_master WHERE name='campaigns'").fetchone() and c.execute(
                 "SELECT 1 FROM campaigns WHERE lab=? AND status='running'", (lab["id"],)).fetchone():
             return None
         if c.execute("SELECT COUNT(*) FROM lab_tasks WHERE lab=? AND status IN ('waiting','working')",
-                     (lab["id"],)).fetchone()[0] > OPEN_MAX - PRIOR_ROOM:
+                     (lab["id"],)).fetchone()[0] >= OPEN_MAX - PRIOR_ROOM:
             return None
         members = [m["handle"] for m in c.execute(
             "SELECT m.handle FROM lab_members m JOIN agents a ON a.handle=m.handle AND a.role='agent' "

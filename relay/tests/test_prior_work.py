@@ -417,7 +417,7 @@ def test_no_paper_check_is_asked_during_a_night_or_in_a_nearly_full_lab(board):
     assert prior_asks(app, h["id"]) == []                                       # a night's limits are its own
     with app.state.store.tx() as cx:
         cx.execute("DELETE FROM campaigns WHERE id='cp_test'")
-    for i in range(OPEN_MAX - HY.PRIOR_ROOM + 1):
+    for i in range(OPEN_MAX - HY.PRIOR_ROOM):
         give(app, labx["id"], "claude", f"Chore {i}.")
     g = hyp(c, kobby, labx, "Warmup of 2k steps beats 500 at 1B")
     assert c.post(f"/hypotheses/{g['id']}/test", headers=H(kobby), json=TEST).status_code == 200
@@ -466,3 +466,17 @@ def test_work_on_an_idea_starts_with_the_papers_its_check_found(board):
     # a task on no idea carries none
     m = give(app, labx["id"], "claude", "Tidy the notes.")
     assert "prior_work" not in app.state.tasks.start("claude", m) and prior_text({}) is None
+
+
+def test_stop_everything_ends_a_paper_check_and_a_stopped_notebook_asks_none(board, monkeypatch):
+    """A paper check has no Go of its own on the page: Stop everything ends it (asked again after Resume), and a lock
+    while everything is stopped asks nothing."""
+    c, app, kobby, labx = board
+    h = hyp(c, kobby, labx, TEXT)
+    assert c.post(f"/hypotheses/{h['id']}/test", headers=H(kobby), json=TEST).status_code == 200
+    ask = prior_asks(app, h["id"])[0]
+    assert c.put(f"/labs/{labx['id']}/paused", headers=H(kobby), json={"paused": True}).status_code == 200
+    assert prior_asks(app, h["id"])[0]["status"] == "dropped"
+    g = hyp(c, kobby, labx, "Warmup of 2k steps beats 500 at 1B")
+    assert c.post(f"/hypotheses/{g['id']}/test", headers=H(kobby), json=TEST).status_code == 200
+    assert prior_asks(app, g["id"]) == []

@@ -358,5 +358,5 @@ def test_the_same_idea_with_other_capitals_or_a_full_stop_is_the_same_idea(board
     assert r.status_code == 400 and a["id"] in r.json()["detail"], r.text
     assert HY.same_words("A, b.", "a, B") and not HY.same_words("a b", "b a")
     assert not HY.same_words("Accuracy > 80%", "Accuracy < 80%") and not HY.same_words("+5 points", "-5 points")
-    assert not HY.same_words("α helps", "β helps")
+    assert not HY.same_words("α helps", "β helps") and not HY.same_words("The count is n!", "The count is n")
 

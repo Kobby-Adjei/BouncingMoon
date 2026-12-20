@@ -201,6 +201,12 @@ class InTheLoop:
             c.execute("UPDATE labs SET paused=?, updated=? WHERE id=?", (1 if on else 0, now, lab["id"]))
             if on:
                 working = [r["id"] for r in c.execute("SELECT id FROM lab_tasks WHERE lab=? AND status='working'", (lab["id"],))]
+                # a paper check ends rather than waits: it has no Go of its own on the page, costs nothing stopped, and
+                # "Has anyone shown this?" asks again after Resume
+                for n in [r["id"] for r in c.execute("SELECT id FROM lab_tasks WHERE lab=? AND purpose='prior_work' "
+                                                     "AND status IN ('waiting','working')", (lab["id"],))]:
+                    c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE id=?", (now, n))
+                    hub.tasks._ended(c, n)
                 c.execute("UPDATE lab_tasks SET held='stopped', touched=? WHERE lab=? AND status IN ('waiting','working') AND held IS NULL"
                           " AND owner IN (SELECT handle FROM agents WHERE role='agent')", (now, lab["id"]))
                 if c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
