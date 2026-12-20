@@ -1331,7 +1331,7 @@ class Ideas:
             return "That run is a variant of another run, and a variant counts only toward an idea it was proposed to test."
         if "again_of" in x.keys() and x["again_of"]:
             return "That run runs an earlier one again, to see its numbers hold, so it counts toward no new test."
-        if x["status"] in ("declined", "stopped") and x["started"] is None:
+        if x["status"] in ("declined", "stopped", "superseded") and x["started"] is None:
             return "That run never ran (it was declined, or replaced before it started), so it has no numbers to count."
         task = x["task"] if "task" in x.keys() else None
         t = c.execute("SELECT hypothesis FROM lab_tasks WHERE id=?", (task,)).fetchone() if task is not None else None
@@ -1395,7 +1395,7 @@ class Ideas:
         rec = "x.id IN (SELECT run FROM metrics WHERE lab=? AND name=?)"
         q = (f"SELECT {cols} FROM experiments x WHERE thread=? AND created>? AND code LIKE '%METRIC%' AND "
              + (rec if numbered else f"({rec} OR code LIKE ?)") +
-             " AND COALESCE(pilot,0)=0 AND from_run IS NULL AND again_of IS NULL AND NOT (status IN ('declined','stopped') AND started IS NULL) "
+             " AND COALESCE(pilot,0)=0 AND from_run IS NULL AND again_of IS NULL AND NOT (status IN ('declined','stopped','superseded') AND started IS NULL) "
              "AND NOT EXISTS (SELECT 1 FROM hypothesis_runs r WHERE r.hypothesis=? AND r.run=x.id AND r.task IS NULL) ORDER BY created, rowid")
         args = (lab["thread"], h["declared_at"], lab["id"], h["metric"]) + (() if numbered else ("%" + h["metric"] + "%",)) + (h["id"],)
         out = []
