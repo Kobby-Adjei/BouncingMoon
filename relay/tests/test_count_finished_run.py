@@ -322,8 +322,10 @@ def test_a_run_counts_toward_an_idea_closed_on_nothing(lab, monkeypatch):
     hid = lock(c, kob, x)
     close_on_nothing(c, app, kob, x, hid)
     run = old_run(c, app, monkeypatch, bob, x, task)
+    assert card(c, kob, x, hid)["count_ready"] == {"run": run, "title": "Size fix, 3 seeds", "runs": 1}   # offered on the page
     r = count(c, kob, hid, run)
     assert r.status_code == 200 and r.json()["counted"] == [run], r.text
+    assert card(c, kob, x, hid)["count_ready"] is None
     h = idea(c, kob, hid)
     assert h["gates"]["code"]["state"] == "pass" and h["gates"]["code"]["why"] == "pass", h["gates"]["code"]
 
@@ -334,6 +336,7 @@ def test_an_idea_with_numbers_or_a_persons_verdict_still_takes_no_run(lab, monke
     close_on_nothing(c, app, kob, x, hid)
     assert c.post(f"/hypotheses/{hid}/decide", headers=H(kob), json={"status": "inconclusive", "reason": "Parked."}).status_code == 200
     run = old_run(c, app, monkeypatch, bob, x, task)
+    assert card(c, kob, x, hid)["count_ready"] is None
     r = count(c, kob, hid, run)
     assert r.status_code == 400 and "has its verdict" in r.json()["detail"]                   # a person decided it
     # and an idea whose own numbers closed it (the code gate failed) stays closed

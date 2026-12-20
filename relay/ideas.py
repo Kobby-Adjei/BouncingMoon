@@ -1431,10 +1431,10 @@ class Ideas:
         and doesn't count yet, and how many like it count with it, {hid: {run, title, runs}}. Its test waits for them
         (hypotheses.py gates), so none is missed however many other runs came since: one narrow query per open test."""
         out = {}
-        for h in ideas:
-            ready = self.uncounted(c, lab, h, numbered=True, first=True)
+        for h in ideas:                               # an idea closed on nothing is offered its run too (closed_on_nothing)
+            ready = self.uncounted(c, lab, h, numbered=True, first=True, closed_ok=True)
             if ready:
-                every = self.uncounted(c, lab, h)
+                every = self.uncounted(c, lab, h, closed_ok=True)
                 out[h["id"]] = {"run": ready[0]["id"], "title": ready[0]["title"], "runs": len(every)}
         return out
 
