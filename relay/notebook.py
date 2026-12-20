@@ -528,12 +528,17 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
         tick("imports")
         # ---- ideas: the claim, its test and when it was locked, the checks, novelty
         if hy and has("hypotheses"):
-            for n, x in enumerate(c.execute("SELECT * FROM hypotheses WHERE lab=? ORDER BY created, rowid", (r["id"],)).fetchall(), 1):
+            every_idea = c.execute("SELECT * FROM hypotheses WHERE lab=? ORDER BY created, rowid", (r["id"],)).fetchall()
+            ready = getattr(hub, "drafts", None)
+            # a finished run a locked test measures that doesn't count yet (proposed before the hub linked such runs): its head counts it
+            to_count = ready.to_count(c, r, every_idea) if ready and name == r["head"] and not public else {}
+            for n, x in enumerate(every_idea, 1):
                 o = hy.out(c, x)
                 test = (o["gates"].get("code") or {}).get("test")
                 declared = x["declared_at"] if "declared_at" in x.keys() else None
                 ready = getattr(hub, "drafts", None)              # a locked test nothing will run yet: who runs it (ideas.py)
                 o["run_ready"] = ready.run_state(c, r, o["id"]) if ready and x["status"] == "untested" and x["metric"] and not public else None
+                o["count_ready"] = to_count.get(o["id"])
                 o.update({"n": n, "label": f"H{n}", "declared_at": declared, "decided_why": x["decided_why"] if "decided_why" in x.keys() else None,
                           "stats": stats(test), "counted": counted_runs(test), "relock": stale.get(o["id"])})
                 ideas.append(o)

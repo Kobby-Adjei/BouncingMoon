@@ -1300,28 +1300,43 @@ class Experiments:
         return out
 
     @staticmethod
-    def _covered_ok(c, me: str, lab, task: Optional[int]) -> bool:
+    def _covered_ok(c, me: str, lab, task: Optional[int], at: Optional[float] = None) -> bool:
         """May a run of `me`'s with no idea be linked to the locked tests that measure what it prints (ideas.covering)? An
         agent's, under no task or a plain one of its own: never under a check (a second opinion isn't evidence for the
         test it checks) or work that came from a question of the chain (exploring: its runs count toward no verdict,
         chain.py), told by lineage, since the hub's task for reading a question's run joins the question only when it
         ends. Named no task (or one that isn't its own here): not while it holds an open check or chain work in this
-        lab, which the run could be for."""
+        lab, which the run could be for. `at`: as it stood then (a run proposed at that time, counted since: ideas.py
+        countable), the tasks it held open then, each judged by what was fixed when it was given (_plain_then: the chain
+        by lineage, the same rule as the one-time backfill of cited runs), not by today's Chain.task_set."""
         a = c.execute("SELECT role FROM agents WHERE handle=?", (me,)).fetchone()
         if not a or a["role"] != "agent":
             return False
         from .chain import came_from
-        exploring = Experiments._exploring(c, lab)
+        if at is not None:                            # as it stood then: by the rule the one-time backfill reads (_plain_then)
+            plain = lambda t: Experiments._plain_then(c, t)
+        else:
+            exploring = Experiments._exploring(c, lab)
 
-        def plain(t) -> bool:
-            if t["kind"] != "work" or t["checks"] or ("purpose" in t.keys() and t["purpose"]) or t["id"] in exploring:
-                return False
-            return not any(u["id"] in exploring or u["kind"] != "work" or u["checks"] for u in came_from(c, t))
+            def plain(t) -> bool:
+                if t["kind"] != "work" or t["checks"] or ("purpose" in t.keys() and t["purpose"]) or t["id"] in exploring:
+                    return False
+                return not any(u["id"] in exploring or u["kind"] != "work" or u["checks"] for u in came_from(c, t))
         if task is None:
-            return all(plain(t) for t in c.execute("SELECT * FROM lab_tasks WHERE lab=? AND owner=? AND status IN ('waiting','working')",
-                                                   (lab["id"], me)).fetchall())
+            return all(plain(t) for t in Experiments._held(c, lab, me, at))
         t = c.execute("SELECT * FROM lab_tasks WHERE id=?", (task,)).fetchone()
         return bool(t) and t["lab"] == lab["id"] and plain(t)
+
+    @staticmethod
+    def _held(c, lab, me: str, at: Optional[float] = None) -> list:
+        """The tasks `me` holds open in this lab: now, or at the time `at` (created by then, and neither finished nor dropped
+        by then: tasks.py keeps dropped_at; a task that never finished counting as open)."""
+        if at is None:
+            return c.execute("SELECT * FROM lab_tasks WHERE lab=? AND owner=? AND status IN ('waiting','working')", (lab["id"], me)).fetchall()
+        dropped = "dropped_at" in {r["name"] for r in c.execute("PRAGMA table_info(lab_tasks)")}
+        return c.execute("SELECT * FROM lab_tasks WHERE lab=? AND owner=? AND created<=? AND (finished IS NULL OR finished>?)"
+                         + (" AND (status!='dropped' OR COALESCE(dropped_at, touched, 0)>?)" if dropped else ""),
+                         (lab["id"], me, at, at) + ((at,) if dropped else ())).fetchall()
 
     @staticmethod
     def _plain_then(c, t) -> bool:
@@ -1349,18 +1364,22 @@ class Experiments:
         return t["id"] in ex or any(u["id"] in ex for u in came_from(c, t))
 
     @staticmethod
-    def _sole_test_task(c, me: str, lab):
+    def _sole_test_task(c, me: str, lab, at: Optional[float] = None):
         """An agent's run that names no task: when its one open task in this lab is work that tests an idea, the run is that
         task's (and counts toward its test), as it would be had the agent named it. Several open tasks, a check, chain
-        work or a task testing no idea: None, and the run stays as proposed."""
+        work or a task testing no idea: None, and the run stays as proposed. `at`: the tasks it held open then (a run
+        proposed at that time, counted since: ideas.py countable)."""
         a = c.execute("SELECT role FROM agents WHERE handle=?", (me,)).fetchone()
         if not a or a["role"] != "agent" or not c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_tasks'").fetchone():
             return None
-        open_ = c.execute("SELECT * FROM lab_tasks WHERE lab=? AND owner=? AND status IN ('waiting','working')", (lab["id"], me)).fetchall()
+        open_ = Experiments._held(c, lab, me, at)
         if len(open_) != 1:
             return None
         t = open_[0]
-        if t["kind"] != "work" or t["checks"] or not ("hypothesis" in t.keys() and t["hypothesis"]) or Experiments._explores(c, lab, t):
+        if t["kind"] != "work" or t["checks"] or not ("hypothesis" in t.keys() and t["hypothesis"]):
+            return None
+        from .chain import given_for_question                 # `at`: the chain by lineage, as the backfill reads it
+        if (Experiments._explores(c, lab, t) if at is None else given_for_question(c, t)):
             return None
         return t
 

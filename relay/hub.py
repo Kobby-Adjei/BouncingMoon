@@ -2589,6 +2589,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     app.state.ideas = ideas
     ideas.hub.experiments = experiments           # a drafted idea is locked with the run it was drafted for, as one approval
     experiments.hub.ideas = ideas                 # a run that measures the question with no idea gets one drafted
+    hypotheses.hub.ideas = ideas                  # a locked test waits for a run it measures that doesn't count yet
     hypotheses.start()                            # the start-up pass, once what a verdict reads is wired (hypotheses.py)
     ideas_mod.mount(app, SimpleNamespace(auth=auth), ideas)
     from . import show as show_mod                # an agent shows a decision, a plan or a result as blocks the app draws

@@ -66,7 +66,7 @@ def test_an_honest_run_cited_by_its_ideas_task_is_linked_once_on_the_first_start
     r = ran(c, app, bob, x, task)                              # proposed after the lock, under bob's own plain task
     cite(c, kob, bob, x, hid, r["id"])
     code, runs = code_gate(app, hid)
-    assert runs == [] and code["why"] == "not_linked", code
+    assert runs == [] and code["why"] == "uncounted" and r["id"] in code["says"], code   # it waits for it (ideas.countable)
     first_start(app)
     assert "backfill: linked 1 cited run to the tests of 1 idea, once" in capsys.readouterr().out
     assert counted_links(app, hid) == [r["id"]]

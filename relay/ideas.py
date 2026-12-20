@@ -121,6 +121,10 @@ VERBS = (r"\b(?:" + DOWN + "|" + UP + r"|gets?|gives?|yields?|leads? to|makes?|i
 SKIP = set("a an the our my their its this that using use with adding add by when if we i you it".split())
 
 
+class CountRunIn(BaseModel):
+    run: str = Field(min_length=1, max_length=80)
+
+
 class DraftError(Exception):
     pass
 
@@ -883,6 +887,8 @@ class Ideas:
             for stmt in SCHEMA.split(";"):
                 if stmt.strip():
                     c.execute(stmt)
+            if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='metrics'").fetchone():
+                c.execute("CREATE INDEX IF NOT EXISTS metrics_by_name ON metrics(lab, name, run)")   # the runs that recorded a metric (uncounted)
             cols = {r["name"] for r in c.execute("PRAGMA table_info(idea_drafts)")}
             if "run" not in cols:
                 c.execute("ALTER TABLE idea_drafts ADD COLUMN run TEXT")     # drafted by the hub from a run that measures the question
@@ -1277,7 +1283,7 @@ class Ideas:
             return self.out(c, self.row(c, did))
 
     # ------------------------------------------------------------ a run that measures the question, with no idea
-    def covering(self, c, lab, code: str, output: str = "") -> list:
+    def covering(self, c, lab, code: str, output: str = "", rows: Optional[list] = None) -> list:
         """The locked tests in this notebook a run with no idea already measures: still open (untested or testing), not
         refined by a newer idea, its metric one the run prints, and both its arm and its baseline (or its fixed bar) among
         the arms the run prints. A run like that counts toward them: drafting a second test from it would be a copy the
@@ -1285,7 +1291,7 @@ class Ideas:
         code_loss_10x" beside the locked "qwen beats own on code_loss_10x", for the run that locked test was for)."""
         if not c.execute("SELECT 1 FROM sqlite_master WHERE name='hypotheses'").fetchone():
             return []
-        metrics, _ = names_in(code, output)
+        metrics, _ = names_in(code, output, rows)
         if not metrics:
             return []
         out = []
@@ -1294,9 +1300,166 @@ class Ideas:
                            f"AND metric IN ({q}) ORDER BY declared_at", (lab["id"], *metrics)).fetchall():
             if c.execute("SELECT 1 FROM hypotheses WHERE from_idea=? AND status!='withdrawn'", (h["id"],)).fetchone():
                 continue                              # a newer idea refines it: that one is the test now
-            if measures(h, code, output):
+            if measures(h, code, output, rows):
                 out.append(h["id"])
         return out
+
+    # ------------------------------------------------------------ a run the hub would have counted, had it known then
+    def countable(self, c, lab, h, x) -> Optional[str]:
+        """Why the run `x` (an experiments row) can't count toward the locked test `h`, or None when it can. It can exactly
+        when the hub would have linked it when it was proposed (experiments.py: an agent's own run that tests no idea,
+        covering, judged by the tasks its agent held then), with the arms read from what it printed as well as its code:
+        the test locked before the run was proposed, still open, and measured by what the run prints. A run
+        that finished before that link existed counts the same way, and nothing else does (Dec 19, lab_beddd498f4: the
+        test "qwen below 2.0664 on code_loss_sizefix" was locked, then a run printing it finished, and the idea still
+        said "Not tested yet")."""
+        from .experiments import Experiments
+        from .hypotheses import fixed_bar
+        if x["thread"] != lab["thread"]:
+            return "That run isn't in this notebook."
+        if h["status"] == "withdrawn":
+            return "This idea was withdrawn, so no run can count toward it."
+        if h["status"] not in ("untested", "testing"):
+            return "This idea has its verdict, so no run can count toward it now."
+        if not h["metric"] or h["declared_at"] is None:
+            return "This idea has no locked test, so no run can count toward it. Lock its test first."
+        if x["created"] <= h["declared_at"]:
+            return "That run was proposed before this test was locked, so it can't count toward it."
+        if "pilot" in x.keys() and x["pilot"]:
+            return "That run was a pilot: its numbers count toward no idea."
+        if "from_run" in x.keys() and x["from_run"]:
+            return "That run is a variant of another run, and a variant counts only toward an idea it was proposed to test."
+        if "again_of" in x.keys() and x["again_of"]:
+            return "That run runs an earlier one again, to see its numbers hold, so it counts toward no new test."
+        if x["status"] in ("declined", "stopped", "superseded") and x["started"] is None:
+            return "That run never ran (it was declined, or replaced before it started), so it has no numbers to count."
+        task = x["task"] if "task" in x.keys() else None
+        t = c.execute("SELECT hypothesis FROM lab_tasks WHERE id=?", (task,)).fetchone() if task is not None else None
+        if t and t["hypothesis"] and t["hypothesis"] != h["id"]:
+            return f"That run was for a task testing {t['hypothesis']}, so it counts toward that idea."
+        sole = Experiments._sole_test_task(c, x["proposed_by"], lab, at=x["created"]) if task is None and not (
+            "replaces" in x.keys() and x["replaces"]) else None
+        if sole and sole["hypothesis"] != h["id"]:              # the hub now makes such a run its agent's one open task's
+            return (f"That run named no task while its agent's one open task tested {sole['hypothesis']}, so it's that task's "
+                    "run, and counts toward that idea.")
+        if not sole and not Experiments._covered_ok(c, x["proposed_by"], lab, task, at=x["created"]):   # as it stood when it was proposed
+            a = c.execute("SELECT role FROM agents WHERE handle=?", (x["proposed_by"],)).fetchone()
+            if not a or a["role"] != "agent":
+                return "That run is a person's code cell: a cell says which idea it tests when it's proposed."
+            from .chain import came_from, given_for_question
+
+            def what(t) -> str:                       # what made the task no plain work then, in words
+                if t["kind"] != "work" or t["checks"] or any(u["kind"] != "work" or u["checks"] for u in came_from(c, t)):
+                    return "a check of other work"
+                if given_for_question(c, t):
+                    return "a question of the chain"
+                return "a task the hub gave for its own part of the work" if "purpose" in t.keys() and t["purpose"] else "other work"
+            if task is None:
+                held = [t for t in Experiments._held(c, lab, x["proposed_by"], x["created"]) if not Experiments._plain_then(c, t)]
+                return (f"That run was proposed while its agent held {what(held[0]) if held else 'other work'}, which it could be "
+                        "for, so it counts toward no test.")
+            t = c.execute("SELECT * FROM lab_tasks WHERE id=?", (task,)).fetchone()
+            return f"That run was for {what(t) if t else 'other work'}, so it counts toward no test."
+        if c.execute("SELECT 1 FROM hypotheses WHERE from_idea=? AND status!='withdrawn'", (h["id"],)).fetchone():
+            return "A newer idea refines this one, so runs count toward that one now."
+        recorded = [dict(m) for m in c.execute("SELECT DISTINCT name, arm FROM metrics WHERE run=?", (x["id"],))]
+        # what it recorded (or, before it ran, its code's METRIC lines), never its log, and no word its code must hold: the
+        # one rule the backfill links by (hypotheses.backfill_cited_runs), so a run whose code calls a script that prints
+        # the lines counts the same way, here and there
+        if not measures(h, x["code"] or "", rows=recorded):
+            arms = h["arm"] if fixed_bar(h) is not None or not h["baseline"] else f"both {h['arm']} and {h['baseline']}"
+            return f"That run doesn't print {h['metric']} for {arms}, so it doesn't measure this test."
+        others = c.execute("SELECT DISTINCT r.hypothesis, h.declared_at FROM hypothesis_runs r LEFT JOIN hypotheses h ON h.id=r.hypothesis "
+                           "WHERE r.run=? AND r.hypothesis!=? AND r.task IS NULL", (x["id"], h["id"])).fetchall()   # a task's citation counts nothing
+        cover = set(self.covering(c, lab, x["code"] or "", rows=recorded)) if others else set()
+        for o in others:
+            if o["hypothesis"] not in cover or o["declared_at"] is None or o["declared_at"] >= x["created"]:
+                return f"That run counts toward {o['hypothesis']} already, the idea it was proposed for."
+        return None
+
+    def counts_already(self, c, hid: str, x) -> bool:
+        """Its numbers count toward hid: linked before it ran (a row with no task: a linked task's citation of it adds no
+        numbers, hypotheses.py gates), or run in a task testing hid."""
+        task = x["task"] if "task" in x.keys() else None
+        return bool(c.execute("SELECT 1 FROM hypothesis_runs WHERE hypothesis=? AND run=? AND task IS NULL", (hid, x["id"])).fetchone()
+                    or (task is not None and c.execute("SELECT 1 FROM lab_tasks WHERE id=? AND hypothesis=?", (task, hid)).fetchone()))
+
+    def uncounted(self, c, lab, h, numbered: bool = False, first: bool = False) -> list:
+        """Every run that `countable` lets count toward the locked test h and that doesn't yet, oldest first. `numbered`: only
+        runs that have recorded numbers (the ones the test would be judged on); `first`: stop at the first. One query reads
+        the candidates (runs after the lock that recorded its metric, or whose code names it, not linked to it yet), then each
+        is asked `countable`."""
+        if not h["metric"] or h["declared_at"] is None or h["status"] not in ("untested", "testing") or \
+                not c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
+            return []
+        # numbered: the candidates are the runs that recorded this metric (an index on metrics), whatever their code says
+        # (it may call a script that prints the lines), never a scan of every run's code and log; otherwise also the runs
+        # whose code names it in a METRIC line and haven't recorded it yet
+        cols = ("id, thread, msg, proposed_by, title, code, status, started, finished, created, task, again_of, replaces, "
+                "from_run, pilot")                    # never the log: countable reads what a run recorded (metrics)
+        rec = "x.id IN (SELECT run FROM metrics WHERE lab=? AND name=?)"
+        q = (f"SELECT {cols} FROM experiments x WHERE thread=? AND created>? AND "
+             + (rec if numbered else f"({rec} OR (code LIKE '%METRIC%' AND code LIKE ?))") +
+             " AND COALESCE(pilot,0)=0 AND from_run IS NULL AND again_of IS NULL AND NOT (status IN ('declined','stopped','superseded') AND started IS NULL) "
+             "AND NOT EXISTS (SELECT 1 FROM hypothesis_runs r WHERE r.hypothesis=? AND r.run=x.id AND r.task IS NULL) ORDER BY created, rowid")
+        args = (lab["thread"], h["declared_at"], lab["id"], h["metric"]) + (() if numbered else ("%" + h["metric"] + "%",)) + (h["id"],)
+        out = []
+        for x in c.execute(q, args).fetchall():
+            if not self.counts_already(c, h["id"], x) and not self.countable(c, lab, h, x):
+                out.append(x)
+                if first:
+                    break
+        return out
+
+    def to_count(self, c, lab, ideas: list) -> dict:
+        """For the notebook's head: the first run with numbers each open locked test in `ideas` (hypotheses rows) measures
+        and doesn't count yet, and how many like it count with it, {hid: {run, title, runs}}. Its test waits for them
+        (hypotheses.py gates), so none is missed however many other runs came since: one narrow query per open test."""
+        out = {}
+        for h in ideas:
+            ready = self.uncounted(c, lab, h, numbered=True, first=True)
+            if ready:
+                every = self.uncounted(c, lab, h)
+                out[h["id"]] = {"run": ready[0]["id"], "title": ready[0]["title"], "runs": len(every)}
+        return out
+
+    def count_run(self, me: dict, hid: str, run: str) -> dict:
+        """The head counts a run toward a locked test that it measures, as the hub would have when the run was proposed
+        (countable). It brings no choice the link didn't have: every other run that counts the same way and doesn't yet
+        counts with it, so no run is picked over another, and the first value per (arm, seed) stands as for any run. Its
+        numbers already recorded are what the test is judged on."""
+        hy = self.hub.hypotheses
+        with self.hub.store.tx() as c:
+            h = hy.row(c, hid)
+            lab = self.hub.labs.find(c, me["handle"], h["lab"])
+            if me.get("role") != "human":
+                raise DraftError("Only a person counts a run toward a locked test.")
+            if me["handle"] != lab["head"]:
+                raise DraftError(f"Only the notebook's head ({lab['head']}) counts a run toward a locked test.")
+            run = (run or "").strip()
+            if run.startswith("code_run:"):
+                raise DraftError("That run is a person's code cell: a cell says which idea it tests when it's proposed.")
+            x = c.execute("SELECT * FROM experiments WHERE id=?", (run,)).fetchone() if \
+                c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone() else None
+            if not x or x["thread"] != lab["thread"]:
+                raise DraftError("That run isn't in this notebook.")
+            if self.counts_already(c, hid, x):
+                return {"hypothesis": hy.out(c, hy.row(c, hid)), "counted": [], "already": True}
+            why = self.countable(c, lab, h, x)
+            if why:
+                raise DraftError(why)
+            runs = [x] + [y for y in self.uncounted(c, lab, h) if y["id"] != x["id"]]
+            for y in runs:
+                hy.link_run(c, me["handle"], lab, hid, y["id"], late=True)   # it ran already: countable checked it counts as a link at proposal would have
+            if hy.safe_evaluate(c, hid):
+                hy.safe_ask_rival(c, hid)
+            more = len(runs) - 1
+            also = f" and {more} more run{'s' if more != 1 else ''} like it" if more else ""
+            they = ("they were", "they print") if more else ("it was", "it prints")
+            self.hub.labs.event(c, lab, "run", f"{me['handle']} counted “{x['title']}” ({x['id']}){also} toward the locked test {hid}: "
+                                f"the test was locked before {they[0]} proposed, and it measures what {they[1]}.", by=me["handle"], ref=x["id"])
+            self.hub.lab_changed(c, lab["thread"])
+            return {"hypothesis": hy.out(c, hy.row(c, hid)), "counted": [y["id"] for y in runs]}
 
     def for_run(self, c, by: str, lab, run: str, code: str, title: str = "", output: str = "", replaces: Optional[str] = None) -> Optional[str]:
         """An agent submitted a run that prints METRIC lines without testing an idea: the hub drafts the idea and its
@@ -1494,6 +1657,14 @@ def mount(app, hub, ideas: Ideas) -> None:
         if me.get("role") != "human":
             raise HTTPException(403, "Only a person asks for a locked test to run.")
         return guard(ideas.run_locked, me["handle"], hid)
+
+    @app.post("/hypotheses/{hid}/count-run")
+    def count_run(hid: str, body: CountRunIn, me: dict = Depends(auth)):
+        """The head counts a run toward the locked test it measures, as the hub would have when it was proposed (ideas.py
+        countable): a run that finished before that link existed."""
+        if me.get("role") != "human":
+            raise HTTPException(403, "Only a person counts a run toward a locked test.")
+        return guard(ideas.count_run, me, hid, body.run)
 
     @app.get("/idea-drafts/{did}")
     def show(did: str, me: dict = Depends(auth)):

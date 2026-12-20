@@ -80,8 +80,10 @@ PRETEND_BAR = re.compile(r"(?i)bar(?:[\s_]+|-)?([+-]?\d+(?:\.\d+)?)%?")    # bar
 # without group= can't count; no run prints more groups than recordings it read; every data format goes through the data
 # gate; a test declared after a linked task saw a result can't pass; a file written in the lab can't back an idea as a source
 # 2: a run counts only when it was linked before it ran (proposed for a task testing the idea, or linked to it: named at
-# proposal, measured by its locked test, counted by the head); citing a run in a claim adds no numbers
-GATE_RULES = "2"
+# proposal, measured by its locked test, counted by the head); citing a run in a claim adds no numbers. 3: a locked test
+# isn't judged while a run it measures, proposed after it was locked, doesn't count yet (the head counts every such run at
+# once, ideas.py count_run)
+GATE_RULES = "3"
 RIVAL_RULE = "5"             # the rival gate's rule alone: 2 = every counted run needs a rival who opened it (or, on the
                              # own-server branch, every task that backs it needs its own check); 3 = and each replication
                              # the test needs, a runner is a producer, a citation isn't, checks are listed; 4 = both 2s;
@@ -1231,6 +1233,19 @@ class Hypotheses:
             by.setdefault(m["name"], []).append(m)
         return {name: {"rows": ms, "test": seed_test(ms)} for name, ms in by.items()}
 
+    def _left_out(self, c, r):
+        """The first run with numbers that the locked test r measures and that doesn't count toward it yet (ideas.py
+        countable: one the hub would have linked when it was proposed), or None."""
+        if r["status"] not in ("untested", "testing") or r["declared_at"] is None:
+            return None
+        ideas = getattr(self.hub, "ideas", None)
+        if ideas is None:   # never judged blind to them: worked out before the hub is wired, it fails (safe_evaluate keeps the
+            #                 old verdict, and the start-up pass is tried again next start), where it once passed on what counted
+            raise RuntimeError("hypotheses.hub.ideas isn't wired: an open locked test can't be judged before it is (hub.py)")
+        lab = c.execute("SELECT * FROM labs WHERE id=?", (r["lab"],)).fetchone()
+        late = ideas.uncounted(c, lab, r, numbered=True, first=True) if lab else []
+        return late[0] if late else None
+
     def test_rows(self, c, r, tasks: list, run_refs: list) -> list:
         """The numbers a declared test may use: recorded after the test was declared, by any task linked to the hypothesis
         (whatever it concluded: a losing run can't be dropped by calling it inconclusive) or by the runs linked to it
@@ -1496,6 +1511,13 @@ class Hypotheses:
                 g["code"] = {"state": "fail", "why": "declared_late",
                              "says": f"Its test was declared after a task testing it had already run ({early}), so the test could "
                                      "have been fitted to what that run showed. Propose it again with its test said first."}
+            elif (late := self._left_out(c, r)):
+                # a run it measures, proposed after it was locked, whose numbers don't count yet: judged without it, the head
+                # could count such runs only when they win, and leave them out when they lose (ideas.py count_run counts
+                # every one at once). So it's judged once they count, whatever they show
+                g["code"] = {"state": "waiting", "why": "uncounted",
+                             "says": f"The run “{late['title']}” ({late['id']}) measures this test and doesn't count yet. It's judged "
+                                     "once that run and every one like it count: the notebook's head counts them."}
             else:
                 g["code"] = judge(d, declared, bool(r["bar"]), planned)
                 if g["code"].get("why") == "not_run":
