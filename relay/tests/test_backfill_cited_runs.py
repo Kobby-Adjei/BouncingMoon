@@ -4,8 +4,10 @@ From the Dec 19 dry run of PR #297 on a copy of production: GATE_RULES 2 counts 
 ran, so seven honest ideas lost their numbers. Each run was proposed seconds after its test was locked, under the agent's
 own plain task, before it ran, and then cited by the task testing the idea (hy_8b0d61e786, Surgical weights, went from
 survived back to testing). On the first start under the new rules the hub links those runs, once, using only facts fixed
-when each run was proposed. A run made for another idea, a pilot, a chain question's run, one that ran before the test
-was locked, and one under a check stay uncounted, so a run seen first and cited after can't come back this way.
+when each run was proposed. A run made under another idea's task, a pilot, a chain question's run, one that ran before the test
+was locked, and one under a check stay uncounted, so a run seen first and cited after can't come back this way. A run
+linked already to another idea's test is linked to this one too only as the proposal-time link would have done it: this
+test locked before the run started, and its code measuring it (ideas.measures).
 
 Also from the dry run: a test whose own task's run prints none of its arms says so (not "wasn't linked"), and a cited run
 that ran before the test was locked is said to have run before it.
@@ -100,10 +102,30 @@ def test_a_run_made_for_another_idea_is_not_linked(lab):
     assert counted_links(app, hid) == [] and gates(app, hid)["code"]["state"] == "waiting"
 
 
-def test_a_run_already_linked_to_another_idea_is_not_linked(lab):
-    c, app, kob, bob, x, task = lab
+def test_a_run_linked_to_another_idea_is_linked_too_when_this_test_was_locked_first_and_its_code_measures_it(lab):
+    c, app, kob, bob, x, task = lab                            # hy_bb0de510dd: the person's lock of the run's draft linked it first
     hid, other = lock(c, bob, x, "qwen", "own"), lock(c, bob, x, "qwen", "random")
-    r = ran(c, app, bob, x, task, hypothesis=other)            # named the other test at proposal
+    r = ran(c, app, bob, x, task, code=CODE, hypothesis=other)  # named the other test; its code prints qwen and own too
+    cite(c, kob, bob, x, hid, r["id"])
+    first_start(app)
+    assert counted_links(app, hid) == [r["id"]] and counted_links(app, other) == [r["id"]]
+    assert gates(app, hid)["code"]["state"] == "pass"
+
+
+def test_a_run_linked_to_another_idea_is_not_linked_when_this_test_was_locked_after_it_started(lab):
+    c, app, kob, bob, x, task = lab
+    other = lock(c, bob, x, "qwen", "random")
+    r = ran(c, app, bob, x, task, code=CODE, hypothesis=other)
+    hid = lock(c, bob, x, "qwen", "own")                       # locked once the run had run
+    cite(c, kob, bob, x, hid, r["id"])
+    first_start(app)
+    assert counted_links(app, hid) == [] and counted_links(app, other) == [r["id"]]
+
+
+def test_a_run_linked_to_another_idea_is_not_linked_when_its_code_doesnt_measure_this_test(lab):
+    c, app, kob, bob, x, task = lab
+    hid, other = lock(c, bob, x, "qwen", "base"), lock(c, bob, x, "qwen", "random")
+    r = ran(c, app, bob, x, task, code=CODE, hypothesis=other)  # its code never prints the arm "base"
     cite(c, kob, bob, x, hid, r["id"])
     first_start(app)
     assert counted_links(app, hid) == [] and counted_links(app, other) == [r["id"]]

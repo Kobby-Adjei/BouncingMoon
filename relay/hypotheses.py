@@ -1024,14 +1024,17 @@ def backfill_cited_runs(c, now: float) -> dict:
       locked; it ran (done, with METRIC rows); not a pilot, a variant, a rerun (again_of) or a new version (replaces);
     - proposed under a plain work task of its proposer, an agent: not a check, no purpose, not given for a question of the
       chain (by lineage, _chain_given), nor coming from a check; a task that tests no idea, or this one;
-    - not linked already to another idea's test, and no idea refining this one existed when it was proposed, or cites it
-      (the newer idea was the test it was for)."""
+    - linked already to another idea's test only if this test was locked before it started and its code measures this
+      test (ideas.measures, the rule ideas.covering links by at proposal: that link goes to every test a run measures);
+    - no idea refining this one existed when it was proposed, or cites it (the newer idea was the test it was for)."""
     has = lambda t: c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (t,)).fetchone()
     if not all(has(t) for t in ("hypothesis_runs", "experiments", "lab_tasks", "metrics", "labs", "agents")):
         return {}
     from .chain import came_from
     g = lambda r, k: r[k] if k in r.keys() else None      # a column an older notebook may not have
-    linked = {r["run"] for r in c.execute("SELECT run FROM hypothesis_runs WHERE task IS NULL")}    # before this backfill
+    from .ideas import measures
+    linked = {(r["hypothesis"], r["run"]) for r in c.execute("SELECT hypothesis, run FROM hypothesis_runs WHERE task IS NULL")}   # before it
+    linked_runs = {run for _, run in linked}
     out = {}
     for u in c.execute("SELECT DISTINCT hypothesis, run FROM hypothesis_runs WHERE task IS NOT NULL ORDER BY hypothesis, run").fetchall():
         h = c.execute("SELECT * FROM hypotheses WHERE id=?", (u["hypothesis"],)).fetchone()
@@ -1053,8 +1056,11 @@ def backfill_cited_runs(c, now: float) -> dict:
             continue
         if any(up["kind"] != "work" or g(up, "checks") for up in came_from(c, t)) or _chain_given(c, t):
             continue
-        if x["id"] in linked:
-            continue                                 # linked already: to this test (nothing to add), or to another idea's
+        if (h["id"], x["id"]) in linked:
+            continue                                 # it counts toward this test already
+        if x["id"] in linked_runs and not (h["declared_at"] < (x["started"] or x["created"]) and measures(h, x["code"] or "")):
+            continue                                 # linked to another idea's test: this one too only as the proposal-time
+            #                                          link would have (ideas.covering): locked before it started, measured by its code
         if c.execute("SELECT 1 FROM hypotheses k WHERE k.from_idea=? AND (k.created<? OR EXISTS (SELECT 1 FROM hypothesis_runs v "
                      "WHERE v.hypothesis=k.id AND v.run=?))", (h["id"], x["created"], x["id"])).fetchone():
             continue
