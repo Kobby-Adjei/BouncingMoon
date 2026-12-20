@@ -2552,7 +2552,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     from . import hypotheses as hypotheses_mod
     hypotheses = hypotheses_mod.Hypotheses(SimpleNamespace(store=store, now=_now, SYSTEM=SYSTEM, labs=labs, tasks=tasks,
                                                             provenance=provenance, person_of=person_of, lab_changed=lab_changed,
-                                                            datachecks=datachecks), start=False)
+                                                            datachecks=datachecks))   # start(): below, once wired
     app.state.hypotheses = hypotheses
     hypotheses_mod.mount(app, SimpleNamespace(auth=auth, store=store, open_gate=open_gate), hypotheses)
     from . import receipt as receipt_mod             # a verdict anyone can check without trusting the hub (receipt.py)

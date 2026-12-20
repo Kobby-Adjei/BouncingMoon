@@ -989,18 +989,20 @@ def not_tested(c, r, gates: Optional[dict] = None) -> bool:
 
 
 BACKFILL_KEY = "backfill_cited_runs"     # meta: the one-time backfill below has run
+BACKFILL_BEFORE = "backfill_cited_runs_before"   # meta: when it was first tried; a retry reads only citations from before
 # how a hypothesis_runs row came to be, carried into a receipt's counted.how so an offline reader can tell a link made
 # before the run ran from one made after: cited (a linked task's claim: counts nothing), named (hypothesis= at proposal,
 # or a draft locked with the run before it ran), covering (the hub linked it at proposal: ideas.covering), late (linked
 # after it ran: an import's reruns, the head counting a run), backfill (backfill_cited_runs), proposal (a link from before
-# `how` was kept: link_run took only runs at proposal then)
+# `how` was kept, made before its run started; one made after is late)
 HOW = ("cited", "named", "covering", "late", "backfill", "proposal")
 
 
-def backfill_cited_runs(c, now: float, failed_out: Optional[list] = None) -> dict:
+def backfill_cited_runs(c, now: float, failed_out: Optional[list] = None, before: Optional[float] = None) -> dict:
     """One time, on the first start under GATE_RULES 2: link to an idea's test (a row with no task) each run its task
     cited that the proposal-time link would have counted, so an honest run made before that link existed keeps its
-    numbers. {idea: [runs]} it linked. A row that can't be worked out is left out and told (into failed_out).
+    numbers. {idea: [runs]} it linked. A row that can't be worked out is left out and told (into failed_out). `before`:
+    only citations recorded by then (the first try, BACKFILL_BEFORE), so a retry never reaches one made under the new rules.
 
     Why it exists (Dec 19 dry run on a copy of production): GATE_RULES 2 counts a run only when it was linked before it
     ran, and the hub only began linking an agent's runs at proposal (ideas.covering, a sole test task) in the same PR. Seven
@@ -1054,7 +1056,8 @@ def backfill_cited_runs(c, now: float, failed_out: Optional[list] = None) -> dic
         c.execute("INSERT INTO hypothesis_runs(hypothesis, run, task, created, how) VALUES (?,?,NULL,?,'backfill')", (h["id"], x["id"], now))
         return True
 
-    for u in c.execute("SELECT DISTINCT hypothesis, run FROM hypothesis_runs WHERE task IS NOT NULL ORDER BY hypothesis, run").fetchall():
+    for u in c.execute("SELECT DISTINCT hypothesis, run FROM hypothesis_runs WHERE task IS NOT NULL AND created<=? ORDER BY hypothesis, run",
+                       (now if before is None else before,)).fetchall():
         h = c.execute("SELECT * FROM hypotheses WHERE id=?", (u["hypothesis"],)).fetchone()
         x = c.execute("SELECT * FROM experiments WHERE id=?", (u["run"],)).fetchone()
         if not h or h["declared_at"] is None or not h["metric"] or not x:
@@ -1076,10 +1079,10 @@ def backfill_cited_runs(c, now: float, failed_out: Optional[list] = None) -> dic
 
 
 class Hypotheses:
-    def __init__(self, hub, start: bool = True):
+    def __init__(self, hub, start: bool = False):
         """hub: store, now, SYSTEM, labs, tasks, provenance, person_of, lab_changed, and papers (set once it exists:
-        it opens the paper a prior-work answer quotes). `start`: run the start-up pass (start) now. hub.py passes False
-        and calls start() itself once everything a verdict reads is wired."""
+        it opens the paper a prior-work answer quotes). The start-up pass (start) is the caller's to run, once everything
+        a verdict reads is wired (hub.py); `start`: run it now, for a hub that has nothing more to wire."""
         self.hub = hub
         with hub.store.tx() as c:
             for stmt in SCHEMA.split(";"):
@@ -1107,9 +1110,14 @@ class Hypotheses:
                       "created REAL NOT NULL, how TEXT, PRIMARY KEY(hypothesis, run, task))")
             if "how" not in {r["name"] for r in c.execute("PRAGMA table_info(hypothesis_runs)")}:
                 c.execute("ALTER TABLE hypothesis_runs ADD COLUMN how TEXT")
-            # how a row came to be (HOW): rows from before it was kept are a task's citation, or a link made when the run
-            # was proposed (link_run had no late caller then)
-            c.execute("UPDATE hypothesis_runs SET how=CASE WHEN task IS NULL THEN 'proposal' ELSE 'cited' END WHERE how IS NULL")
+            # how a row came to be (HOW): rows from before it was kept are a task's citation; a link made after its run
+            # started or finished (an imported result's reruns, imports.py, linked once each had run); or else a link made
+            # before it ran, when it was proposed
+            late = ("EXISTS (SELECT 1 FROM experiments e WHERE e.id=hypothesis_runs.run AND COALESCE(e.started, e.finished) "
+                    "IS NOT NULL AND hypothesis_runs.created>=COALESCE(e.started, e.finished))"
+                    if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='experiments'").fetchone() else "0")
+            c.execute(f"UPDATE hypothesis_runs SET how=CASE WHEN task IS NOT NULL THEN 'cited' WHEN {late} THEN 'late' "
+                      "ELSE 'proposal' END WHERE how IS NULL")
         if start:
             self.start()
 
@@ -1126,8 +1134,12 @@ class Hypotheses:
             # run, backfill_cited_runs), so the pass below works them out under GATE_RULES 2 with their numbers
             filled = {}
             if meta and not c.execute("SELECT 1 FROM meta WHERE key=?", (BACKFILL_KEY,)).fetchone():
+                # its time is kept on the first try: a row that fails is tried again next start, over only the citations
+                # from before it (one made since is under GATE_RULES 2, where a citation counts nothing)
+                c.execute("INSERT OR IGNORE INTO meta(key, value) VALUES (?, ?)", (BACKFILL_BEFORE, repr(hub.now())))
+                before = float(c.execute("SELECT value FROM meta WHERE key=?", (BACKFILL_BEFORE,)).fetchone()["value"])
                 failed = []
-                filled = backfill_cited_runs(c, hub.now(), failed)
+                filled = backfill_cited_runs(c, hub.now(), failed, before=before)
                 n = sum(map(len, filled.values()))
                 if not failed:                        # recorded with its rows, in one write; a row that failed: next start again
                     c.execute("INSERT INTO meta(key, value) VALUES (?, ?)", (BACKFILL_KEY, str(n)))

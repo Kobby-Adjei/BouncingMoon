@@ -29,8 +29,9 @@ What is recomputed, so changing any number fails: the code gate's verdict, from 
 was recorded (the receipt carries them all, and the verifier picks the counted ones itself with the same rules, the
 planned seeds and the replication bar included). Given every counted run's output, it rebuilds those numbers from
 the outputs too, so a number left out or swapped is caught. What is the hub's word (signed, not recomputed): the
-overall status, the evidence and check gates, who checked what, what a "runner" run printed (the user's own
-machine reported it), and novelty (which papers the hub opened and what its searches returned).
+overall status, a code gate it holds back on facts outside the numbers (HUB_WORD: it must never read as a pass), the
+evidence and check gates, who checked what, what a "runner" run printed (the user's own machine reported it), and
+novelty (which papers the hub opened and what its searches returned).
 
 Format: version 1 is UTF-8 JSON; the signature is over the receipt without its "signature" field, serialized with
 keys sorted, no spaces, non-ASCII as is, and numbers as Python's json writes them. Keep the file's bytes as they come:
@@ -52,6 +53,15 @@ from typing import Optional
 
 KIND = "bouncingmoon.verdict"
 VERSION = 1
+# a code gate the hub holds back on facts outside the receipt's numbers (hypotheses.py gates): its reason, the state it
+# must read (never pass), and the reason its numbers alone must give for it to stand in place of (None: any). A receipt
+# saying one of these is the hub's word, as the status is; one that reads as a pass with it doesn't hold
+HUB_WORD = {
+    "run_failed": ("fail", None),         # a run it cites failed (provenance)
+    "declared_late": ("fail", None),      # its test was declared after a task testing it had run
+    "not_linked": ("waiting", "not_run"),     # its cited runs weren't linked before they ran: they add no numbers
+    "ran_before": ("waiting", "not_run"),     # its cited runs ran before the test was locked
+}
 
 
 def canonical(obj) -> bytes:
@@ -317,9 +327,17 @@ def verify(receipt: dict, key_hex: Optional[str] = None, outputs: Optional[dict]
             a, b = d.get(name), k.get(name)
             if (a is None) != (b is None) or (a is not None and not math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-15)):
                 problems.append(f"{name} recomputed from its numbers is {a}, not the {b} it states.")
-        stated = ((receipt.get("gates") or {}).get("code") or {}).get("why")
+        code = (receipt.get("gates") or {}).get("code") or {}
+        stated = code.get("why")
         j = judge(d, t["metric"], bool((receipt.get("hypothesis") or {}).get("bar")), t.get("seeds"), version)["why"]
-        if stated != "run_failed" and j != stated:            # a failed run is the hub's word; every other verdict recomputes
+        if stated in HUB_WORD:                               # the hub's word over what the numbers give: never a pass
+            state, over = HUB_WORD[stated]
+            if code.get("state") != state or (receipt.get("status") == "survived" and not receipt.get("decided_by")):
+                problems.append(f"Its code gate says {stated}, which holds a test back, yet it reads {code.get('state')} "
+                                f"and the idea {receipt.get('status')}.")
+            elif over and j != over:
+                problems.append(f"Its numbers give the verdict {j}; {stated} stands only over {over}.")
+        elif j != stated:                                    # every other verdict recomputes from its numbers
             problems.append(f"Its numbers give the verdict {j}, not the {stated} it states.")
     if "lineage" in receipt and k is not None:              # each counted run carries its own chain, ending at itself
         chains = {x.get("run"): x for x in receipt.get("lineage") or []}
