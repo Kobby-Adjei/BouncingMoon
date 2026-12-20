@@ -301,3 +301,44 @@ def test_a_run_that_never_ran_isnt_counted_with_the_others(lab, monkeypatch):
     assert r.status_code == 400 and r.json()["detail"].startswith("That run never ran")
     r = count(c, kob, hid, ran)
     assert r.status_code == 200 and r.json()["counted"] == [ran]
+
+
+def close_on_nothing(c, app, kob, x, hid):
+    """The agent reports a run that stopped before its first number: every task on the idea has ended, none supported it,
+    so the gates call it inconclusive with nothing counted."""
+    n = c.post(f"/labs/{x['id']}/tasks", headers=H(kob), json={"to": "claudebob", "what": "Read the run that stopped.",
+                                                               "hypothesis": hid}).json()["task"]["id"]
+    app.state.tasks.finish("claudebob", n, "The run stopped on a setup check before training: nothing about the idea yet.", [],
+                           finding="inconclusive")
+    h = idea(c, kob, hid)
+    assert h["status"] == "inconclusive" and h["gates"]["code"]["why"] == "not_run", h["status"]
+
+
+def test_a_run_counts_toward_an_idea_closed_on_nothing(lab, monkeypatch):
+    """Dec 20, lab_beddd498f4: the first run stopped on a rounding check, the next on a cloud shutdown, and the agent's
+    reports closed the idea before its full run finished. Reopening didn't hold (nothing was pending), so the full run
+    could not be counted and the locked test was never judged."""
+    c, app, kob, bob, x, task = lab
+    hid = lock(c, kob, x)
+    close_on_nothing(c, app, kob, x, hid)
+    run = old_run(c, app, monkeypatch, bob, x, task)
+    r = count(c, kob, hid, run)
+    assert r.status_code == 200 and r.json()["counted"] == [run], r.text
+    h = idea(c, kob, hid)
+    assert h["gates"]["code"]["state"] == "pass" and h["gates"]["code"]["why"] == "pass", h["gates"]["code"]
+
+
+def test_an_idea_with_numbers_or_a_persons_verdict_still_takes_no_run(lab, monkeypatch):
+    c, app, kob, bob, x, task = lab
+    hid = lock(c, kob, x)
+    close_on_nothing(c, app, kob, x, hid)
+    assert c.post(f"/hypotheses/{hid}/decide", headers=H(kob), json={"status": "inconclusive", "reason": "Parked."}).status_code == 200
+    run = old_run(c, app, monkeypatch, bob, x, task)
+    r = count(c, kob, hid, run)
+    assert r.status_code == 400 and "has its verdict" in r.json()["detail"]                   # a person decided it
+    # and an idea whose own numbers closed it (the code gate failed) stays closed
+    with app.state.store.ro() as db:
+        h = db.execute("SELECT * FROM hypotheses WHERE id=?", (hid,)).fetchone()
+        assert not app.state.ideas.closed_on_nothing(db, h)
+        fake = dict(h); fake["decided_by"] = None; fake["gates"] = '{"code": {"state": "fail", "why": "wrong_way"}}'
+        assert not app.state.ideas.closed_on_nothing(db, fake)
