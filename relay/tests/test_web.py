@@ -320,7 +320,9 @@ def test_sign_in_and_adding_agents_are_kept():
     assert sw.count("reload()") >= 4 and sw.count("location.reload()") == 1 and 'sessionStorage.setItem("bm_ask_focus", LAB)' in sw
     assert 'document.addEventListener("focusout"' in sw and "field(e.target) && empty(e.target)) whenStill()" in sw
     assert 'for (const k of ["keydown", "pointermove", "wheel", "scroll"]) document.addEventListener(k, active, { capture: true, passive: true });' in sw
-    assert 'for (const k of ["pointerup", "pointercancel"])' in sw and "if (held || Date.now() - activeAt < STILL) return whenStill();" in sw
+    assert 'for (const k of ["pointerup", "pointercancel"])' in sw and "if (held || busy() || Date.now() - activeAt < STILL) return whenStill();" in sw
+    # a tap under way holds the load too: a menu open, a press on its way, a row saying what a tap did, selected text
+    assert "!!openMenu || ui.sending.size > 0 || [...(ui.doneRows || new Map()).values()].some((v) => v.until > Date.now())" in sw
     assert "!held && Date.now() - activeAt > 30000" in sw and "setTimeout(() => { if (stale && !busy()" not in sw
     html = open(os.path.join(WEB, "app.html")).read()
     assert "html:has(dialog:modal), html:has(dialog:modal) body, html:has(.reader), html:has(.reader) body { overflow: hidden;" in html   # nothing scrolls beneath a sheet
@@ -933,6 +935,10 @@ console.log(JSON.stringify({
   indented: r("    @claudebob = 1"),
   stranger: r("@nobody hi"),
   alone: r("@claudebob"),
+  colon: r("@claudebob: 1) a 2) b"),
+  comma: r("@codexdoubter, rerun it"),
+  tight: r("@claudebob:go"),
+  stranger_colon: r("@nobody: hi"),
 }));
 """)
     assert got["lead"] == {"to": "codexdoubter", "what": "please rerun it"}
@@ -940,6 +946,9 @@ console.log(JSON.stringify({
     assert got["mid"] == {"to": None, "what": "tell @codexdoubter to rerun it"}
     assert got["fence"]["to"] is None and got["indented"]["to"] is None and got["stranger"]["to"] is None
     assert got["alone"] == {"to": "claudebob", "what": ""}
+    # a colon or comma after the name: still that member, and not part of what's said
+    assert got["colon"] == {"to": "claudebob", "what": "1) a 2) b"} and got["comma"] == {"to": "codexdoubter", "what": "rerun it"}
+    assert got["tight"] == {"to": "claudebob", "what": "go"} and got["stranger_colon"]["to"] is None
 
 
 def test_a_reply_whose_question_closed_waits_for_its_own_press():
@@ -1199,7 +1208,7 @@ def test_the_ask_box_is_plain_and_says_where_it_goes_in_one_line():
         assert gone not in box, gone
     assert 'ta.placeholder = w ? (matchMedia("(max-width: 760px), (max-height: 500px)").matches ? `Reply to ${nm(w.c.by)}…` : waits(w) ? "Your answer…" : "Your reply…") : ASK_REST;' in box
     assert 'if (!m.what) { ta.focus(); return; }' in box and "Write what to ask or tell." not in js        # nothing typed: no red, the cursor goes in
-    assert 'h("div", { class: "askhead" }, lines, h("div", { class: "askfoot" }, toLine)), ideaLine, splitLine, h("div", { class: "askrow" }, whoSlot, at, ta, send)' in box          # the line sits above the box, face chip on the row's left
+    assert 'h("div", { class: "askhead" }, lines, h("div", { class: "askfoot" }, toLine)), ideaLine, h("div", { class: "askrow" }, whoSlot, at, ta, send)' in box          # the line sits above the box, face chip on the row's left
     foot = html[html.index("\n.askfoot {"):html.index("\n", html.index("\n.askfoot {") + 1)]
     assert "flex-wrap: nowrap" in foot and "white-space: nowrap" in foot and "overflow: hidden" in foot             # one line, never more
     assert ".asktxt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }" in html

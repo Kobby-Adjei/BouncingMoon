@@ -68,6 +68,7 @@ QUIET_AFTER = 1200            # seconds a task can say "working" without a sign 
 FIX_ROUNDS = 2                # a failed check's fix, then its check failing again: this many rounds, then the person decides
 ALIVE_EVERY = 60              # a connected agent's tool calls mark its working task alive at most this often
 WAKES_AGAIN_MAX = 3           # times one working task that went quiet is given back to its agent's idle helper (wake_quiet)
+UNREAD_WAKES_MAX = 2          # times a task its helper woke the app for, and the app never read, is offered again (wake_unread)
 THEN_MAX = 3                  # tasks an agent may hand on in one finish_task
 STUCK_CHECKS_MAX = 2          # checks of one task that got stuck: after these, an agent doesn't check it again
 RESULT_MAX = 32_000           # a task's full result, kept whole: a checker reads every citation in it
@@ -376,6 +377,10 @@ class Tasks:
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN woke_again REAL")
             if "wakes_again" not in cols:                                        # how many times, in all
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN wakes_again INTEGER NOT NULL DEFAULT 0")
+            if "unread_wakes" not in cols:                                       # woken for, never read: offered again (wake_unread)
+                c.execute("ALTER TABLE lab_tasks ADD COLUMN unread_wakes INTEGER NOT NULL DEFAULT 0")
+            if "offered" not in cols:                                            # the turn a helper's poll last handed it out at
+                c.execute("ALTER TABLE lab_tasks ADD COLUMN offered INTEGER")
             if "net_ok" not in cols:                                             # its head let one run of it use the internet
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN net_ok INTEGER NOT NULL DEFAULT 0")
             if "seen" not in cols:                                               # when its owner first had it in front of it
@@ -664,7 +669,8 @@ class Tasks:
                     if len(ids) == 1 else f"runs {', '.join(ids)}, not all ended") + f": {owner} starts when " + ("the run ends." if len(ids) == 1 else "they end.") + (f" {unused}" if unused else "")}
         reach = (f"Everything is stopped: {owner} starts once {lab['head']} resumes and says Go." if held == "stopped" or paused(lab)
                  else f"It waits for {lab['head']}'s OK before {owner} starts: with autopilot off, the person says what goes ahead."
-                 if held else self.reach_words(c, owner))
+                 if held else f"It waits for task {target['id']} by {target['owner']} to finish: {owner} starts once it does."
+                 if target and kind == "check" and target["status"] not in ("done", "dropped") else self.reach_words(c, owner))
         return {"task": self.out(c, self.row(c, n)), "said": f"Task {n} given to {owner}. " + reach + (f" {unused}" if unused else "")}
 
     def _turn(self, c) -> int:
@@ -752,6 +758,61 @@ class Tasks:
             self.hub.lab_changed(c, lab["thread"])
             out.append(r["id"])
         return out
+
+    def wake_unread(self, c, me: str, after: int) -> list:
+        """The one rule that offers again a task `me`'s helper woke its app for, when the app never read it. Called on the
+        helper's idle poll (/tasks/mine with `after` and a wait: its app has ended). A waiting task its helper's poll
+        handed out at its current turn (`offered`, set by mine) at or below `after` was in that wake, and the app it woke
+        reads its tasks with my_tasks or start_task, which mark it seen. Still unseen, so that wake never saw it. Dec 19,
+        task 1379: Claude Code's sign-in helper (headersHelper) failed on a busy Mac, so it connected with another
+        BouncingMoon sign-in it had stored for the same address, read that agent's (empty) list and stopped; the helper
+        counted the wake as done, and nothing offered the task again. It gets a new turn now, up to UNREAD_WAKES_MAX
+        times; then the head sees it in Needs you (labs.attention). A task at or below `after` that was never handed out
+        at its turn (it couldn't start then, and became startable without a new turn) was never in a wake: it just gets a
+        new turn, counted as nothing and said nowhere. A cursor above every turn this hub gave (a helper's saved cursor
+        from another database) says nothing about what it was handed: nothing here. Only tasks its agent can start now
+        (not_now, the rule every view uses), not held, not waiting on a person's answer, and only for a helper that wakes
+        an app. Inside the caller's transaction; returns the tasks."""
+        if self._runs_here(c, me):
+            return []
+        a = c.execute("SELECT * FROM agents WHERE handle=?", (me,)).fetchone()
+        if not a or "listener_app" not in a.keys() or not a["listener_app"] or not a["listener_woke"]:
+            return []                                     # a helper that only prints its tasks wakes nothing to read them
+        top = c.execute("SELECT value FROM meta WHERE key='task_turn'").fetchone()
+        top = int(top["value"]) if top else c.execute("SELECT COALESCE(MAX(turn), 0) FROM lab_tasks").fetchone()[0]
+        if int(after) > top:
+            return []
+        rows = c.execute("SELECT * FROM lab_tasks WHERE owner=? AND status='waiting' AND seen IS NULL AND held IS NULL"
+                         " AND turn<=? AND unread_wakes<=? ORDER BY turn, id", (me, int(after), UNREAD_WAKES_MAX)).fetchall()
+        talk = getattr(self.hub, "talk", None)
+        out = []
+        for r in rows:
+            if self.not_now(c, r) or (talk and talk.blocked(c, r["id"])):
+                continue
+            if r["offered"] != r["turn"]:                 # never in a wake: its turn again, nothing to count or say
+                if c.execute("UPDATE lab_tasks SET turn=? WHERE id=? AND status='waiting' AND seen IS NULL AND turn=?",
+                             (self._turn(c), r["id"], r["turn"])).rowcount:
+                    out.append(r["id"])
+                continue
+            again = r["unread_wakes"] < UNREAD_WAKES_MAX       # else its last offer went unread too: given up, the head decides
+            if not c.execute("UPDATE lab_tasks SET turn=COALESCE(?, turn), unread_wakes=unread_wakes+1 WHERE id=? AND status='waiting'"
+                             " AND seen IS NULL AND turn=? AND unread_wakes=?",
+                             (self._turn(c) if again else None, r["id"], r["turn"], r["unread_wakes"])).rowcount:
+                continue
+            lab = self.hub.labs.row(c, r["lab"])
+            self.hub.labs.event(c, lab, "task", f"{r['owner']}'s app was woken for task {r['id']} but never read it, so "
+                                                "BouncingMoon woke it again." if again else
+                                f"{r['owner']}'s app was woken for task {r['id']} {r['unread_wakes'] + 1} times and never read it. "
+                                f"{lab['head']} decides who does it.", ref=r["id"])
+            self.hub.lab_changed(c, lab["thread"])
+            if again:
+                out.append(r["id"])
+        return out
+
+    def unread(self, c, r) -> bool:
+        """Its helper woke the app for it, offered it UNREAD_WAKES_MAX times more, and it was never read (wake_unread)."""
+        return bool(r["status"] == "waiting" and not r["seen"] and "unread_wakes" in r.keys()
+                    and (r["unread_wakes"] or 0) > UNREAD_WAKES_MAX)
 
     def _runs_here(self, c, h: str) -> bool:
         hosted = getattr(self.hub, "hosted", None)
@@ -1304,7 +1365,7 @@ class Tasks:
         said = (f"{me} asked it to try again" if retry else f"{me} sent it back")
         from .loop import hold_for                     # one rule for what waits for the head (loop.py), as when it was given:
         held = hold_for(c, lab, me, r["owner"], self.hub.SYSTEM)   # a person sending it back is their OK; what it held before
-        c.execute("UPDATE lab_tasks SET status='waiting', verdict=NULL, touched=?, turn=?, seen=NULL, note=?, held=? WHERE id=?",
+        c.execute("UPDATE lab_tasks SET status='waiting', verdict=NULL, touched=?, turn=?, seen=NULL, unread_wakes=0, note=?, held=? WHERE id=?",
                   (self.hub.now(), self._turn(c), said + ("." if retry else f": {note}" if note else "."), held, n))
         if "stop_requested" in r.keys():               # an agent BouncingMoon runs starts clean: not stopped, nothing half-written
             c.execute("UPDATE lab_tasks SET stop_requested=0, progress=NULL, doing=NULL WHERE id=?", (n,))
@@ -1339,7 +1400,7 @@ class Tasks:
                 raise TaskError("what: say what to do, in a sentence or two.")
             if what == r["what"]:
                 return self.out(c, r)
-            c.execute("UPDATE lab_tasks SET what=?, touched=?, turn=?, seen=NULL WHERE id=?", (what, self.hub.now(), self._turn(c), n))
+            c.execute("UPDATE lab_tasks SET what=?, touched=?, turn=?, seen=NULL, unread_wakes=0 WHERE id=?", (what, self.hub.now(), self._turn(c), n))
             self.taint(c, n, me)
             self.hub.labs.event(c, lab, "task", f"Task {n} for {r['owner']} changed before it started. It asked: {r['what']} Now: {what}", by=me, ref=n)
             self.hub.lab_changed(c, lab["thread"])
@@ -1451,7 +1512,7 @@ class Tasks:
         held = hold_for(c, lab, me, r["owner"], self.hub.SYSTEM)
         words = f"{me} resumed it: carry on from what you had" + (f". {' '.join(note.split())}" if note.strip() else ".")
         c.execute("UPDATE lab_tasks SET status='waiting', stop_requested=0, stopped_by=NULL, stopped_at=NULL, stop_told=0, doing=NULL, "
-                  "touched=?, turn=?, seen=NULL, note=?, held=? WHERE id=? AND status='stopped'",
+                  "touched=?, turn=?, seen=NULL, unread_wakes=0, note=?, held=? WHERE id=? AND status='stopped'",
                   (self.hub.now(), self._turn(c), words, held, n))
         hy = getattr(self.hub, "hypotheses", None)
         if hy:
@@ -1921,6 +1982,9 @@ class Tasks:
             hook(c, r)
         if r["status"] == "done":                     # checks that waited for this work to finish (loop.unfinished) start now
             for k in c.execute("SELECT id, owner FROM lab_tasks WHERE checks=? AND kind='check' AND status='waiting'", (r["id"],)).fetchall():
+                # a new turn, as release_readers gives: its helper left it out while the work was open, and may have woken
+                # its app for later turns since, so the old turn is behind the helper's cursor and it would never come
+                c.execute("UPDATE lab_tasks SET turn=?, touched=? WHERE id=?", (self._turn(c), self.hub.now(), k["id"]))
                 self._woke(k["owner"], k["id"])
             if r["kind"] == "check" and r["checks"]:  # a newer check of the same work gave its verdict: older ones still
                 lab = self.hub.labs.row(c, r["lab"])  # waiting or stuck on it are replaced, so they go
@@ -1957,7 +2021,7 @@ class Tasks:
             text = f"Task {r['id']} you gave {r['owner']} {how}: {(r['result'] or r['summary'] or '').strip()[:REPORT_MAX]}"
             c.execute("INSERT INTO task_notes(task,lab,by,kind,text,at,effect) VALUES (?,?,?,?,?,?,?)",
                       (lead["id"], r["lab"], r["owner"], "note", text, self.hub.now(), f"{RETURNED_EFFECT}{r['id']}"))
-        c.execute("UPDATE lab_tasks SET turn=?, seen=NULL, touched=? WHERE id=?", (self._turn(c), self.hub.now(), lead["id"]))
+        c.execute("UPDATE lab_tasks SET turn=?, seen=NULL, unread_wakes=0, touched=? WHERE id=?", (self._turn(c), self.hub.now(), lead["id"]))
         self._woke(lead["owner"], lead["id"])
 
     def digests(self, files: list) -> list:
@@ -2062,6 +2126,15 @@ class Tasks:
                 store.changed.wait_for(lambda: store.writes != seen_writes or store.draining.is_set(), timeout=max(0.05, min(2.0, deadline - time.monotonic())))
         for t in out:
             t["turn"] = turns[t["id"]]
+        if after is not None and out:                 # handed to its helper at these turns: what wake_unread may count
+            try:
+                with store.tx(wait=0.25) as c:
+                    for t in out:
+                        c.execute("UPDATE lab_tasks SET offered=? WHERE id=? AND turn=?", (t["turn"], t["id"], t["turn"]))
+            except sqlite3.OperationalError as e:
+                from .hub import is_locked
+                if not is_locked(e):                  # busy: unmarked, its next unread look gives it a new turn unsaid
+                    raise
         unseen = [t["id"] for t in out if not t["seen"]]
         if after is None and unseen:
             with store.tx() as c:
@@ -2228,6 +2301,7 @@ def mount(app, hub, tasks: Tasks) -> None:
                         c.execute("SAVEPOINT wake_quiet")
                         try:
                             tasks.wake_quiet(c, h)
+                            tasks.wake_unread(c, h, after)
                         except sqlite3.OperationalError:
                             c.execute("ROLLBACK TO wake_quiet")
                             raise
