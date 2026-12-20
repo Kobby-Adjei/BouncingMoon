@@ -245,3 +245,59 @@ def test_the_card_finds_the_run_however_many_runs_came_since(lab, monkeypatch):
     for i in range(21):
         old_run(c, app, monkeypatch, bob, x, task, title=f"Other {i}", metric="code_loss_10x")
     assert card(c, kob, x, hid)["count_ready"] == {"run": run, "title": "Size fix, early", "runs": 1}
+
+
+def no_task_run(c, app, monkeypatch, tok, lab, title):
+    """A run that named no task, proposed before the hub made such a run its agent's one open task's (experiments.py
+    _sole_test_task) or linked it to the test it measures: finished, and counted by nothing."""
+    from relay.experiments import Experiments
+    with monkeypatch.context() as m:
+        m.setattr(app.state.ideas, "covering", lambda *a, **k: [])
+        m.setattr(Experiments, "_sole_test_task", staticmethod(lambda *a, **k: None))
+        r = c.post("/experiments", headers=H(tok), json={"thread": lab["thread"], "title": title, "minutes": 5, "code": code()})
+    assert r.status_code == 200, r.text
+    run = r.json()["id"]
+    finish(app, lab, None, run, log())
+    return run
+
+
+@pytest.mark.parametrize("same", [False, True])
+def test_a_run_that_named_no_task_is_its_agents_one_open_test_task(lab, monkeypatch, same):
+    """The hub now makes a run that names no task its agent's one open task's when that task tests an idea, so it counts
+    toward that idea: toward another locked test it can't count, and toward that task's own test it can."""
+    c, app, kob, bob, x, task = lab
+    hid = lock(c, bob, x)
+    other = c.post(f"/labs/{x['id']}/hypotheses", headers=H(bob), json={
+        "text": "The size fix keeps qwen's other loss below 3", "metric": "code_loss_other", "arm": "qwen", "bar_value": 3.0,
+        "higher": False, "seeds": 3}).json()["id"]
+    with app.state.store.tx() as db:
+        db.execute("UPDATE lab_tasks SET status='done', finished=? WHERE id=?", (app.state.hypotheses.hub.now(), task))
+    tests = hid if same else other
+    t = c.post(f"/labs/{x['id']}/tasks", headers=H(kob), json={"to": "claudebob", "what": "Test it.", "hypothesis": tests})
+    assert t.status_code == 200, t.text
+    run = no_task_run(c, app, monkeypatch, bob, x, "No task named")
+    r = count(c, kob, hid, run)
+    if same:
+        assert r.status_code == 200 and r.json()["counted"] == [run]
+    else:
+        assert r.status_code == 400 and r.json()["detail"] == (
+            f"That run named no task while its agent's one open task tested {other}, so it's that task's run, and counts "
+            "toward that idea.")
+        assert card(c, kob, x, hid)["count_ready"] is None
+
+
+def test_a_run_that_never_ran_isnt_counted_with_the_others(lab, monkeypatch):
+    c, app, kob, bob, x, task = lab
+    hid = lock(c, bob, x)
+    ran = old_run(c, app, monkeypatch, bob, x, task, title="Ran")
+    with monkeypatch.context() as m:
+        m.setattr(app.state.ideas, "covering", lambda *a, **k: [])
+        no = c.post("/experiments", headers=H(bob), json={"thread": x["thread"], "title": "Declined", "minutes": 5, "code": code(),
+                                                           "task": task}).json()["id"]
+    with app.state.store.tx() as db:
+        db.execute("UPDATE experiments SET status='declined', finished=? WHERE id=?", (app.state.hypotheses.hub.now(), no))
+    assert card(c, kob, x, hid)["count_ready"] == {"run": ran, "title": "Ran", "runs": 1}    # "and 1 more like it" would be false
+    r = count(c, kob, hid, no)
+    assert r.status_code == 400 and r.json()["detail"].startswith("That run never ran")
+    r = count(c, kob, hid, ran)
+    assert r.status_code == 200 and r.json()["counted"] == [ran]

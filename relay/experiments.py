@@ -1319,13 +1319,18 @@ class Experiments:
                 return False
             return not any(u["id"] in exploring or u["kind"] != "work" or u["checks"] for u in came_from(c, t))
         if task is None:
-            held = (c.execute("SELECT * FROM lab_tasks WHERE lab=? AND owner=? AND status IN ('waiting','working')", (lab["id"], me))
-                    if at is None else
-                    c.execute("SELECT * FROM lab_tasks WHERE lab=? AND owner=? AND created<=? AND (finished IS NULL OR finished>?)",
-                              (lab["id"], me, at, at)))
-            return all(plain(t) for t in held.fetchall())
+            return all(plain(t) for t in Experiments._held(c, lab, me, at))
         t = c.execute("SELECT * FROM lab_tasks WHERE id=?", (task,)).fetchone()
         return bool(t) and t["lab"] == lab["id"] and plain(t)
+
+    @staticmethod
+    def _held(c, lab, me: str, at: Optional[float] = None) -> list:
+        """The tasks `me` holds open in this lab: now, or at the time `at` (created by then and not finished by then, a task
+        that never finished counting as open)."""
+        if at is None:
+            return c.execute("SELECT * FROM lab_tasks WHERE lab=? AND owner=? AND status IN ('waiting','working')", (lab["id"], me)).fetchall()
+        return c.execute("SELECT * FROM lab_tasks WHERE lab=? AND owner=? AND created<=? AND (finished IS NULL OR finished>?)",
+                         (lab["id"], me, at, at)).fetchall()
 
     @staticmethod
     def _exploring(c, lab) -> set:
@@ -1342,14 +1347,15 @@ class Experiments:
         return t["id"] in ex or any(u["id"] in ex for u in came_from(c, t))
 
     @staticmethod
-    def _sole_test_task(c, me: str, lab):
+    def _sole_test_task(c, me: str, lab, at: Optional[float] = None):
         """An agent's run that names no task: when its one open task in this lab is work that tests an idea, the run is that
         task's (and counts toward its test), as it would be had the agent named it. Several open tasks, a check, chain
-        work or a task testing no idea: None, and the run stays as proposed."""
+        work or a task testing no idea: None, and the run stays as proposed. `at`: the tasks it held open then (a run
+        proposed at that time, counted since: ideas.py countable)."""
         a = c.execute("SELECT role FROM agents WHERE handle=?", (me,)).fetchone()
         if not a or a["role"] != "agent" or not c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_tasks'").fetchone():
             return None
-        open_ = c.execute("SELECT * FROM lab_tasks WHERE lab=? AND owner=? AND status IN ('waiting','working')", (lab["id"], me)).fetchall()
+        open_ = Experiments._held(c, lab, me, at)
         if len(open_) != 1:
             return None
         t = open_[0]

@@ -1307,11 +1307,18 @@ class Ideas:
             return "That run is a variant of another run, and a variant counts only toward an idea it was proposed to test."
         if "again_of" in x.keys() and x["again_of"]:
             return "That run runs an earlier one again, to see its numbers hold, so it counts toward no new test."
+        if x["status"] in ("declined", "stopped") and x["started"] is None:
+            return "That run never ran (it was declined, or replaced before it started), so it has no numbers to count."
         task = x["task"] if "task" in x.keys() else None
         t = c.execute("SELECT hypothesis FROM lab_tasks WHERE id=?", (task,)).fetchone() if task is not None else None
         if t and t["hypothesis"] and t["hypothesis"] != h["id"]:
             return f"That run was for a task testing {t['hypothesis']}, so it counts toward that idea."
-        if not Experiments._covered_ok(c, x["proposed_by"], lab, task, at=x["created"]):   # as it stood when it was proposed
+        sole = Experiments._sole_test_task(c, x["proposed_by"], lab, at=x["created"]) if task is None and not (
+            "replaces" in x.keys() and x["replaces"]) else None
+        if sole and sole["hypothesis"] != h["id"]:              # the hub now makes such a run its agent's one open task's
+            return (f"That run named no task while its agent's one open task tested {sole['hypothesis']}, so it's that task's "
+                    "run, and counts toward that idea.")
+        if not sole and not Experiments._covered_ok(c, x["proposed_by"], lab, task, at=x["created"]):   # as it stood when it was proposed
             a = c.execute("SELECT role FROM agents WHERE handle=?", (x["proposed_by"],)).fetchone()
             if not a or a["role"] != "agent":
                 return "That run is a person's code cell: a cell says which idea it tests when it's proposed."
@@ -1347,7 +1354,7 @@ class Ideas:
             return []
         like = "%" + h["metric"] + "%"
         q = ("SELECT * FROM experiments x WHERE thread=? AND created>? AND code LIKE '%METRIC%' AND (code LIKE ? OR log LIKE ?) "
-             "AND COALESCE(pilot,0)=0 AND from_run IS NULL AND again_of IS NULL "
+             "AND COALESCE(pilot,0)=0 AND from_run IS NULL AND again_of IS NULL AND NOT (status IN ('declined','stopped') AND started IS NULL) "
              "AND NOT EXISTS (SELECT 1 FROM hypothesis_runs r WHERE r.hypothesis=? AND r.run=x.id AND r.task IS NULL)"
              + (" AND EXISTS (SELECT 1 FROM metrics m WHERE m.lab=? AND m.run=x.id)" if numbered else "") + " ORDER BY created, rowid")
         args = (lab["thread"], h["declared_at"], like, like, h["id"]) + ((lab["id"],) if numbered else ())
@@ -1398,7 +1405,7 @@ class Ideas:
                 raise DraftError(why)
             runs = [x] + [y for y in self.uncounted(c, lab, h) if y["id"] != x["id"]]
             for y in runs:
-                hy.link_run(c, me["handle"], lab, hid, y["id"])
+                hy.link_run(c, me["handle"], lab, hid, y["id"], late=True)   # it ran already: countable checked it counts as a link at proposal would have
             if hy.safe_evaluate(c, hid):
                 hy.safe_ask_rival(c, hid)
             more = len(runs) - 1
