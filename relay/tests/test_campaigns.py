@@ -5,7 +5,7 @@ import re
 
 import pytest
 
-from relay.experiments import ExperimentIn
+from relay.experiments import ExperimentError, ExperimentIn
 from relay.tests.test_hosted import H
 from relay.tests.test_hypotheses import board, hyp, opened  # noqa: F401  (board is a fixture)
 
@@ -144,8 +144,8 @@ def test_the_lease_covers_only_tonights_work_and_reserves_its_minutes(board):
         t = cx.execute("SELECT status, stop_requested FROM lab_tasks WHERE id=?", (n,)).fetchone()
     assert st["status"] in ("declined", "done", "failed", "stopped") or st["stop_requested"] == 1   # not started: declined; running: told to stop
     assert t["status"] == "dropped" and t["stop_requested"] == 1
-    late = ex.propose("claude", ExperimentIn(thread=labx["thread"], title="After", code="print(1)", minutes=5, task=n))
-    assert late["status"] == "proposed"                                             # the night is over: nothing more under it
+    with pytest.raises(ExperimentError, match="taken back"):                        # the night is over: nothing more under it
+        ex.propose("claude", ExperimentIn(thread=labx["thread"], title="After", code="print(1)", minutes=5, task=n))
 
 
 def test_spend_counts_every_task_and_a_finished_night_stays_as_it_ended(board):
