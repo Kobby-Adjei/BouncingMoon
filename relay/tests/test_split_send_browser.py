@@ -4,7 +4,8 @@ Seen live on Dec 19: a message with numbered points ("1) … 2) … 3) … 4) �
 and sent nothing, with the words still in the box. Chat apps keep one rule: Send sends, and a suggestion never stands in
 its way. So the Ask box offers "4 points · Split into 4" on its line as soon as the text has two numbered points; Send (or
 Enter) sends the message as one, and Split sends one item per point (POST /labs/{lab}/split). A reply to a question, and a
-message to an @name picked from the list, send the same way.
+message to an @name picked from the list, send the same way. "@codexbot: 1) … 2) …" (a colon after the name) goes to
+codexbot, as Send and as Split; "@someone-who-left 1) … 2) …" goes nowhere, never to the lead as drafts.
 """
 import socket
 import tempfile
@@ -32,8 +33,9 @@ def make_hub():
     c = TestClient(app)
     kob = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
     bob = c.post("/agents", headers=H(kob), json={"handle": "claudebob"}).json()["token"]      # connected: nothing runs it but this test
+    c.post("/agents", headers=H(kob), json={"handle": "codexbot"})                              # a member who isn't the lead
     lab = c.post("/labs", headers=H(kob), json={"name": "Shared inner structure", "question": "Do separately trained models share one structure?",
-                                                "members": [{"handle": "claudebob", "role": "lead"}]}).json()["id"]
+                                                "members": [{"handle": "claudebob", "role": "lead"}, {"handle": "codexbot", "role": "researcher"}]}).json()["id"]
     n = c.post(f"/labs/{lab}/tasks", headers=H(kob), json={"to": "claudebob", "what": "Plan the next run."}).json()["task"]["id"]
     c.post(f"/tasks/{n}/start", headers=H(bob))
     assert c.post(f"/tasks/{n}/finish", headers=H(bob), json={"result": "Planned: two arms, five seeds each."}).status_code == 200
@@ -112,17 +114,23 @@ def test_send_sends_a_numbered_message_as_one_and_the_offer_shows_while_typing(s
     pg, errors = opened(b, port, kob, lab)
     box = lambda: pg.evaluate("(() => { const r = document.querySelector('#ask-text').getBoundingClientRect(); return [r.top, r.height, r.width]; })()")
     text = "Send one. " + POINTS
-    # one point typed: nothing offered yet
-    pg.fill('[data-k="ask-text"]', text.split("\n2)")[0])
-    pg.wait_for_timeout(200)
-    assert pg.locator('[data-k="split-ask"]').count() == 0
-    # the second point: the offer shows on the box's line, before anything is pressed, and the box doesn't move
+    # one point typed: nothing offered, and the box measured so. The second point, on the same lines: the offer shows on
+    # the box's line before anything is pressed, and the box doesn't move, on a phone and on a desktop
+    one, two = text.replace("\n2)", "\n-").replace("\n3)", "\n-").replace("\n4)", "\n-"), text.replace("\n3)", "\n-").replace("\n4)", "\n-")
+    for width in (390, 1440):
+        pg.set_viewport_size({"width": width, "height": 900})
+        pg.fill('[data-k="ask-text"]', one)
+        pg.wait_for_timeout(300)
+        assert pg.locator('[data-k="split-ask"]').count() == 0, width
+        before = box()
+        pg.fill('[data-k="ask-text"]', two)
+        until(pg, SHOWN)
+        assert pg.text_content('[data-k="split-ask"]') == "2 points · Split into 2", width
+        assert box() == before, (width, box(), before)
     pg.fill('[data-k="ask-text"]', text)
-    before = box()
-    until(pg, SHOWN)
+    until(pg, f"{SHOWN} && {OFFER}.textContent.startsWith('4 points')")
     assert pg.text_content('[data-k="split-ask"]') == "4 points · Split into 4"
     assert pg.text_content('[data-k="split-yes"]') == "Split into 4"
-    assert box() == before, (box(), before)
     assert pg.evaluate(f"parseFloat(getComputedStyle({OFFER}).fontSize)") >= 13.5
     assert pg.evaluate(f"{OFFER}.closest('.askfoot') !== null")                     # on the box's existing line, not a new row
     assert pg.text_content('[data-k="ask-send"]') == "Send"
@@ -186,4 +194,42 @@ def test_a_reply_with_numbered_points_is_sent_as_the_reply(served):
     cell = next(x for x in cells(c, kob, lab) if x.get("task") == n)
     assert any((x.get("text") or "").startswith("Reply one.") for x in cell.get("thread") or []), cell.get("thread")
     assert not asked(c, kob, lab, "Reply one.") and not drafts(c, kob, lab, "Reply one.")
+    assert not errors, errors
+
+
+def test_a_colon_after_the_name_sends_to_that_agent_as_one_or_split(served):
+    b, port, c, kob, lab, n = served
+    pg, errors = opened(b, port, kob, lab)
+    # Send: one message to codexbot (not the lead), the name and its colon not part of what's said
+    pg.fill('[data-k="ask-text"]', "@codexbot: Colon one. " + POINTS)
+    until(pg, SHOWN)
+    assert pg.text_content('[data-k="split-yes"]') == "Split into 4"
+    pg.click('[data-k="ask-send"]')
+    until(pg, "document.querySelector('#ask-text').value === ''")
+    one = asked(c, kob, lab, "Colon one.")
+    assert len(one) == 1 and one[0]["by"] == "codexbot", one
+    # Split: each point to codexbot
+    pg.fill('[data-k="ask-text"]', "@codexbot, Colon split. " + POINTS)
+    until(pg, SHOWN)
+    with pg.expect_request("**/split") as rq:
+        pg.click('[data-k="split-yes"]')
+    assert rq.value.post_data_json["to"] == "codexbot" and rq.value.post_data_json["text"].startswith("Colon split."), rq.value.post_data_json
+    until(pg, "document.querySelector('#ask-text').value === ''")
+    assert len(drafts(c, kob, lab, "Colon split.")) == 4
+    assert not errors, errors
+
+
+def test_an_at_name_who_left_is_never_split_for_the_lead(served):
+    b, port, c, kob, lab, n = served
+    pg, errors = opened(b, port, kob, lab)
+    split = []
+    pg.on("request", lambda r: split.append(r.url) if r.url.endswith("/split") else None)
+    pg.fill('[data-k="ask-text"]', "@someone-who-left Gone one. " + POINTS)
+    pg.wait_for_timeout(500)
+    assert pg.locator('[data-k="split-ask"]').count() == 0                             # nothing to split for: it goes nowhere
+    pg.click('[data-k="ask-send"]')
+    until(pg, "document.body.textContent.includes(\"someone-who-left isn't in this notebook any more.\")")
+    assert pg.evaluate("document.querySelector('#ask-text').value").startswith("@someone-who-left")   # the words stay
+    assert not split and not asked(c, kob, lab, "Gone one.") and not drafts(c, kob, lab, "Gone one.")
+    assert not asked(c, kob, lab, "@someone-who-left")
     assert not errors, errors

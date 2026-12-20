@@ -935,6 +935,10 @@ console.log(JSON.stringify({
   indented: r("    @claudebob = 1"),
   stranger: r("@nobody hi"),
   alone: r("@claudebob"),
+  colon: r("@claudebob: 1) a 2) b"),
+  comma: r("@codexdoubter, rerun it"),
+  tight: r("@claudebob:go"),
+  stranger_colon: r("@nobody: hi"),
 }));
 """)
     assert got["lead"] == {"to": "codexdoubter", "what": "please rerun it"}
@@ -942,6 +946,9 @@ console.log(JSON.stringify({
     assert got["mid"] == {"to": None, "what": "tell @codexdoubter to rerun it"}
     assert got["fence"]["to"] is None and got["indented"]["to"] is None and got["stranger"]["to"] is None
     assert got["alone"] == {"to": "claudebob", "what": ""}
+    # a colon or comma after the name: still that member, and not part of what's said
+    assert got["colon"] == {"to": "claudebob", "what": "1) a 2) b"} and got["comma"] == {"to": "codexdoubter", "what": "rerun it"}
+    assert got["tight"] == {"to": "claudebob", "what": "go"} and got["stranger_colon"]["to"] is None
 
 
 def test_a_reply_whose_question_closed_waits_for_its_own_press():

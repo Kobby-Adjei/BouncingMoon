@@ -7573,9 +7573,10 @@ function splitPoints(text) {
   return out.every(Boolean) ? out : [];
 }
 // the Ask box's offer to split: how many points it would make, or 0. A new ask to an agent, never a reply, a question about
-// where things stand or a note for a person; and no more points than the hub splits (ideas.py POINTS_MAX)
+// where things stand or a note for a person; and no more points than the hub splits (ideas.py POINTS_MAX). stray: it opens
+// with an @name that isn't a member (strayAt), so it goes nowhere, and never to the lead as drafts
 const SPLIT_MAX = 12;
-const splitOffer = (what, to, r) => { if (!to || r.status || r.answer || (NB.people[to] && NB.people[to].person)) return 0;
+const splitOffer = (what, to, r, stray) => { if (stray || !to || r.status || r.answer || (NB.people[to] && NB.people[to].person)) return 0;
   const n = splitPoints(what).length; return n >= 2 && n <= SPLIT_MAX ? n : 0; };
 // "4 points. Make each its own?": the idea composer asks it when Draft its test is pressed, since one idea can't hold several
 // claims. The Ask box offers it as it is typed instead (askBar), and its Send always sends
@@ -7619,13 +7620,16 @@ function memberBy(word) {
   return p ? p.handle : null;
 }
 // who it goes to: only an @name that opens the message, and is a member. An @ further on, in a code block or an indented
-// line is part of what is said, never a recipient
+// line is part of what is said, never a recipient. A colon or comma may follow the name ("@codexbot: 1) … 2) …")
 function mentioned(text) {
-  const t = String(text), head = t.replace(/^\s*\n/, ""), m = /^@([\w.-]+)(?=\s|$)/.exec(head);     // blank lines before it are fine
+  const t = String(text), head = t.replace(/^\s*\n/, ""), m = /^@([\w.-]+)(?:[:,]|(?=\s|$))/.exec(head);     // blank lines before it are fine
   const hd = m ? memberBy(m[1]) : null;
   if (hd) return { to: hd, what: head.slice(m[0].length).trim() };
   return { to: null, what: t.trim() };
 }
+// the @name that opens the message when it isn't a member (someone who left, a typo): Send says so, Split never offers
+// (an indented @member is code, said as it is: mentioned)
+const strayAt = (text, m) => { const x = !m.to && /^@([\w.-]+)/.exec(String(text).trim()); return x && !memberBy(x[1]) ? x[1] : null; };
 // the task the person pressed Reply or Answer on: its reply box is open on the cell, or they chose it here
 function pinnedAsk() {
   const want = ui.reply ? { cid: ui.reply.id, qid: ui.reply.ask } : askState.pin;
@@ -7773,7 +7777,7 @@ function askBar() {
       fill(whoSlot, toBtn);
       // numbered points, as they're typed: "4 points · Split into 4" waits on the right of this line. Send still sends the
       // message as one, as a chat app does; a suggestion never stands between Send and the agent
-      const pts = splitOffer(m.what, to, r);
+      const pts = splitOffer(m.what, to, r, strayAt(ta.value, m));
       const extras = [
         pts ? h("span", { class: "dim askor", "data-k": "split-ask" }, `${pts} points · `,
           h("button", { class: "link", type: "button", "data-k": "split-yes", title: `Each point goes to ${nm(to)} as its own item. Send keeps it as one message.`, onclick: () => splitIt() }, `Split into ${pts}`)) : null,
@@ -7815,7 +7819,7 @@ function askBar() {
   async function splitIt() {
     if (send.disabled) return;
     const r = route(), m = mentioned(ta.value), to = m.to || r.thread || leadOf();
-    if (handTo(m.to) || !splitOffer(m.what, to, r)) { paint(); return; }          // changed since the line was drawn: nothing to split now
+    if (handTo(m.to) || !splitOffer(m.what, to, r, strayAt(ta.value, m))) { paint(); return; }          // changed since the line was drawn: nothing to split now
     const lab = LAB, typed = ta.value; sending(true); err.textContent = "";
     try {
       const x = await api("POST", `/labs/${enc(lab)}/split`, { text: m.what, to });
@@ -7846,8 +7850,8 @@ function askBar() {
     const r0 = route(), m = mentioned(ta.value), hand = handTo(m.to), w = hand ? null : r0.answer, to = m.to || r0.thread || leadOf();
     err.textContent = "";
     if (!m.what) { ta.focus(); return; }          // nothing typed: the cursor goes in the box, and nothing turns red
-    const named = /^@([\w.-]+)/.exec(ta.value.trim());      // @someone who left: say so, never send it to the lead instead
-    if (named && !m.to) { err.textContent = `${named[1]} isn't in this notebook any more.`; ta.focus(); return; }
+    const stray = strayAt(ta.value, m);          // @someone who left: say so, never send it to the lead instead
+    if (stray) { err.textContent = `${stray} isn't in this notebook any more.`; ta.focus(); return; }
     if (closedHold(w, askState.closedOk)) { paint(); err.textContent = `${nm(w.c.by)}'s question closed. Press Send as a note to send the task back, or Cancel.`; return; }
     if (hand) {                                // given to another agent with this note: the hub moves the task (talk.py)
       const lab = LAB, task = hand.task, typed = ta.value; sending(true);
