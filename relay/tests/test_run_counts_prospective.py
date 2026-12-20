@@ -205,10 +205,10 @@ def test_an_agents_run_with_no_task_is_its_one_open_tasks_and_counts(lab):
 
 def test_a_test_whose_cited_runs_werent_linked_says_so(lab):
     c, app, kob, bob, x, task = lab
-    hid = lock(c, kob, x, "qwen", "own")
     r1 = c.post("/experiments", headers=H(bob), json={"thread": x["thread"], "title": "computed arms", "minutes": 5, "task": task,
                                                       "code": "import json\nfor a in json.load(open('a.json')): print(a)\n"}).json()
-    run_end(app, r1["id"], GOOD)
+    hid = lock(c, kob, x, "qwen", "own")                       # proposed before the lock, so it can't count (ideas.countable);
+    run_end(app, r1["id"], GOOD)                               # it ran after it
     t = c.post(f"/labs/{x['id']}/tasks", headers=H(kob), json={"to": "claudebob", "what": "Test it.", "hypothesis": hid}).json()["task"]["id"]
     mcp(c, bob, "start_task", {"task": t})
     ev = re.search(r"ev_[0-9a-f]+", mcp(c, bob, "experiment_status", {"id": r1["id"], "task": t})["content"][0]["text"]).group(0)
