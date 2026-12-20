@@ -656,6 +656,24 @@ def superseded(c, lab_id: str, run: str, metric: Optional[str]) -> Optional[str]
     return None
 
 
+def measures(h, code: str, output: str = "") -> bool:
+    """Whether a run measures locked test h (Ideas.covering, and the one-time backfill of cited runs): its metric is one
+    the run prints, and both its arm and its baseline (or its fixed bar) are among the arms printed on that metric."""
+    metrics, _ = names_in(code, output)
+    if not h["metric"] or h["metric"] not in metrics:
+        return False
+    from .hypotheses import parse_metrics
+    printed = parse_metrics(output or "")
+    _, f_arms, f_per = metric_names(code)
+    metric = h["metric"]                              # only the arms printed on that metric: a run comparing qwen with
+    seen = {m["arm"] for m in printed if m["name"] == metric and m.get("arm")}     # random that prints `own` on
+    seen |= set(literal_arms(code, metric)) | set(f_per.get(metric, []))           # another metric doesn't test qwen
+    if len(metrics) == 1:                             # against own. One metric only: every arm it prints is on that one
+        seen |= set(metric_line_arms(code)) | set(f_arms)
+    fixed = "pass_bar" in h.keys() and h["pass_bar"] is not None
+    return bool(h["arm"] and h["arm"] in seen and (fixed or (h["baseline"] and h["baseline"] in seen)))
+
+
 def names_in(code: str, output: str = "") -> tuple:
     """(metrics, arms) a run's METRIC lines name, from its output when it ran and its code's literals, in order."""
     from .hypotheses import parse_metrics
@@ -1254,25 +1272,13 @@ class Ideas:
         metrics, _ = names_in(code, output)
         if not metrics:
             return []
-        from .hypotheses import parse_metrics
-        printed = parse_metrics(output or "")
-        _, f_arms, f_per = metric_names(code)
-
-        def arms_on(metric):                          # only the arms printed on that metric: a run comparing qwen with
-            seen = {m["arm"] for m in printed if m["name"] == metric and m.get("arm")}     # random that prints `own` on
-            seen |= set(literal_arms(code, metric)) | set(f_per.get(metric, []))           # another metric doesn't test qwen
-            if len(metrics) == 1:                     # against own. One metric only: every arm it prints is on that one
-                seen |= set(metric_line_arms(code)) | set(f_arms)
-            return seen
         out = []
         q = ",".join("?" * len(metrics))
         for h in c.execute(f"SELECT * FROM hypotheses WHERE lab=? AND status IN ('untested','testing') AND declared_at IS NOT NULL "
                            f"AND metric IN ({q}) ORDER BY declared_at", (lab["id"], *metrics)).fetchall():
             if c.execute("SELECT 1 FROM hypotheses WHERE from_idea=? AND status!='withdrawn'", (h["id"],)).fetchone():
                 continue                              # a newer idea refines it: that one is the test now
-            seen = arms_on(h["metric"])
-            fixed = "pass_bar" in h.keys() and h["pass_bar"] is not None
-            if h["arm"] and h["arm"] in seen and (fixed or (h["baseline"] and h["baseline"] in seen)):
+            if measures(h, code, output):
                 out.append(h["id"])
         return out
 
