@@ -11,13 +11,18 @@ From the review of #297 and #298 (Dec 19):
 - A task dropped before a run was proposed was still "held" then, so a run that named no task wasn't its agent's one
   open test task's.
 - countable says which of a check or the chain kept a run out.
+
+From the fix-check (Dec 19): the backfill linked a cited run on what it recorded, while countable also wanted the word
+METRIC in its code. A run whose code calls a script that prints the lines was backfilled, and its uncited losing sibling
+never held the test back. countable now reads what a run recorded, as the backfill does, and a judgement made before the
+hub is wired fails instead of passing.
 """
 import json
 
 from fastapi.testclient import TestClient
 
 from relay.hub import create_app
-from relay.hypotheses import BACKFILL_KEY
+from relay.hypotheses import BACKFILL_BEFORE, BACKFILL_KEY
 from relay.tests.test_backfill_cited_runs import cite, counted_links, first_start, gates
 from relay.tests.test_locked_test_covers_run import ADMIN, CODE, H, lab, lock  # noqa: F401
 from relay.tests.test_run_counts_prospective import BAD, GOOD, chain_question, run_end
@@ -52,7 +57,7 @@ def test_a_real_restart_holds_a_test_back_for_its_uncited_loser(tmp_path, monkey
         st.provenance.record(db, x["id"], k, "gemini", "run", winner, "opened")
     st.tasks.finish("gemini", k, "Opened it: those are its numbers.", [], "holds")
     with st.store.tx() as db:                                  # as production was before #297
-        db.execute("DELETE FROM meta WHERE key=?", (BACKFILL_KEY,))
+        db.execute("DELETE FROM meta WHERE key IN (?, ?)", (BACKFILL_KEY, BACKFILL_BEFORE))
         db.execute("UPDATE meta SET value='1' WHERE key='gate_rules'")
     app2 = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False, hosted_workers=False)
     assert counted_links(app2, hid) == [winner]
@@ -60,6 +65,10 @@ def test_a_real_restart_holds_a_test_back_for_its_uncited_loser(tmp_path, monkey
         status = db.execute("SELECT status FROM hypotheses WHERE id=?", (hid,)).fetchone()["status"]
     code = gates(app2, hid)["code"]
     assert status == "testing" and code["why"] == "uncounted" and loser in code["says"], (status, code)
+    from relay import receipt as RC                            # its receipt holds: uncounted is the hub's word, a wait
+    c2 = TestClient(app2)
+    rc = c2.get(f"/hypotheses/{hid}/receipt", headers=H(kob)).json()
+    assert rc["gates"]["code"]["state"] == "waiting" and RC.verify(rc, c2.get("/v1/receipt-key").json()["key"]) == []
 
 
 def test_a_losing_sibling_under_a_task_that_closed_the_notebooks_question_holds_the_test_back(lab, monkeypatch):
@@ -110,3 +119,46 @@ def test_a_task_dropped_before_the_run_was_proposed_was_not_held_then(lab, monke
         lb = db.execute("SELECT * FROM labs WHERE id=?", (x["id"],)).fetchone()
         s = Experiments._sole_test_task(db, "claudebob", lb, at=app.state.experiments.hub.now())
     assert s is not None and s["id"] == t                      # as the hub decides now: its one open task
+
+
+SCRIPT = "import subprocess\nsubprocess.run(['python', 'train.py'], check=True)\n"   # train.py prints the METRIC lines
+
+
+def test_a_run_whose_code_calls_a_script_holds_the_test_back_as_its_cited_sibling_counts(lab, monkeypatch):
+    c, app, kob, bob, x, task = lab
+    hid = lock(c, bob, x, "qwen", "own")
+    loser = old(c, app, monkeypatch, bob, x, task, BAD, code=SCRIPT)
+    winner = old(c, app, monkeypatch, bob, x, task, GOOD, code=SCRIPT + "# v2\n")
+    cite(c, kob, bob, x, hid, winner)
+    first_start(app)
+    assert counted_links(app, hid) == [winner]                 # the backfill links on what it recorded
+    code = gates(app, hid)["code"]
+    assert code["state"] == "waiting" and code["why"] == "uncounted" and loser in code["says"], code
+    r = c.post(f"/hypotheses/{hid}/count-run", headers=H(kob), json={"run": loser})
+    assert r.status_code == 200 and loser in r.json()["counted"], r.text
+    assert gates(app, hid)["code"]["why"] != "uncounted"
+
+
+def test_a_verdict_worked_out_before_the_hub_is_wired_fails_and_waits_for_the_next_start(lab, monkeypatch):
+    import types
+    from relay.hypotheses import GATE_RULES, Hypotheses
+    c, app, kob, bob, x, task = lab
+    hid = lock(c, bob, x, "qwen", "own")
+    loser = old(c, app, monkeypatch, bob, x, task, BAD)
+    winner = old(c, app, monkeypatch, bob, x, task, GOOD)
+    cite(c, kob, bob, x, hid, winner)
+    with app.state.store.tx() as db:                           # the winner counts (as the backfill links it); the loser doesn't
+        lb = db.execute("SELECT * FROM labs WHERE id=?", (x["id"],)).fetchone()
+        app.state.hypotheses.link_run(db, "kobby", lb, hid, winner, late=True)
+        db.execute("UPDATE meta SET value='1' WHERE key='gate_rules'")
+    hub = app.state.hypotheses.hub
+    blind = types.SimpleNamespace(**{k: v for k, v in vars(hub).items() if k != "ideas"})
+    Hypotheses(blind, start=True)                              # as H1 was: nothing it reads through Ideas wired yet
+    with app.state.store.ro() as db:
+        assert db.execute("SELECT value FROM meta WHERE key='gate_rules'").fetchone()["value"] == "1"   # tried again next start
+    assert gates(app, hid)["code"].get("state") != "pass"
+    Hypotheses(hub, start=True)
+    with app.state.store.ro() as db:
+        assert db.execute("SELECT value FROM meta WHERE key='gate_rules'").fetchone()["value"] == GATE_RULES
+    code = gates(app, hid)["code"]
+    assert code["why"] == "uncounted" and loser in code["says"], code

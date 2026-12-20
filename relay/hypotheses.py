@@ -1236,9 +1236,12 @@ class Hypotheses:
     def _left_out(self, c, r):
         """The first run with numbers that the locked test r measures and that doesn't count toward it yet (ideas.py
         countable: one the hub would have linked when it was proposed), or None."""
-        ideas = getattr(self.hub, "ideas", None)
-        if not ideas or r["status"] not in ("untested", "testing") or r["declared_at"] is None:
+        if r["status"] not in ("untested", "testing") or r["declared_at"] is None:
             return None
+        ideas = getattr(self.hub, "ideas", None)
+        if ideas is None:   # never judged blind to them: worked out before the hub is wired, it fails (safe_evaluate keeps the
+            #                 old verdict, and the start-up pass is tried again next start), where it once passed on what counted
+            raise RuntimeError("hypotheses.hub.ideas isn't wired: an open locked test can't be judged before it is (hub.py)")
         lab = c.execute("SELECT * FROM labs WHERE id=?", (r["lab"],)).fetchone()
         late = ideas.uncounted(c, lab, r, numbered=True, first=True) if lab else []
         return late[0] if late else None

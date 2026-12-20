@@ -1363,7 +1363,10 @@ class Ideas:
         if c.execute("SELECT 1 FROM hypotheses WHERE from_idea=? AND status!='withdrawn'", (h["id"],)).fetchone():
             return "A newer idea refines this one, so runs count toward that one now."
         recorded = [dict(m) for m in c.execute("SELECT DISTINCT name, arm FROM metrics WHERE run=?", (x["id"],))]
-        if "METRIC" not in (x["code"] or "") or not measures(h, x["code"] or "", rows=recorded):    # what it recorded, not its log
+        # what it recorded (or, before it ran, its code's METRIC lines), never its log, and no word its code must hold: the
+        # one rule the backfill links by (hypotheses.backfill_cited_runs), so a run whose code calls a script that prints
+        # the lines counts the same way, here and there
+        if not measures(h, x["code"] or "", rows=recorded):
             arms = h["arm"] if fixed_bar(h) is not None or not h["baseline"] else f"both {h['arm']} and {h['baseline']}"
             return f"That run doesn't print {h['metric']} for {arms}, so it doesn't measure this test."
         others = c.execute("SELECT DISTINCT r.hypothesis, h.declared_at FROM hypothesis_runs r LEFT JOIN hypotheses h ON h.id=r.hypothesis "
@@ -1384,17 +1387,19 @@ class Ideas:
     def uncounted(self, c, lab, h, numbered: bool = False, first: bool = False) -> list:
         """Every run that `countable` lets count toward the locked test h and that doesn't yet, oldest first. `numbered`: only
         runs that have recorded numbers (the ones the test would be judged on); `first`: stop at the first. One query reads
-        the candidates (runs after the lock that name its metric, not linked to it yet), then each is asked `countable`."""
+        the candidates (runs after the lock that recorded its metric, or whose code names it, not linked to it yet), then each
+        is asked `countable`."""
         if not h["metric"] or h["declared_at"] is None or h["status"] not in ("untested", "testing") or \
                 not c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
             return []
-        # numbered: the candidates are the runs that recorded this metric (an index on metrics), never a scan of every run's
-        # code and log; otherwise also the runs whose code names it and haven't recorded it yet
+        # numbered: the candidates are the runs that recorded this metric (an index on metrics), whatever their code says
+        # (it may call a script that prints the lines), never a scan of every run's code and log; otherwise also the runs
+        # whose code names it in a METRIC line and haven't recorded it yet
         cols = ("id, thread, msg, proposed_by, title, code, status, started, finished, created, task, again_of, replaces, "
                 "from_run, pilot")                    # never the log: countable reads what a run recorded (metrics)
         rec = "x.id IN (SELECT run FROM metrics WHERE lab=? AND name=?)"
-        q = (f"SELECT {cols} FROM experiments x WHERE thread=? AND created>? AND code LIKE '%METRIC%' AND "
-             + (rec if numbered else f"({rec} OR code LIKE ?)") +
+        q = (f"SELECT {cols} FROM experiments x WHERE thread=? AND created>? AND "
+             + (rec if numbered else f"({rec} OR (code LIKE '%METRIC%' AND code LIKE ?))") +
              " AND COALESCE(pilot,0)=0 AND from_run IS NULL AND again_of IS NULL AND NOT (status IN ('declined','stopped','superseded') AND started IS NULL) "
              "AND NOT EXISTS (SELECT 1 FROM hypothesis_runs r WHERE r.hypothesis=? AND r.run=x.id AND r.task IS NULL) ORDER BY created, rowid")
         args = (lab["thread"], h["declared_at"], lab["id"], h["metric"]) + (() if numbered else ("%" + h["metric"] + "%",)) + (h["id"],)

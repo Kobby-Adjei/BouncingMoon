@@ -61,6 +61,7 @@ HUB_WORD = {
     "declared_late": ("fail", None),      # its test was declared after a task testing it had run
     "not_linked": ("waiting", "not_run"),     # its cited runs weren't linked before they ran: they add no numbers
     "ran_before": ("waiting", "not_run"),     # its cited runs ran before the test was locked
+    "uncounted": ("waiting", None),       # a run it measures doesn't count yet: judged once the head counts it (ideas.py)
 }
 
 
