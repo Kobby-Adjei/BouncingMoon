@@ -873,6 +873,8 @@ class Ideas:
             for stmt in SCHEMA.split(";"):
                 if stmt.strip():
                     c.execute(stmt)
+            if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='metrics'").fetchone():
+                c.execute("CREATE INDEX IF NOT EXISTS metrics_by_name ON metrics(lab, name, run)")   # the runs that recorded a metric (uncounted)
             cols = {r["name"] for r in c.execute("PRAGMA table_info(idea_drafts)")}
             if "run" not in cols:
                 c.execute("ALTER TABLE idea_drafts ADD COLUMN run TEXT")     # drafted by the hub from a run that measures the question
@@ -1267,7 +1269,7 @@ class Ideas:
             return self.out(c, self.row(c, did))
 
     # ------------------------------------------------------------ a run that measures the question, with no idea
-    def covering(self, c, lab, code: str, output: str = "") -> list:
+    def covering(self, c, lab, code: str, output: str = "", rows: Optional[list] = None) -> list:
         """The locked tests in this notebook a run with no idea already measures: still open (untested or testing), not
         refined by a newer idea, its metric one the run prints, and both its arm and its baseline (or its fixed bar) among
         the arms the run prints. A run like that counts toward them: drafting a second test from it would be a copy the
@@ -1275,7 +1277,7 @@ class Ideas:
         code_loss_10x" beside the locked "qwen beats own on code_loss_10x", for the run that locked test was for)."""
         if not c.execute("SELECT 1 FROM sqlite_master WHERE name='hypotheses'").fetchone():
             return []
-        metrics, _ = names_in(code, output)
+        metrics, _ = names_in(code, output, rows)
         if not metrics:
             return []
         out = []
@@ -1284,7 +1286,7 @@ class Ideas:
                            f"AND metric IN ({q}) ORDER BY declared_at", (lab["id"], *metrics)).fetchall():
             if c.execute("SELECT 1 FROM hypotheses WHERE from_idea=? AND status!='withdrawn'", (h["id"],)).fetchone():
                 continue                              # a newer idea refines it: that one is the test now
-            if measures(h, code, output):
+            if measures(h, code, output, rows):
                 out.append(h["id"])
         return out
 
@@ -1330,18 +1332,30 @@ class Ideas:
             a = c.execute("SELECT role FROM agents WHERE handle=?", (x["proposed_by"],)).fetchone()
             if not a or a["role"] != "agent":
                 return "That run is a person's code cell: a cell says which idea it tests when it's proposed."
+            from .chain import came_from, given_for_question
+
+            def what(t) -> str:                       # what made the task no plain work then, in words
+                if t["kind"] != "work" or t["checks"] or any(u["kind"] != "work" or u["checks"] for u in came_from(c, t)):
+                    return "a check of other work"
+                if given_for_question(c, t):
+                    return "a question of the chain"
+                return "a task the hub gave for its own part of the work" if "purpose" in t.keys() and t["purpose"] else "other work"
             if task is None:
-                return ("That run was proposed while its agent held a check of other work or a question of the chain, which it "
-                        "could be for, so it counts toward no test.")
-            return "That run was for a check of other work or a question of the chain, so it counts toward no test."
+                held = [t for t in Experiments._held(c, lab, x["proposed_by"], x["created"]) if not Experiments._plain_then(c, t)]
+                return (f"That run was proposed while its agent held {what(held[0]) if held else 'other work'}, which it could be "
+                        "for, so it counts toward no test.")
+            t = c.execute("SELECT * FROM lab_tasks WHERE id=?", (task,)).fetchone()
+            return f"That run was for {what(t) if t else 'other work'}, so it counts toward no test."
         if c.execute("SELECT 1 FROM hypotheses WHERE from_idea=? AND status!='withdrawn'", (h["id"],)).fetchone():
             return "A newer idea refines this one, so runs count toward that one now."
-        cover = set(self.covering(c, lab, x["code"] or "", x["log"] or "")) if "METRIC" in (x["code"] or "") else set()
-        if h["id"] not in cover:
+        recorded = [dict(m) for m in c.execute("SELECT DISTINCT name, arm FROM metrics WHERE run=?", (x["id"],))]
+        if "METRIC" not in (x["code"] or "") or not measures(h, x["code"] or "", rows=recorded):    # what it recorded, not its log
             arms = h["arm"] if fixed_bar(h) is not None or not h["baseline"] else f"both {h['arm']} and {h['baseline']}"
             return f"That run doesn't print {h['metric']} for {arms}, so it doesn't measure this test."
-        for o in c.execute("SELECT DISTINCT r.hypothesis, h.declared_at FROM hypothesis_runs r LEFT JOIN hypotheses h ON h.id=r.hypothesis "
-                           "WHERE r.run=? AND r.hypothesis!=? AND r.task IS NULL", (x["id"], h["id"])).fetchall():   # a task's citation counts nothing
+        others = c.execute("SELECT DISTINCT r.hypothesis, h.declared_at FROM hypothesis_runs r LEFT JOIN hypotheses h ON h.id=r.hypothesis "
+                           "WHERE r.run=? AND r.hypothesis!=? AND r.task IS NULL", (x["id"], h["id"])).fetchall()   # a task's citation counts nothing
+        cover = set(self.covering(c, lab, x["code"] or "", rows=recorded)) if others else set()
+        for o in others:
             if o["hypothesis"] not in cover or o["declared_at"] is None or o["declared_at"] >= x["created"]:
                 return f"That run counts toward {o['hypothesis']} already, the idea it was proposed for."
         return None
@@ -1360,12 +1374,16 @@ class Ideas:
         if not h["metric"] or h["declared_at"] is None or h["status"] not in ("untested", "testing") or \
                 not c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
             return []
-        like = "%" + h["metric"] + "%"
-        q = ("SELECT * FROM experiments x WHERE thread=? AND created>? AND code LIKE '%METRIC%' AND (code LIKE ? OR log LIKE ?) "
-             "AND COALESCE(pilot,0)=0 AND from_run IS NULL AND again_of IS NULL AND NOT (status IN ('declined','stopped') AND started IS NULL) "
-             "AND NOT EXISTS (SELECT 1 FROM hypothesis_runs r WHERE r.hypothesis=? AND r.run=x.id AND r.task IS NULL)"
-             + (" AND EXISTS (SELECT 1 FROM metrics m WHERE m.lab=? AND m.run=x.id)" if numbered else "") + " ORDER BY created, rowid")
-        args = (lab["thread"], h["declared_at"], like, like, h["id"]) + ((lab["id"],) if numbered else ())
+        # numbered: the candidates are the runs that recorded this metric (an index on metrics), never a scan of every run's
+        # code and log; otherwise also the runs whose code names it and haven't recorded it yet
+        cols = ("id, thread, msg, proposed_by, title, code, status, started, finished, created, task, again_of, replaces, "
+                "from_run, pilot")                    # never the log: countable reads what a run recorded (metrics)
+        rec = "x.id IN (SELECT run FROM metrics WHERE lab=? AND name=?)"
+        q = (f"SELECT {cols} FROM experiments x WHERE thread=? AND created>? AND code LIKE '%METRIC%' AND "
+             + (rec if numbered else f"({rec} OR code LIKE ?)") +
+             " AND COALESCE(pilot,0)=0 AND from_run IS NULL AND again_of IS NULL AND NOT (status IN ('declined','stopped') AND started IS NULL) "
+             "AND NOT EXISTS (SELECT 1 FROM hypothesis_runs r WHERE r.hypothesis=? AND r.run=x.id AND r.task IS NULL) ORDER BY created, rowid")
+        args = (lab["thread"], h["declared_at"], lab["id"], h["metric"]) + (() if numbered else ("%" + h["metric"] + "%",)) + (h["id"],)
         out = []
         for x in c.execute(q, args).fetchall():
             if not self.counts_already(c, h["id"], x) and not self.countable(c, lab, h, x):
