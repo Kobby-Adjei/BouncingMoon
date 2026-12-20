@@ -263,13 +263,13 @@ def test_a_stored_verdict_is_worked_out_again_under_these_rules(board):
     with app.state.store.tx() as cx:                    # a verdict stored under the old rule, same GATES_VERSION
         cx.execute("UPDATE hypotheses SET status='survived', reason='It passed every gate.' WHERE id=?", (h["id"],))
         cx.execute("DELETE FROM meta WHERE key='gate_rules'")
-    HY.Hypotheses(app.state.hypotheses.hub)
+    HY.Hypotheses(app.state.hypotheses.hub, start=True)
     assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["status"] == "inconclusive"
     with app.state.store.ro() as cx:
         assert cx.execute("SELECT value FROM meta WHERE key='gate_rules'").fetchone()["value"] == HY.GATE_RULES
     with app.state.store.tx() as cx:                    # once: a marker already set leaves stored verdicts alone
         cx.execute("UPDATE hypotheses SET status='survived' WHERE id=?", (h["id"],))
-    HY.Hypotheses(app.state.hypotheses.hub)
+    HY.Hypotheses(app.state.hypotheses.hub, start=True)
     assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["status"] == "survived"
 
 
@@ -340,6 +340,9 @@ def test_a_stored_verdict_declared_after_a_run_doesnt_pass(board):
     _supports_and_check(app, labx, n, ev, ref)
     x = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
     assert x["gates"]["code"]["why"] == "declared_late" and x["status"] != "survived"
+    from relay import receipt as RC                     # its receipt holds: declared_late is the hub's word, never a pass
+    rc = c.get(f"/hypotheses/{h['id']}/receipt", headers=H(kobby)).json()
+    assert rc["gates"]["code"]["state"] == "fail" and RC.verify(rc, c.get("/v1/receipt-key").json()["key"]) == []
 
 
 def test_a_check_moves_a_verdict_that_waited_on_it(board):
@@ -379,11 +382,11 @@ def test_a_failed_reevaluation_is_tried_again_next_start(board, monkeypatch):
     def boom(self, c, hid, quiet=False):
         raise RuntimeError("boom")
     monkeypatch.setattr(HY.Hypotheses, "evaluate", boom)
-    HY.Hypotheses(app.state.hypotheses.hub)
+    HY.Hypotheses(app.state.hypotheses.hub, start=True)
     with app.state.store.ro() as cx:
         assert not cx.execute("SELECT 1 FROM meta WHERE key='gate_rules'").fetchone()
     monkeypatch.undo()
-    HY.Hypotheses(app.state.hypotheses.hub)
+    HY.Hypotheses(app.state.hypotheses.hub, start=True)
     with app.state.store.ro() as cx:
         assert cx.execute("SELECT value FROM meta WHERE key='gate_rules'").fetchone()["value"] == HY.GATE_RULES
 

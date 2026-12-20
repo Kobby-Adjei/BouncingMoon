@@ -424,7 +424,7 @@ def test_old_verdicts_are_worked_out_again_under_new_rules(board):
     give(app, labx["id"], "claude", "Run it.", hypothesis=h["id"])
     with app.state.store.tx() as cx:                    # a verdict cached under the old rules
         cx.execute("UPDATE hypotheses SET status='survived', gates_version=1 WHERE id=?", (h["id"],))
-    HY.Hypotheses(app.state.hypotheses.hub)
+    HY.Hypotheses(app.state.hypotheses.hub, start=True)
     assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["status"] == "testing"
 
 
@@ -501,7 +501,7 @@ def test_numbers_from_a_run_nobody_else_opened_cant_carry_an_idea(board):
     with app.state.store.tx() as cx:                    # a verdict stored under the older rule is worked out again, once, on start
         cx.execute("UPDATE hypotheses SET status='survived', gates=? WHERE id=?", (json.dumps({"rival": {"state": "pass", "says": "old"}}), h["id"]))
         cx.execute("DELETE FROM meta WHERE key='rival_rule'")
-    HY.Hypotheses(app.state.hypotheses.hub)
+    HY.Hypotheses(app.state.hypotheses.hub, start=True)
     assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["status"] != "survived"
     with app.state.store.ro() as cx:
         assert cx.execute("SELECT value FROM meta WHERE key='rival_rule'").fetchone()["value"] == HY.RIVAL_RULE
@@ -700,7 +700,7 @@ def test_a_head_decided_idea_gets_its_gates_worked_out_again(board):
         cx.execute("UPDATE hypotheses SET decided_by='kobby', status='survived', gates=? WHERE id=?",
                    (json.dumps({"rival": {"state": "pass", "says": "old"}}), h["id"]))
         cx.execute("UPDATE meta SET value='2' WHERE key='rival_rule'")           # a hub that already ran the last rule
-    HY.Hypotheses(app.state.hypotheses.hub)
+    HY.Hypotheses(app.state.hypotheses.hub, start=True)
     x = _hyp(c, kobby, h)
     assert x["status"] == "survived" and x["gates"]["rival"]["state"] != "pass"   # the head's call stands; the snapshot is new
 
