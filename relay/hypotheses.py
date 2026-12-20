@@ -108,6 +108,7 @@ SEEN_MAX = 5                 # papers the hub keeps from each of its own searche
 SEARCH_TIMEOUT = 8           # seconds the hub waits on one source for one of its own searches
 SEARCH_BUDGET = 45           # seconds for all of one answer's searches: any left after that are kept as not run
 PRIOR_MAX = 40               # answers kept for one hypothesis
+PRIOR_ROOM = 5               # open-task slots a lock's own paper check leaves free (ask_prior_on_lock)
 PRIOR_TASK = "Prior work for hypothesis {}:"   # how a prior-work task starts: the answer that closes it names the same one
 
 
@@ -174,8 +175,9 @@ def _direction(words: list) -> frozenset:
 
 
 def same_words(a: str, b: str) -> bool:
-    """The same sentence: the same words in the same order, whatever the capitals, punctuation or spacing."""
-    w = lambda x: re.findall(r"[a-z0-9]+", (x or "").lower())
+    """The same sentence, whatever its capitals, spacing or closing full stop. Nothing else is dropped: a sign, an
+    operator or a letter of another alphabet can change the claim ("> 80%" against "< 80%")."""
+    w = lambda x: " ".join((x or "").casefold().split()).rstrip(" .!;")
     return w(a) == w(b)
 
 
@@ -1331,7 +1333,7 @@ class Hypotheses:
         if refines:
             c.execute("UPDATE hypotheses SET from_idea=? WHERE id=?", (refines, hid))
         if test:
-            self.ask_prior_on_lock(c, hid, carried=superseded)
+            self.ask_prior_on_lock(c, hid)
         from . import record
         record.event(c, hid, lab["id"], None, "untested", me, None, now)
         if superseded:
@@ -2222,7 +2224,7 @@ class Hypotheses:
             t = self._give_prior(c, me, lab, r, to)
         return {"task": t["id"], "said": f"Asked {t['owner']}: has someone already shown this?"}
 
-    def _give_prior(self, c, me: str, lab, r, to: str, hold: Optional[str] = None):
+    def _give_prior(self, c, me: str, lab, r, to: str):
         """The question itself, as a task only prior_work answers."""
         hid = r["id"]
         what = (PRIOR_TASK.format(hid) + f" has someone already shown this? “{r['text']}”. Search the literature with several "
@@ -2230,44 +2232,52 @@ class Hypotheses:
                 f"(hypothesis {hid}): verdict shown if a paper already reports this result, close if close work exists but "
                 "not this result (both with the paper's arXiv id or DOI and its exact words), or none_found with the queries "
                 f"you ran (at least {QUERIES_MIN}; the hub runs each again itself). This task takes no other answer.")
-        t = self.hub.tasks.give(c, me, lab["id"], to, what[:2000], hold=hold)["task"]
+        t = self.hub.tasks.give(c, me, lab["id"], to, what[:2000])["task"]
         c.execute("UPDATE lab_tasks SET purpose='prior_work' WHERE id=?", (t["id"],))
         return t
 
-    def ask_prior_on_lock(self, c, hid: str, carried=None) -> Optional[int]:
+    def ask_prior_on_lock(self, c, hid: str) -> Optional[int]:
         """The rule: an idea whose test was just locked gets one paper check, asked by the hub, so nobody has to remember
-        to press "Has anyone shown this?". Skipped when the idea (or the version it replaces) already has a kept answer
-        or a question out. It goes to an agent of the lab, one other than the proposer when there is one, and waits for
-        the head's OK like any hand-off. Novelty stays beside the gates: the runs never wait for it. Never fails the lock."""
+        to press "Has anyone shown this?". The hub's own task, so it goes now, autopilot or not (loop.hold_for), to an
+        agent of the lab, one other than the proposer when there is one. Not asked when the idea already has an answer
+        or a question out; nor during a night (a night's limits are its own, and nothing ends a search it started);
+        nor when the lab is nearly full, so the lock's own work (its run) keeps room. Novelty stays beside the gates:
+        nothing waits for it. Never fails the lock."""
         c.execute("SAVEPOINT prior_ask")
         try:
-            r = self.row(c, hid)
-            ids = [hid] + ([carried["id"]] if carried is not None else [])
-            q = ",".join("?" * len(ids))
-            if c.execute(f"SELECT 1 FROM prior_work WHERE hypothesis IN ({q})", ids).fetchone() or c.execute(
-                    "SELECT 1 FROM lab_tasks WHERE purpose='prior_work' AND status IN ('waiting','working') AND ("
-                    + " OR ".join("what LIKE ?" for _ in ids) + ")", [PRIOR_TASK.format(x) + "%" for x in ids]).fetchone():
-                c.execute("RELEASE prior_ask")
-                return None
-            lab = c.execute("SELECT * FROM labs WHERE id=?", (r["lab"],)).fetchone()
-            members = [m["handle"] for m in c.execute(
-                "SELECT m.handle FROM lab_members m JOIN agents a ON a.handle=m.handle AND a.role='agent' "
-                "WHERE m.lab=? AND m.role!='head' ORDER BY m.joined, m.rowid", (lab["id"],))]
-            if not members:
-                c.execute("RELEASE prior_ask")
-                return None
-            hosted = getattr(self.hub, "hosted", None)
-            alone = (lambda h: hosted.works_alone(c, h)) if hosted else (lambda h: True)
-            load = lambda h: c.execute("SELECT COUNT(*) FROM lab_tasks WHERE owner=? AND status IN ('waiting','working')", (h,)).fetchone()[0]
-            who = sorted(members, key=lambda h: (h == r["by"], not alone(h), load(h)))[0]
-            t = self._give_prior(c, self.hub.SYSTEM, lab, r, who, hold="handoff")
+            given = self._ask_prior_on_lock(c, hid)
             c.execute("RELEASE prior_ask")
-            return t["id"]
+            return given
         except Exception as e:
             c.execute("ROLLBACK TO prior_ask")
             c.execute("RELEASE prior_ask")
             print(f"[relay] couldn't ask for a paper check of {hid}: {e}", flush=True)
             return None
+
+    def _ask_prior_on_lock(self, c, hid: str) -> Optional[int]:
+        from .tasks import OPEN_MAX
+        r = self.row(c, hid)
+        if c.execute("SELECT 1 FROM prior_work WHERE hypothesis=?", (hid,)).fetchone() or c.execute(
+                "SELECT 1 FROM lab_tasks WHERE purpose='prior_work' AND status IN ('waiting','working') AND substr(what,1,?)=?",
+                (len(PRIOR_TASK.format(hid)), PRIOR_TASK.format(hid))).fetchone():
+            return None
+        lab = c.execute("SELECT * FROM labs WHERE id=?", (r["lab"],)).fetchone()
+        if c.execute("SELECT 1 FROM sqlite_master WHERE name='campaigns'").fetchone() and c.execute(
+                "SELECT 1 FROM campaigns WHERE lab=? AND status='running'", (lab["id"],)).fetchone():
+            return None
+        if c.execute("SELECT COUNT(*) FROM lab_tasks WHERE lab=? AND status IN ('waiting','working')",
+                     (lab["id"],)).fetchone()[0] > OPEN_MAX - PRIOR_ROOM:
+            return None
+        members = [m["handle"] for m in c.execute(
+            "SELECT m.handle FROM lab_members m JOIN agents a ON a.handle=m.handle AND a.role='agent' "
+            "WHERE m.lab=? AND m.role!='head' ORDER BY m.joined, m.rowid", (lab["id"],))]
+        if not members:
+            return None
+        hosted = getattr(self.hub, "hosted", None)
+        alone = (lambda h: hosted.works_alone(c, h)) if hosted else (lambda h: True)
+        load = lambda h: c.execute("SELECT COUNT(*) FROM lab_tasks WHERE owner=? AND status IN ('waiting','working')", (h,)).fetchone()[0]
+        who = sorted(members, key=lambda h: (h == r["by"], not alone(h), load(h)))[0]
+        return self._give_prior(c, self.hub.SYSTEM, lab, r, who)["id"]
 
     # ------------------------------------------------------------ changing an idea before it is evidence
     def _changeable(self, c, me: str, hid: str, doing: str):

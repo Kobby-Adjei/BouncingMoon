@@ -354,7 +354,9 @@ def test_a_predicted_gain_is_logged_beside_the_measured_one_and_never_moves_the_
 def test_the_same_idea_with_other_capitals_or_a_full_stop_is_the_same_idea(board):
     c, app, kobby, labx = board
     a = hyp(c, kobby, labx, "Pythia reading real qwen states beats a random reader, on unseen passages.")
-    r = c.post(f"/labs/{labx['id']}/hypotheses", headers=H(kobby), json={"text": "pythia reading real qwen states beats a random reader on unseen passages"})
+    r = c.post(f"/labs/{labx['id']}/hypotheses", headers=H(kobby), json={"text": "pythia reading real qwen states beats a random reader, on unseen passages"})
     assert r.status_code == 400 and a["id"] in r.json()["detail"], r.text
-    assert HY.same_words("A, b.", "a b") and not HY.same_words("a b", "b a")
+    assert HY.same_words("A, b.", "a, B") and not HY.same_words("a b", "b a")
+    assert not HY.same_words("Accuracy > 80%", "Accuracy < 80%") and not HY.same_words("+5 points", "-5 points")
+    assert not HY.same_words("α helps", "β helps")
 
