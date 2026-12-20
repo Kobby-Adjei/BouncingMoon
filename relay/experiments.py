@@ -1227,7 +1227,7 @@ class Experiments:
                 # none), a variant counts only when linked (lineage.py), and a check's or a chain question's runs never count
                 for hid in (ideas.covering(c, lab, body.code) if ideas and hy and not parent and self._covered_ok(c, me, lab, task) else []):
                     try:
-                        hy.link_run(c, me, lab, hid, eid)
+                        hy.link_run(c, me, lab, hid, eid, how="covering")
                         counts_for.append(hid)
                     except Exception as e:
                         if type(e).__name__ != "HypothesisError":
@@ -1322,6 +1322,17 @@ class Experiments:
                                                    (lab["id"], me)).fetchall())
         t = c.execute("SELECT * FROM lab_tasks WHERE id=?", (task,)).fetchone()
         return bool(t) and t["lab"] == lab["id"] and plain(t)
+
+    @staticmethod
+    def _plain_then(c, t) -> bool:
+        """Task t was an agent's plain work as it stood when it was given (a run proposed under it then, judged since: the
+        one-time backfill, hypotheses.backfill_cited_runs): work, not a check, no purpose, nothing it came from a check or
+        other kind, and not given for a question of the chain (chain.given_for_question, by lineage, not by today's
+        Chain.task_set, which a plain task joins when its answer closes the notebook's question)."""
+        from .chain import came_from, given_for_question
+        if t["kind"] != "work" or t["checks"] or ("purpose" in t.keys() and t["purpose"]):
+            return False
+        return not any(u["kind"] != "work" or u["checks"] for u in came_from(c, t)) and not given_for_question(c, t)
 
     @staticmethod
     def _exploring(c, lab) -> set:
