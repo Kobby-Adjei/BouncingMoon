@@ -7572,7 +7572,14 @@ function splitPoints(text) {
     return b.split(/\s+/).join(" ").trim(); });
   return out.every(Boolean) ? out : [];
 }
-// "4 points. Make each its own?": asked once, before anything is made, wherever a message with numbered points is sent
+// the Ask box's offer to split: how many points it would make, or 0. A new ask to an agent, never a reply, a question about
+// where things stand or a note for a person; and no more points than the hub splits (ideas.py POINTS_MAX). stray: it opens
+// with an @name that isn't a member (strayAt), so it goes nowhere, and never to the lead as drafts
+const SPLIT_MAX = 12;
+const splitOffer = (what, to, r, stray) => { if (stray || !to || r.status || r.answer || (NB.people[to] && NB.people[to].person)) return 0;
+  const n = splitPoints(what).length; return n >= 2 && n <= SPLIT_MAX ? n : 0; };
+// "4 points. Make each its own?": the idea composer asks it when Draft its test is pressed, since one idea can't hold several
+// claims. The Ask box offers it as it is typed instead (askBar), and its Send always sends
 const splitAsk = (n, split, one) => h("div", { class: "splitask", role: "group", "aria-label": "Split the message", "data-k": "split-ask" },
   h("span", { class: "dot", "aria-hidden": "true" }), h("span", { class: "t" }, h("b", { text: `${n} points.` }), " Make each its own?"),
   h("button", { class: "btn small primary", type: "button", "data-k": "split-yes", onclick: split }, `Split into ${n}`),
@@ -7613,13 +7620,16 @@ function memberBy(word) {
   return p ? p.handle : null;
 }
 // who it goes to: only an @name that opens the message, and is a member. An @ further on, in a code block or an indented
-// line is part of what is said, never a recipient
+// line is part of what is said, never a recipient. A colon or comma may follow the name ("@codexbot: 1) … 2) …")
 function mentioned(text) {
-  const t = String(text), head = t.replace(/^\s*\n/, ""), m = /^@([\w.-]+)(?=\s|$)/.exec(head);     // blank lines before it are fine
+  const t = String(text), head = t.replace(/^\s*\n/, ""), m = /^@([\w.-]+)(?:[:,]|(?=\s|$))/.exec(head);     // blank lines before it are fine
   const hd = m ? memberBy(m[1]) : null;
   if (hd) return { to: hd, what: head.slice(m[0].length).trim() };
   return { to: null, what: t.trim() };
 }
+// the @name that opens the message when it isn't a member (someone who left, a typo): Send says so, Split never offers
+// (an indented @member is code, said as it is: mentioned)
+const strayAt = (text, m) => { const x = !m.to && /^@([\w.-]+)/.exec(String(text).trim()); return x && !memberBy(x[1]) ? x[1] : null; };
 // the task the person pressed Reply or Answer on: its reply box is open on the cell, or they chose it here
 function pinnedAsk() {
   const want = ui.reply ? { cid: ui.reply.id, qid: ui.reply.ask } : askState.pin;
@@ -7661,7 +7671,6 @@ function askBar() {
   const toLine = h("span", { class: "askto", id: "ask-to", "aria-live": "polite" });
   const whoSlot = h("span", { class: "askwho-wrap" });
   const ideaLine = h("div", { class: "askidea", hidden: true });
-  const splitLine = h("div", { hidden: true });
   const send = h("button", { class: "btn small primary", type: "submit", "data-k": "ask-send" }, "Send");
   let sendLabel = "Send";
   const err = h("p", { class: "err", role: "alert" });
@@ -7699,11 +7708,6 @@ function askBar() {
     if (askState.report) return paintReport();
     // replying with @another agent first: the task goes to that agent with the words, whatever else waits
     const ags = agentsIn(), m = mentioned(ta.value), r = route(), hand = handTo(m.to), w = hand ? null : r.answer, to = m.to || r.thread || leadOf();
-    // the message was sent with numbered points: it waits on one choice, until it is changed
-    const sp = askState.split && askState.split.text === m.what && askState.split.to === to && !w && !hand ? askState.split : null;
-    if (!sp) askState.split = null;
-    splitLine.hidden = !sp;
-    fill(splitLine, sp ? splitAsk(sp.n, () => splitIt(sp), () => { askState.keepOne = sp.text; askState.split = null; go(); }) : null);
     askState.sig = `${w ? w.key : ""}|${r.skipped ? r.skipped.key : ""}`;
     askState.lock = m.what && w ? (askState.lock || w.key) : null;
     // the box turns blue, the same blue as Needs you, while what's typed answers someone waiting on you (who waits
@@ -7771,7 +7775,12 @@ function askBar() {
         onclick: (e) => menu(e.currentTarget, ags.map((p) => ({ face: p.handle, label: nm(p.handle), about: ROLE[p.role] ? ROLE[p.role].toLowerCase() : "", check: p.handle === to,
           run: () => { ta.value = `@${p.handle} ${mentioned(ta.value).what}`; fit(); keepAsk(); paint(); ta.focus({ preventScroll: true }); } }))) }, avatar(to, "sm"), h("span", { class: "askwho-name", text: nm(to) }));
       fill(whoSlot, toBtn);
+      // numbered points, as they're typed: "4 points · Split into 4" waits on the right of this line. Send still sends the
+      // message as one, as a chat app does; a suggestion never stands between Send and the agent
+      const pts = splitOffer(m.what, to, r, strayAt(ta.value, m));
       const extras = [
+        pts ? h("span", { class: "dim askor", "data-k": "split-ask" }, `${pts} points · `,
+          h("button", { class: "link", type: "button", "data-k": "split-yes", title: `Each point goes to ${nm(to)} as its own item. Send keeps it as one message.`, onclick: () => splitIt() }, `Split into ${pts}`)) : null,
         r.status ? h("span", { class: "dim asktxt", text: "With the Next step" }) : null,
         busy ? h("button", { class: "link asktxt", type: "button", "data-k": "ask-goto-reply", title: `${nm(to)} is working on “${busy.what}”: tell it something about that on its cell`, onclick: () => {       // what was typed goes with it
           const what = mentioned(ta.value).what; jump(busy.id);
@@ -7804,15 +7813,17 @@ function askBar() {
     measureAsk();
   }
   // typed: what was sent. Anything typed since, while it went, stays as it is, with where it goes
-  const sent = (typed) => { if (typed !== undefined && ta.value !== typed) { keepAsk(); return; } ta.value = ""; fit(); askState.asNew = null; askState.pin = null; askState.lock = null; askState.closedOk = null; askState.split = null; askState.keepOne = null; keepAsk(); };
+  const sent = (typed) => { if (typed !== undefined && ta.value !== typed) { keepAsk(); return; } ta.value = ""; fit(); askState.asNew = null; askState.pin = null; askState.lock = null; askState.closedOk = null; keepAsk(); };
   // Split into N: each point goes to the agent as its own (ideas.py split): a claim becomes an idea with its own test, an
   // instruction a task. One task per point; the points are read here and by the hub, never by a model
-  async function splitIt(sp) {
+  async function splitIt() {
     if (send.disabled) return;
-    const lab = LAB; sending(true); err.textContent = "";
+    const r = route(), m = mentioned(ta.value), to = m.to || r.thread || leadOf();
+    if (handTo(m.to) || !splitOffer(m.what, to, r, strayAt(ta.value, m))) { paint(); return; }          // changed since the line was drawn: nothing to split now
+    const lab = LAB, typed = ta.value; sending(true); err.textContent = "";
     try {
-      const x = await api("POST", `/labs/${enc(lab)}/split`, { text: sp.text, to: sp.to });
-      if (LAB === lab) { sent(); askState.thread = { to: sp.to, at: Date.now() / 1000 }; paint(); await refresh(true);
+      const x = await api("POST", `/labs/${enc(lab)}/split`, { text: m.what, to });
+      if (LAB === lab) { sent(typed); askState.thread = { to, at: Date.now() / 1000 }; paint(); await refresh(true);
         showSent(x.drafts && x.drafts[0] ? x.drafts[0].id : null); done(send, `Split into ${x.points}`); }
     } catch (x) { err.textContent = x.message || "That didn't work."; }
     finally { sending(false); }
@@ -7839,8 +7850,8 @@ function askBar() {
     const r0 = route(), m = mentioned(ta.value), hand = handTo(m.to), w = hand ? null : r0.answer, to = m.to || r0.thread || leadOf();
     err.textContent = "";
     if (!m.what) { ta.focus(); return; }          // nothing typed: the cursor goes in the box, and nothing turns red
-    const named = /^@([\w.-]+)/.exec(ta.value.trim());      // @someone who left: say so, never send it to the lead instead
-    if (named && !m.to) { err.textContent = `${named[1]} isn't in this notebook any more.`; ta.focus(); return; }
+    const stray = strayAt(ta.value, m);          // @someone who left: say so, never send it to the lead instead
+    if (stray) { err.textContent = `${stray} isn't in this notebook any more.`; ta.focus(); return; }
     if (closedHold(w, askState.closedOk)) { paint(); err.textContent = `${nm(w.c.by)}'s question closed. Press Send as a note to send the task back, or Cancel.`; return; }
     if (hand) {                                // given to another agent with this note: the hub moves the task (talk.py)
       const lab = LAB, task = hand.task, typed = ta.value; sending(true);
@@ -7863,9 +7874,6 @@ function askBar() {
       return;
     }
     if (!to) { err.textContent = "Add an agent first: Agents, at the top."; return; }
-    // numbered points: before anything is made, one line asks whether each becomes its own
-    const pts = !r0.status && !(NB.people[to] && NB.people[to].person) ? splitPoints(m.what) : [];
-    if (pts.length >= 2 && askState.keepOne !== m.what) { askState.split = { text: m.what, n: pts.length, to }; paint(); return; }
     const lab = LAB, typed = ta.value; sending(true);
     try {
       // a short message, or one that reads like an answer: what is open in the notebook goes with it (the hub adds it);
@@ -7904,7 +7912,7 @@ function askBar() {
   // faces), under a hairline the place you type
   const lines = h("div", { class: "asklive", "data-k": "ask-live", role: "status", "aria-live": "polite", "aria-label": "Where things stand" });
   // one line over the box: where things stand on the left, where this goes and its other ways on the right
-  const form = h("form", { class: "askform", onsubmit: (e) => { e.preventDefault(); go(); } }, h("div", { class: "askhead" }, lines, h("div", { class: "askfoot" }, toLine)), ideaLine, splitLine, h("div", { class: "askrow" }, whoSlot, at, ta, send), err);
+  const form = h("form", { class: "askform", onsubmit: (e) => { e.preventDefault(); go(); } }, h("div", { class: "askhead" }, lines, h("div", { class: "askfoot" }, toLine)), ideaLine, h("div", { class: "askrow" }, whoSlot, at, ta, send), err);
   askNode = h("section", { class: "askbar", id: "c-ask", "aria-label": "Ask or tell an agent" }, h("div", { class: "gut" }), h("div", { class: "cbody" }, list, form));
   // typing: the lines fold to one, by a class only, so the box, its height and the caret never move
   const typing = () => askNode.classList.toggle("typing", document.activeElement === ta && !!ta.value.trim());

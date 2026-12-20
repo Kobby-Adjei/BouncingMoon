@@ -2,8 +2,8 @@
 
 After "Ask claudebob to change it", the draft shows claudebob redoing the test from the note until the redraft lands, then
 one line says what it changed (each part it moved gets a dotted blue line) or that it kept the test as it was, in its own
-words. A message with numbered points asks "4 points. Make each its own?" before anything is made; Split into 4 makes one
-item per point, each with the whole message as what the person asked.
+words. A message with numbered points offers "4 points · Split into 4" while it is typed; Split into 4 makes one item per
+point, each with the whole message as what the person asked, and Send sends it as one.
 """
 import os
 import socket
@@ -172,15 +172,14 @@ def test_a_redraft_says_what_it_changed_or_that_it_kept_it(served):
     assert not errors, errors
 
 
-def test_a_message_with_numbered_points_asks_first_then_makes_one_item_each(served):
+def test_a_message_with_numbered_points_offers_a_split_that_makes_one_item_each(served):
     b, port, c, tok, lab, changed, kept, redoing = served
     pg, errors = opened(b, port, tok["kobby"], lab)
     before = len([x for x in c.get(f"/labs/{lab['id']}/notebook", headers=H(tok["kobby"])).json()["cells"] if x["kind"] == "draft"])
     pg.fill('[data-k="ask-text"]', "@claudebob " + PUSHBACKS)
-    pg.press('[data-k="ask-text"]', "Enter")
-    pg.wait_for_selector('[data-k="split-ask"]')
-    assert pg.text_content('[data-k="split-ask"]').startswith("4 points. Make each its own?")
-    assert pg.text_content('[data-k="split-yes"]') == "Split into 4" and pg.text_content('[data-k="split-one"]') == "Keep as one"
+    pg.wait_for_selector('[data-k="split-ask"]')                         # offered as it is typed, before Send
+    assert pg.text_content('[data-k="split-ask"]') == "4 points · Split into 4"
+    assert pg.text_content('[data-k="split-yes"]') == "Split into 4"
     # nothing was made yet
     assert len([x for x in c.get(f"/labs/{lab['id']}/notebook", headers=H(tok["kobby"])).json()["cells"] if x["kind"] == "draft"]) == before
     shot(pg, "#c-ask", "split-ask")
@@ -219,11 +218,10 @@ def test_a_message_with_numbered_points_asks_first_then_makes_one_item_each(serv
     assert pg.evaluate("getComputedStyle(document.documentElement).overflow") == "hidden"
     pg.keyboard.press("Escape")
     until(pg, "!document.querySelector('dialog.sheet')")
-    # Keep as one: one task for the lead, never one idea that is the whole message
+    # Send: one task for the lead, never one idea that is the whole message
     pg.fill('[data-k="ask-text"]', "@claudebob " + PUSHBACKS.replace("Four pushbacks", "Again, four pushbacks"))
+    pg.wait_for_selector('[data-k="split-ask"]')
     pg.press('[data-k="ask-text"]', "Enter")
-    pg.wait_for_selector('[data-k="split-one"]')
-    pg.click('[data-k="split-one"]')
     until(pg, "document.querySelector('[data-k=\"ask-text\"]').value === ''")
     cells = c.get(f"/labs/{lab['id']}/notebook", headers=H(tok["kobby"])).json()["cells"]
     assert len([x for x in cells if x["kind"] == "task" and (x.get("what") or "").startswith("Again, four pushbacks")]) == 1
