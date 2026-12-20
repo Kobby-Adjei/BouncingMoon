@@ -413,6 +413,12 @@ class Tasks:
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN stopped_by TEXT")
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN stopped_at REAL")
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN stop_told INTEGER NOT NULL DEFAULT 0")
+            if "dropped_at" not in cols:              # when a task was dropped (every drop writes touched with it): what an agent
+                c.execute("ALTER TABLE lab_tasks ADD COLUMN dropped_at REAL")      # held open at a time (experiments._held)
+                c.execute("UPDATE lab_tasks SET dropped_at=touched WHERE status='dropped'")
+            c.execute("CREATE TRIGGER IF NOT EXISTS lab_task_dropped_at AFTER UPDATE OF status ON lab_tasks"
+                      " WHEN NEW.status='dropped' AND OLD.status!='dropped'"
+                      " BEGIN UPDATE lab_tasks SET dropped_at=COALESCE(NEW.touched, OLD.touched) WHERE id=NEW.id; END")
             from .loop import ensure as loop_ensure                              # held for the head's OK; a paused notebook (loop.py)
             loop_ensure(c)
             # a person's own run is read in its cell: the hidden "read its output" tasks older hubs gave people are closed
