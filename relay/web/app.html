@@ -1685,6 +1685,24 @@ a.askans { color: var(--ink2); text-decoration: none; } a.askans:hover { color: 
 .newq .optl { font-weight: 400; color: var(--ink2); }
 .notebook-start-actions { display: flex; flex-wrap: wrap; gap: 12px 24px; }
 .notebook-start-actions p { margin-top: 5px; }
+/* Start from your work: papers and your work side by side, on the same columns as the fields above; one drop line, a link
+   beside it, and what came in as rows (what it becomes, and ✕), never cards */
+.nwgrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 16px; }
+.nwgrid .nwwork { grid-column: span 2; }
+.nwrow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+.nwdrop { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 0 12px; border: 1px dashed var(--edge); border-radius: 4px; cursor: pointer; color: var(--ink2); font-size: 15px; }
+.nwdrop:hover, .nwdrop.over { border-color: var(--blue); background: var(--wash); }
+.nwdrop:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+.nwdrop b { font-weight: 400; color: var(--ink); }
+.nwdrop .link { margin-left: auto; }
+.nwlist { list-style: none; margin: 6px 0 0; padding: 0; border-top: 1px solid var(--line2); }
+.nwlist li { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto 7.5em 26px; align-items: center; gap: 8px; min-height: 34px; border-bottom: 1px solid var(--line2); font-size: 13.5px; }
+.nwlist .nwi { display: inline-flex; color: var(--ink2); }
+.nwlist .nwn { font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nwlist .nwto { display: inline-flex; align-items: center; gap: 6px; color: var(--ink2); }
+.nwlist .nwx { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border: 0; border-radius: 3px; background: none; color: var(--ink2); cursor: pointer; }
+.nwlist .nwx:hover { background: var(--hover); color: var(--ink); }
+@media (max-width: 760px) { .nwgrid, .nwrow { grid-template-columns: minmax(0, 1fr); } .nwgrid .nwwork { grid-column: auto; } }
 .team { margin: 22px 0 0 12px; }
 .team .tlabel { margin: 0 0 6px; font-size: 14px; font-weight: 600; }
 /* its table: those in first, the role as plain text that opens the role menu; the rest folded under "N more agents" */

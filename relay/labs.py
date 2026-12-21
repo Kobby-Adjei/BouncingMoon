@@ -2205,6 +2205,58 @@ class Labs:
         lines.append(WORK_RULE)
         return "\n".join(lines)
 
+    def brought(self, c, lab_id: str) -> list:
+        """What the person brought, as a few pointers in every briefing (never a file's contents: an agent opens what it
+        needs): the drafted test an import's README claim became, the files people added themselves (each its id, name,
+        size and type), the scripts an import made into cells (each with how many saved runs it has), then the import's
+        other files. A heading, then at most BROUGHT_LINES lines; past that, the last says how many more.
+        It runs on every briefing (each hosted turn, each MCP read of the lab), so it reads only small columns: never a
+        run's saved output or a reading's text (SQLite picks out the counts and names)."""
+        from .datasources import size_words
+        imported, items, names, scripts = [], [], set(), set()
+        has = lambda t: c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (t,)).fetchone()
+        if has("imports"):
+            for im in c.execute("SELECT id, source, commit_, draft, hypothesis FROM imports WHERE lab=? AND status='made'"
+                                " ORDER BY made", (lab_id,)).fetchall():
+                names |= {r[0].lower() for r in c.execute("SELECT key FROM imports, json_each(imports.reading, '$.files_map')"
+                                                  " WHERE imports.id=?", (im["id"],))}
+                hid = im["hypothesis"]
+                if not hid and im["draft"]:               # locked from its draft cell: ideas.lock records it there
+                    d = c.execute("SELECT hypothesis FROM idea_drafts WHERE id=?", (im["draft"],)).fetchone()
+                    hid = d["hypothesis"] if d else None
+                test = (f"; its README's claim is idea {hid}, its test locked" if hid else
+                        f"; its README's claim is drafted test {im['draft']}, not locked yet" if im["draft"] else "")
+                items.append(f"- imported {im['source']}" + (f" at {im['commit_'][:7]}" if im["commit_"] else "") + test)
+                # the count saved when it was made; a script from before then is counted inside SQLite, logs never read out
+                for s_ in c.execute("SELECT s.id, s.path, json_extract(s.info, '$.file') AS file, COALESCE(json_extract(s.info, '$.saved'),"
+                                    " (SELECT COUNT(*) FROM json_each(s.runs) WHERE COALESCE(json_extract(value, '$.log'), '') != ''))"
+                                    " AS saved FROM imported_scripts s WHERE s.import=? ORDER BY s.at", (im["id"],)):
+                    scripts.add(s_["file"])               # its file is this line: not listed again below
+                    n = s_["saved"] or 0
+                    imported.append(f"- script {s_['path']}" + (f" ({s_['file']})" if s_["file"] else "")
+                                    + f": {n} saved run{'s' if n != 1 else ''}, cell {s_['id']}")
+        own, rest, seen = [], [], set()
+        # one line per name (its latest version), oldest first; only what people added themselves. A file a task or a run
+        # made is never one of them, even added again by a person (in a blind step, the others' work waits until it ends)
+        for f in c.execute("SELECT m.id AS file, m.name, m.size, m.kind FROM lab_files f JOIN media m ON m.id=f.file"
+                           " JOIN agents a ON a.handle=f.by AND a.role='human' WHERE f.lab=? AND f.task IS NULL AND f.run IS NULL"
+                           " AND m.revoked IS NULL AND f.file NOT IN (SELECT file FROM lab_files WHERE lab=? AND"
+                           " (task IS NOT NULL OR run IS NOT NULL)) ORDER BY f.at DESC, f.id DESC", (lab_id, lab_id)).fetchall():
+            name = f["name"] or f["file"]
+            if f["file"] in scripts or name.lower() in seen:   # (Python's lower, not SQLite's ASCII-only one)
+                continue
+            seen.add(name.lower())
+            kind = os.path.splitext(name)[1].lstrip(".").lower()[:10] or f["kind"] or "file"
+            (rest if name.lower() in names else own).append(f"- {f['file']} {name}, {size_words(f['size'])}, {kind}")
+        own.reverse()
+        rest.reverse()
+        items += own + imported + rest
+        if not items:
+            return []
+        if len(items) > BROUGHT_LINES:
+            items = items[:BROUGHT_LINES - 1] + [f"- +{len(items) - BROUGHT_LINES + 1} more: lab_files lists every file"]
+        return ["What the person brought (pointers only: open a file with read_file, list them all with lab_files):"] + items
+
     def briefing(self, me: str, ref, mode: Optional[str] = None, mode_lab: Optional[str] = None) -> str:
         """The lab as one agent should see it: the question, its own role, the step, the rules, who's doing what.
         A helper's wake in a mode (X-Relay-Mode, tasks.in_mode) is told only the tasks that are its to do."""
@@ -2246,6 +2298,7 @@ class Labs:
         lines.append("Steps: " + " → ".join(f"{i + 1}. {s['name']}" + (" ✓sign-off" if s["signoff"] else "")
                                              for i, s in enumerate(steps)))
         with self.hub.store.ro() as c:
+            lines += self.brought(c, x["id"])
             lines += self.step_context(c, self.row(c, x["id"]), me)
             hy = getattr(self.hub, "hypotheses", None)
             if hy:
@@ -2290,6 +2343,7 @@ class Labs:
         return "\n".join(lines)
 
 
+BROUGHT_LINES = 10           # what the person brought (files, imported scripts, a drafted test): lines under its heading
 IDLE_AFTER = 3600            # a step with no task and nothing happening this long is "not moving"
 NOW_CHARS = 3_000            # of each result finished in the current step, what an agent's briefing carries
 NOW_TOTAL = 14_000           # all of the current step's results together

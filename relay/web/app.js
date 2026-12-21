@@ -1426,8 +1426,10 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden && ME
 addEventListener("online", () => { if (ME && LAB) refresh(); });
 addEventListener("offline", () => { changesOk = false; if (ME) offline(true, false); });
 
+let newScreenOff = null;                    // the New screen's window-wide drop listeners, taken off when it goes
 async function route() {
   if (!ME) return;
+  if (newScreenOff) newScreenOff();
   if (openMenu) openMenu.close();
   const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
   if (parts[0] === "new") return blank();
@@ -2624,22 +2626,25 @@ async function downloadFile(f, btn) {
   finally { if (btn) btn.disabled = false; }
 }
 // a file from this computer into the notebook: its bytes to the hub's store, then the notebook's file list
+async function putFile(file, id, progress) {
+  const art = await new Promise((ok, no) => {
+    const x = new XMLHttpRequest();
+    x.open("POST", `/artifacts?name=${enc(file.name || "file")}&mime=${enc(file.type || "application/octet-stream")}`);
+    x.setRequestHeader("Authorization", "Bearer " + KEY);
+    x.upload.onprogress = (e) => { if (progress && e.lengthComputable) progress(Math.round(100 * e.loaded / e.total)); };
+    x.onload = () => { let d = null; try { d = JSON.parse(x.responseText); } catch {}
+      if (x.status < 300 && d && d.id) ok(d.id); else no(new Error(x.status === 413 ? "Too big to upload" : x.status === 507 ? "The hub is full" : d && typeof d.detail === "string" ? d.detail : "Couldn't upload it")); };
+    x.onerror = () => no(new Error(navigator.onLine === false ? "You're offline" : "Couldn't upload it"));
+    x.send(file);
+  });
+  return api("POST", `/labs/${enc(id)}/files`, { artifact: art, name: file.name || "file" });
+}
 async function uploadFileObj(file, btn) {
   if (!file) return;
   const id = LAB, label = btn ? btn.textContent : "";
   if (btn) { btn.disabled = true; btn.textContent = "Uploading…"; }
   try {
-    const art = await new Promise((ok, no) => {
-      const x = new XMLHttpRequest();
-      x.open("POST", `/artifacts?name=${enc(file.name || "file")}&mime=${enc(file.type || "application/octet-stream")}`);
-      x.setRequestHeader("Authorization", "Bearer " + KEY);
-      x.upload.onprogress = (e) => { if (btn && e.lengthComputable) btn.textContent = `Uploading… ${Math.round(100 * e.loaded / e.total)}%`; };
-      x.onload = () => { let d = null; try { d = JSON.parse(x.responseText); } catch {}
-        if (x.status < 300 && d && d.id) ok(d.id); else no(new Error(x.status === 413 ? "Too big to upload" : x.status === 507 ? "The hub is full" : d && typeof d.detail === "string" ? d.detail : "Couldn't upload it")); };
-      x.onerror = () => no(new Error(navigator.onLine === false ? "You're offline" : "Couldn't upload it"));
-      x.send(file);
-    });
-    await api("POST", `/labs/${enc(id)}/files`, { artifact: art, name: file.name || "file" });
+    await putFile(file, id, (pc) => { if (btn) btn.textContent = `Uploading… ${pc}%`; });
     await loadFiles(id);
     if (btn) done(btn, "Added"); else toast(`Added ${file.name}`);
   } catch (x) { toast(x.message || "Couldn't upload it"); }
@@ -11005,7 +11010,7 @@ async function sendZip(file, into) {
 }
 function importSheet(into) {
   const lab = into && NB && LAB === into ? NB.lab : null;
-  const link = input({ placeholder: "https://huggingface.co/spaces/… or https://github.com/…", "aria-label": "A link to a Hugging Face Space or a GitHub repo", "data-k": "import-link", class: "field mono" });
+  const link = input({ placeholder: "https://huggingface.co/spaces/… or https://github.com/…", "aria-label": "A link to a Hugging Face Space, a GitHub repo or a Colab notebook kept on GitHub", "data-k": "import-link", class: "field mono" });
   const pick = h("input", { type: "file", accept: ".zip,.ipynb,application/zip", style: "display:none", "data-k": "import-file" });
   const chosen = h("p", { class: "hint", "data-k": "import-chosen" });
   const blue = h("p", { class: "need", role: "status", "data-k": "import-private" });
@@ -11041,24 +11046,33 @@ function importSheet(into) {
     } }).then((o) => { if (o && o.id) readingSheet(o); });
 }
 const size = (n) => n < 1024 ? `${n} bytes` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`;
-// Reading it: what came in and what each thing becomes, what was left out or taken out, and one recommended tap
-function readingSheet(o) {
+// Reading it: what came in and what each thing becomes, what was left out or taken out, and one recommended tap.
+// From the New screen (lab: its name, question, team, start: false), the tap makes the notebook and the New screen goes
+// on (its other files, then Start); the sheet's promise gives what was made, or null when it was closed without a tap.
+function readingSheet(o, lab, making) {
   const src = o.source || {}, rec = o.recommend || {}, into = o.into || "new";
+  // a make in flight when the sheet is closed (✕, Escape) still makes the notebook: the sheet's answer waits for it, so
+  // the New screen never stops while its notebook is being made (it would be left half done, and Start would make another)
+  let made = null, pending = null;
   const make = (rerun) => press(async () => {
-    const x = await api("POST", `/imports/${enc(o.id)}/make`, { rerun, into });
-    closeSheets(); go(`n/${x.lab}`);
-    if (x.error) toast(x.error);
+    pending = api("POST", `/imports/${enc(o.id)}/make`, { rerun, into, ...(lab || {}) });
+    if (making) making();
+    const x = await pending;
+    made = x; closeSheets();
+    if (!lab) { go(`n/${x.lab}`); if (x.error) toast(x.error); }
     return x.reruns && x.reruns.length ? `Imported. ${plural(x.reruns.length, "rerun")} started` : "Imported";
   });
   const t = o.test, f = t && t.fields;
   const tests = f ? h("p", { class: "itest" }, h("span", { class: "dim", text: "The test it locks, drafted from the README: " }), t.sentence,
     t.guessed && t.guessed.length ? h("span", { class: "dim", text: ` The ${listWords(t.guessed)} ${t.guessed.length === 1 ? "is a guess" : "are guesses"}: change ${t.guessed.length === 1 ? "it" : "them"} in the drafted test before locking.` }) : null) : null;
+  // from the New screen the tap makes the notebook (its agents start once everything is in): its words say so
+  const word = (t) => !lab || !t ? t : t === "Import only" || t === "Import" ? "Make the notebook" : t.replace(/^Import and /, "Make it and ").replace(/^Import it\b/, "Make the notebook");
   const recBox = h("div", { class: "irec" + (rec.blue ? " blue" : ""), "data-k": "import-recommend" },
-    h("p", { class: rec.blue ? "need ilab" : "ilab", text: rec.blue ? "Needs you" : "Recommended" }), h("h3", { class: "ih2", text: rec.title }),
+    h("p", { class: rec.blue ? "need ilab" : "ilab", text: rec.blue ? "Needs you" : "Recommended" }), h("h3", { class: "ih2", text: word(rec.title) }),
     h("p", { text: rec.says }), rec.action === "claim" ? tests : null,
     h("div", { class: "row" }, h("button", { class: "btn primary", type: "button", "data-k": "import-yes", onclick: make(["claim", "fit"].includes(rec.action) ? rec.action : "none") },
-      rec.yes, rec.minutes ? h("span", { class: "bq", text: ` · ${rec.minutes} min` }) : null),
-      rec.alt ? h("button", { class: "btn", type: "button", "data-k": "import-only", onclick: make("none") }, rec.alt) : null,
+      word(rec.yes), rec.minutes ? h("span", { class: "bq", text: ` · ${rec.minutes} min` }) : null),
+      rec.alt ? h("button", { class: "btn", type: "button", "data-k": "import-only", onclick: make("none") }, word(rec.alt)) : null,
       rec.all ? h("button", { class: "btn", type: "button", "data-k": "import-all", onclick: make("all") }, `Rerun all ${rec.all.n}`, h("span", { class: "bq", text: ` · ${rec.all.minutes} min` })) : null));
   const found = h("div", { class: "tablewrap" }, h("table", { class: "t ifound" }, h("thead", null, h("tr", null, ...["Found", "Becomes", "Detail"].map((x) => h("th", { scope: "col", text: x })))),
     ...(o.found || []).map((g) => h("tbody", null, h("tr", { class: "igrp" }, h("th", { scope: "rowgroup", colspan: "3" }, g.group, h("span", { class: "dim", text: ` ${g.rows.length + (g.more || 0)}` }))),
@@ -11085,9 +11099,10 @@ function readingSheet(o) {
       h("span", null, ICON.lock(), " Keys and tokens always taken out"), h("span", { class: "mono dim", style: "margin-left:auto", text: `${plural((o.found || []).reduce((n, g) => n + g.rows.length + (g.more || 0), 0), "file")} · ${size(o.bytes || 0)}` })));
   const claim = o.claim ? h("div", { class: "iside" }, h("h3", { class: "ih3", text: "The README's claim" }), h("blockquote", { class: "iquote", text: `“${o.claim.text}”` }),
     h("p", { class: "hint", text: `README.md, line ${o.claim.line}.${o.claim.word ? ` It calls it “${o.claim.word.word}”.` : ""} The hub hasn't checked it.` })) : null;
-  return sheet({ title: "Import work", full: true, pinned: true, yes: null, no: "Cancel",
+  return sheet({ title: lab ? "Your work" : "Import work", full: true, pinned: true, yes: null, no: "Cancel",
     body: [head, recBox, h("div", { class: "icols" }, h("div", null, h("h3", { class: "ih3", text: "What it found" }), found),
-      h("div", null, claim, side("Couldn't place", unplaced), side("Taken out", taken), time))] });
+      h("div", null, claim, side("Couldn't place", unplaced), side("Taken out", taken), time))] })
+    .then(() => pending ? pending.then((x) => x, () => made) : made);
 }
 const LICENCE_NOTE = "Only you see this notebook: the imported work has no licence. Share stays off until it has one.";
 function licenceSheet(c) {
@@ -11635,6 +11650,33 @@ function blank() {
   paper.addEventListener("input", () => { onlyRow.hidden = !paper.value.trim(); });
   const people = input({ maxlength: "600", autocapitalize: "off", "aria-label": "Invite people: their emails", placeholder: "ama@lab.org, kofi@lab.org", "data-k": "new-invite" });
   const opt = (label, el) => h("div", null, h("label", { class: "lab", for: el.id }, label, h("span", { class: "optl", text: " optional" })), el);
+  // your work, to start from: a link, or files dropped or chosen. A link, a ZIP or a .ipynb is read first (the Reading
+  // sheet: you see what it holds before anything is made); other files go in as they are. Its agents start once all of it is in
+  const READS = /\.(zip|ipynb)$/i, LINKY = /^(?:https?:\/\/)?(?:www\.)?(?:github\.com|huggingface\.co|hf\.co|colab\.research\.google\.com)(?:\/|$)/i;
+  const workLink = input({ autocapitalize: "off", "aria-label": "A link to your work: GitHub, Hugging Face or Colab", placeholder: "or a GitHub, Hugging Face or Colab link", "data-k": "new-work-link" });
+  const workPick = h("input", { type: "file", multiple: true, style: "display:none", "data-k": "new-work-file" });
+  const workErr = h("p", { id: `${workLink.id}-error`, class: "err", role: "alert", "data-k": "work-err" });
+  const workList = h("ul", { class: "nwlist", "data-k": "new-work-list", hidden: true });
+  let work = [];
+  // the one thing read first: a link that works, else the first ZIP or .ipynb (another one goes in as a file)
+  const importOf = () => { const url = workLink.value.trim(), f = work.find((x) => READS.test(x.name)); return url && LINKY.test(url) ? { url } : f ? { file: f } : null; };
+  const drawWork = () => {
+    const imp = importOf();
+    fill(workList, ...work.map((f) => { const reads = !!(imp && imp.file === f);
+      return h("li", null, h("span", { class: "nwi", "aria-hidden": "true" }, fileTypeIcon(f.name)), h("span", { class: "nwn", title: f.name, text: f.name }),
+        h("span", { class: "dim", text: size(f.size) }),
+        h("span", { class: "nwto", title: reads ? "You see what it holds before anything is made" : "Added to the notebook as it is" }, reads ? IMPORTED() : ICON.files(), reads ? "Read first" : "File"),
+        h("button", { class: "nwx", type: "button", title: "Remove", "aria-label": `Remove ${f.name}`, onclick: () => { work = work.filter((x) => x !== f); drawWork(); validate(false); } }, IC.x())); }));
+    workList.hidden = !work.length;
+  };
+  const addWork = (files) => { for (const f of files || []) if (!work.some((x) => x.name === f.name && x.size === f.size)) work.push(f); workErr.textContent = ""; drawWork(); validate(false); };
+  workPick.addEventListener("change", () => { addWork(Array.from(workPick.files || [])); workPick.value = ""; });
+  const workDrop = h("div", { class: "nwdrop", tabindex: "0", role: "button", "data-k": "new-work-drop", "aria-label": "Drop files or a ZIP, or choose them",
+    onclick: () => workPick.click(), onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); workPick.click(); } } },
+    ICON.files(), h("b", { text: "Drop files or a ZIP" }), h("span", { class: "link", text: "Choose" }));
+  workLink.setAttribute("aria-describedby", workErr.id);
+  workLink.addEventListener("input", () => { workErr.textContent = ""; drawWork(); validate(workLink.hasAttribute("aria-invalid") ? workLink : false); });
+  workLink.addEventListener("blur", () => validate(workLink));
   // how the agents work: measure early (the default), or a reading-only review for a question only sources can settle
   const how = select([["", "Experiment first", "a short plan, a quick prior-work check, a pilot run, then the full test"],
     ["ready_standard", "Standard review", "reading only: for a question only sources can settle"]], "", { id: `f${++uid}`, "aria-label": "How the agents work", preferAbove: true });
@@ -11657,13 +11699,17 @@ function blank() {
   const validate = (showErrors) => {
     const paps = paperValues(), emails = listValues(people.value), badPaper = paps.find((x) => !paperShape(x));
     const badEmail = emails.find((x) => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x));
+    const url = workLink.value.trim(), badLink = url && !LINKY.test(url);
     const why = paps.length > 10 ? `Up to 10 papers at the start (${paps.length} given). Add more once it's open.`
       : badPaper ? `“${short(badPaper, 60)}” doesn't look like an arXiv ID or link.` : "";
     if (showErrors === paper || (showErrors && paper.hasAttribute("aria-invalid"))) fieldIssue(paper, paperErr, why);
     if (showErrors === people || (showErrors && people.hasAttribute("aria-invalid"))) fieldIssue(people, emailErr, badEmail ? `“${short(badEmail, 60)}” doesn't look like an email address.` : "");
-    const present = q.value.trim().length >= 3 || paps.length > 0, valid = present && !why && !badEmail;
+    if (showErrors === workLink || (showErrors && workLink.hasAttribute("aria-invalid"))) fieldIssue(workLink, workErr, badLink ? "Paste a GitHub, Hugging Face or Colab link." : "");
+    const present = q.value.trim().length >= 3 || paps.length > 0 || !!importOf(), valid = present && !why && !badEmail && !badLink;
     btn.disabled = startBtn.disabled = laterBtn.disabled = submitting || !valid;
-    setupHint.textContent = !present ? "Enter a question or add a paper to continue." : !valid ? "Check the paper links and email addresses above." : "";
+    if (!submitting) setupHint.textContent = !present ? (work.length ? "Enter a question for your files to continue." : "Enter a question, or add a paper or your work, to continue.")
+      : !valid ? "Check the links and email addresses above." : "";
+    startSays.textContent = url || work.length ? "Agents start once your work is in." : "Agents can start work right away.";
     return valid;
   };
   const movePaper = () => { const v = q.value.trim(); if (paperShape(v) && !paper.value.trim()) { paper.value = v; q.value = ""; grow(q); validate(paper); onlyRow.hidden = false; } };
@@ -11671,8 +11717,9 @@ function blank() {
   const submit = async (now = true) => {
     if (btn.disabled) return;
     movePaper();
-    if (!validate(paper) || !validate(people)) return;
+    if (!validate(paper) || !validate(people) || !validate(workLink)) return;
     const given = q.value.trim(), paps = paperValues(), pap = paps.length > 0, emails = listValues(people.value);
+    const imp = importOf(), plain = work.filter((f) => !(imp && imp.file === f));
     submitting = true; btn.disabled = startBtn.disabled = laterBtn.disabled = true; err.textContent = paperErr.textContent = ""; mark.textContent = "[*]"; mark.className = "spin";
     const pressed = now ? startBtn : laterBtn, was = pressed.textContent;
     const busy = (t) => { pressed.textContent = setupHint.textContent = t; pressed.setAttribute("aria-busy", "true"); };     // said aloud too
@@ -11681,38 +11728,62 @@ function blank() {
     let lab = null;
     const warn = [];
     try {
-      // from a paper alone, the question is about the paper (editable once it's open)
-      const question = given.length >= 3 ? given : paps.length > 1 ? "What do these papers claim, and does it hold?" : "What does this paper claim, and does it hold?";
-      const name = naming.value.trim() || short(question.replace(/[?.!\s]+$/, ""), 72) || "Untitled";
-      lab = await api("POST", "/labs", { name, question, members: team ? team.members() : [], start: now && !pap,     // with papers: they open first; set up first: Start in it
-        ...(pap && only.checked ? { papers_only: true } : {}),
-        ...(how.value ? { method: how.value } : {}) });
+      // from a paper alone, the question is about the paper (editable once it's open); from work alone, its README's claim
+      const question = given.length >= 3 ? given : !pap ? "" : paps.length > 1 ? "What do these papers claim, and does it hold?" : "What does this paper claim, and does it hold?";
+      const name = naming.value.trim() || short(question.replace(/[?.!\s]+$/, ""), 72);
+      const setup = { members: team ? team.members() : [], ...(pap && only.checked ? { papers_only: true } : {}), ...(how.value ? { method: how.value } : {}) };
+      if (imp) {                              // read first: the notebook is made by the Reading sheet's tap, its agents waiting
+        busy("Reading your work…");
+        let o;
+        try { o = imp.file ? await sendZip(imp.file, null) : await api("POST", "/imports/read", { url: imp.url }); }
+        catch (x) { const d = x.data && x.data.detail; workErr.textContent = d && d.message ? d.message : x.message; (imp.file ? workDrop : workLink).focus(); undo(); return; }
+        const made = await readingSheet(o, { ...setup, ...(name ? { name } : {}), ...(question ? { question } : {}), start: false }, () => busy("Making the notebook…"));
+        if (!made) { undo(); return; }        // closed without a tap: nothing was made
+        lab = { id: made.lab };
+        if (made.error) warn.push(made.error);
+      } else {                                // with papers or files: they go in first; set up first: Start in it
+        // with papers, files, what would change your mind or people to invite: all of it goes in first, then Start
+        const later = pap || plain.length || wc.value.trim() || emails.length;
+        lab = await api("POST", "/labs", { name: name || "Untitled", question, start: now && !later, ...setup });
+      }
       if (pap) {
         const opened = [], bad = [];
         busy(paps.length > 1 ? `Opening ${paps.length} papers…` : "Opening the paper…");
         const got = await Promise.allSettled(paps.map((one) => api("POST", `/labs/${enc(lab.id)}/papers`, { arxiv: one })));     // together, in the order given
         got.forEach((g, i) => g.status === "fulfilled" ? opened.push(g.value) : bad.push(`${paps[i]}: ${g.reason.message}`));
-        if (!opened.length) {                   // none opened: no notebook without them; the form stays, the error under the field
+        if (!opened.length && !imp) {           // none opened: no notebook without them; the form stays, the error under the field
           try { await api("DELETE", `/labs/${enc(lab.id)}`); } catch {}
           paperErr.textContent = bad.join(" "); paper.focus(); undo(); return;
         }
         if (bad.length) warn.push(`Couldn't open ${bad.join("; ")}.`);
         await Promise.allSettled(opened.map((p) => api("POST", `/papers/${enc(p.id)}/dig`)));
         const p = opened[0];
-        if (given.length < 3 && opened.length === 1 && p.title) { try { await api("PUT", `/labs/${enc(lab.id)}`, { ...(naming.value.trim() ? {} : { name: short(p.title, 72) }), question: `What does “${p.title}” claim, and does it hold?` }); } catch {} }
-        if (now) { try { await api("POST", `/labs/${enc(lab.id)}/begin`); } catch {} }
+        if (given.length < 3 && !imp && opened.length === 1 && p.title) { try { await api("PUT", `/labs/${enc(lab.id)}`, { ...(naming.value.trim() ? {} : { name: short(p.title, 72) }), question: `What does “${p.title}” claim, and does it hold?` }); } catch {} }
+      }
+      if (plain.length) {                       // the other files, each into the notebook before its agents start
+        const failed = [];
+        for (const [i, f] of plain.entries()) {
+          const said = plain.length > 1 ? `Adding ${i + 1} of ${plain.length}…` : "Adding your file…";
+          busy(said);
+          try { await putFile(f, lab.id, (pc) => busy(`${said} ${pc}%`)); } catch (x) { failed.push(`${f.name} (${x.message})`); }
+        }
+        if (failed.length) warn.push(`Couldn't add ${failed.join(", ")}. Add ${failed.length === 1 ? "it" : "them"} from Files.`);
       }
       if (wc.value.trim()) { try { await api("PUT", `/labs/${enc(lab.id)}`, { would_change: wc.value.trim().replace(/^would change my mind:\s*/i, "") }); } catch {} }
       const missed = [];
-      for (const em of emails) { try { await api("POST", `/labs/${enc(lab.id)}/invites`, { email: em }); } catch (x) { missed.push(em); } }
+      let why = "";                             // imported work with no licence: nobody can be invited until it has one
+      for (const em of emails) { try { await api("POST", `/labs/${enc(lab.id)}/invites`, { email: em }); } catch (x) { missed.push(em); if (/licen[cs]e/i.test(x.message || "")) why = x.message; } }
+      // everything is in (its lead's first briefing has it all): now its agents start
+      if (now && (imp || pap || plain.length || wc.value.trim() || emails.length)) { try { await api("POST", `/labs/${enc(lab.id)}/begin`); } catch (x) { warn.push(`${x.message} Then press Start in the notebook.`); } }
       go(`n/${lab.id}`);
-      if (missed.length) warn.push(`Couldn't invite ${missed.join(", ")}. Try again from Share.`);
+      if (missed.length) warn.push(`Couldn't invite ${missed.join(", ")}. ${why || "Try again from Share."}`);
       if (warn.length) toast(warn.join(" "));            // said after the move, so it isn't lost with the form
       else if (emails.length) done(null, `Invited ${emails.length}`, true);
     } catch (x) { err.textContent = x.message; undo(); }
   };
   btn.addEventListener("click", () => submit());
   const startBtn = h("button", { class: "btn primary", type: "submit", "data-k": "start-btn" }, "Start notebook");
+  const startSays = h("p", { class: "hint", "data-k": "start-says", text: "Agents can start work right away." });
   const laterBtn = h("button", { class: "btn", type: "button", "data-k": "setup-btn", title: "Make it now; the agents wait until you press Start in it", onclick: () => submit(false) }, "Set up first");
   q.addEventListener("input", () => validate(false));
   for (const el of [paper, people]) {
@@ -11720,12 +11791,29 @@ function blank() {
     el.addEventListener("blur", () => validate(el));
   }
   validate(false);
+  // files dropped anywhere on the New screen are your work (never opened by the browser in place of the form); the
+  // listeners go with the screen
+  // a drop a sheet over it took (Import work's own drop zone) is that sheet's; the browser still never opens the file
+  const onDrag = (e) => { if (!workDrop.isConnected) return offDrag(); if (!carriesFiles(e)) return;
+    const elsewhere = e.defaultPrevented || !!(e.target && e.target.closest && e.target.closest("dialog[open]")) || !!document.querySelector("dialog[open]");
+    e.preventDefault();
+    if (elsewhere) { workDrop.classList.remove("over"); return; }
+    if (e.type === "drop") { workDrop.classList.remove("over"); if (!submitting) addWork(Array.from(e.dataTransfer.files || [])); }
+    else if (e.type === "dragleave") { if (!e.relatedTarget) workDrop.classList.remove("over"); }
+    else workDrop.classList.add("over"); };
+  const offDrag = () => { ["dragover", "dragleave", "drop"].forEach((t) => window.removeEventListener(t, onDrag)); if (newScreenOff === offDrag) newScreenOff = null; };
+  if (newScreenOff) newScreenOff();
+  ["dragover", "dragleave", "drop"].forEach((t) => window.addEventListener(t, onDrag));
+  newScreenOff = offDrag;
   const form = h("form", { class: "newq", onsubmit: (e) => { e.preventDefault(); submit(); }, onkeydown: (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey || e.shiftKey)) { e.preventDefault(); submit(); } } },
     h("label", { class: "lab qlab", for: q.id, text: "What do you want to find out?" }), q,
-    h("div", { class: "agrid" }, opt("Name", naming), opt("What would change your mind", wc), h("div", null, opt("Papers to start from", paper), onlyRow, paperErr), opt("How the agents work", how),
-      AUTH.mail ? h("div", null, opt("Invite people", people), emailErr) : null),
+    h("div", { class: "agrid" }, opt("Name", naming), opt("What would change your mind", wc), opt("How the agents work", how)),
+    h("div", { class: "nwgrid" }, h("div", null, opt("Papers to start from", paper), onlyRow, paperErr),
+      h("div", { class: "nwwork" }, h("label", { class: "lab", for: workLink.id }, "Start from your work", h("span", { class: "optl", text: " optional" })),
+        h("div", { class: "nwrow" }, workDrop, workLink), workPick, workErr, workList)),
+    AUTH.mail ? h("div", { class: "agrid" }, h("div", null, opt("Invite people", people), emailErr)) : null,
     h("div", { class: "notebook-start-actions" },
-      h("div", null, startBtn, h("p", { class: "hint", text: "Agents can start work right away." })),
+      h("div", null, startBtn, startSays),
       h("div", null, laterBtn, h("p", { class: "hint", text: "Agents wait while you set up the notebook." }))), setupHint);
   const hint = !mine.length ? "Start now and add an agent after, or add one first: Add agent, top right"
     : !mine.some(worksAlone) ? "These agents work when you open their app. An agent on your keys, or Claude Code or Codex, works on its own" : "The lead starts with a plan as soon as the notebook does";
