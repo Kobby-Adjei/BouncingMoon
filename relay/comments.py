@@ -77,6 +77,7 @@ class ThreadIn(BaseModel):
 
 class TextIn(BaseModel):
     text: str = Field(max_length=TEXT_MAX * 2)
+    ask: Optional[int] = None          # a reply: the agent's question it answers (a quick answer pressed in the thread)
 
 
 def _words(text: str) -> str:
@@ -167,10 +168,13 @@ class Comments:
 
     def _out(self, c, t, hidden: set) -> dict:
         talk = getattr(self.hub, "talk", None)
+        # an agent's answer from a task this person can't see yet (a blind step: the others' work in it) waits, as the task
+        # does in the notebook, until the step ends
+        held = lambda r: r["task"] in hidden and self.hub.person_of(c, r["by"]) != r["by"]
         cms = [{"id": r["id"], "by": r["by"], "at": r["at"], "edited": r["edited"], "task": r["task"],
                 "deleted": bool(r["deleted"]), "text": "" if r["deleted"] else r["text"],
                 "sent": [s for s in (r["sent"] or "").split(",") if s]}
-               for r in c.execute("SELECT * FROM comments WHERE thread=? ORDER BY id", (t["id"],))]
+               for r in c.execute("SELECT * FROM comments WHERE thread=? ORDER BY id", (t["id"],)) if not held(r)]
         if cms and all(x["deleted"] for x in cms):
             cms = []
         agents = []
@@ -190,7 +194,14 @@ class Comments:
         """For the notebook read: enough for the app to know when to read the comments again, and how many are open."""
         r = c.execute("SELECT COUNT(*) AS n, MAX(touched) AS t, SUM(resolved IS NULL) AS o FROM comment_threads WHERE lab=?",
                       (lab_id,)).fetchone()
-        return {"rev": f"{r['n'] or 0}:{r['t'] or 0}", "open": r["o"] or 0}
+        # what its tasks did since shows in a thread too: a question asked or answered (task_notes), a start or an end
+        k = c.execute("SELECT MAX(k.touched) AS t, (SELECT MAX(n.id) FROM task_notes n WHERE n.task IN (SELECT l2.task FROM comment_tasks l2"
+                      " JOIN comment_threads t2 ON t2.id=l2.thread WHERE t2.lab=?)) AS q, (SELECT COUNT(*) FROM task_notes n WHERE n.closed IS NOT NULL"
+                      " AND n.task IN (SELECT l3.task FROM comment_tasks l3 JOIN comment_threads t3 ON t3.id=l3.thread WHERE t3.lab=?)) AS x"
+                      " FROM comment_tasks l JOIN comment_threads t ON t.id=l.thread JOIN lab_tasks k ON k.id=l.task WHERE t.lab=?",
+                      (lab_id, lab_id, lab_id)).fetchone() if r["n"] else None
+        tail = f":{k['t'] or 0}:{k['q'] or 0}:{k['x'] or 0}" if k else ""
+        return {"rev": f"{r['n'] or 0}:{r['t'] or 0}{tail}", "open": r["o"] or 0}
 
     # ------------------------------------------------------------ writing
     def start(self, me: dict, lab_ref, body: ThreadIn) -> dict:
@@ -222,6 +233,10 @@ class Comments:
         text = _words(body.text)
         with self.hub.store.tx() as c:
             t, lab = self._thread_row(c, me, tid)
+            if body.ask is not None and not c.execute(
+                    "SELECT 1 FROM task_notes n JOIN comment_tasks l ON l.task=n.task WHERE n.id=? AND n.kind='ask' AND n.closed IS NULL AND l.thread=?",
+                    (int(body.ask), t["id"])).fetchone():
+                raise CommentError("That question was answered already, or isn't in this thread.")
             if c.execute("SELECT COUNT(*) FROM comments WHERE thread=?", (t["id"],)).fetchone()[0] >= REPLIES_MAX:
                 raise CommentError(f"This thread has {REPLIES_MAX} comments. Start a new one on the cell.")
             now = self.hub.now()
@@ -230,28 +245,35 @@ class Comments:
             # a reply on a resolved thread opens it again, as in Colab
             c.execute("UPDATE comment_threads SET touched=?, resolved=NULL, resolved_by=NULL WHERE id=?", (now, t["id"]))
             self.hub.lab_changed(c, lab["thread"])
-        said = self._reach(me, t["id"], cid, text)
+        said = self._reach(me, t["id"], cid, text, ask=body.ask)
         return {"thread": t["id"], "comment": cid, "said": said}
 
-    def _reach(self, me: dict, tid: int, cid: int, text: str) -> str:
+    def _reach(self, me: dict, tid: int, cid: int, text: str, ask: Optional[int] = None) -> str:
         """The comment's agents: the ones it @mentions, else those whose thread task is open or whose question waits.
-        Each gets it as work (talk.reply on its own task, or a new task); what happened, in words."""
+        Each gets it as work (talk.reply on its own task, or a new task); what happened, in words. ask: the question
+        this answers (a quick answer pressed in the thread): only that question, on its own task, gets it."""
         from .talk import TalkError
         from .tasks import TaskError
         hub, handle = self.hub, me["handle"]
+        talk = getattr(hub, "talk", None)
+        if ask is not None:                                 # exactly the question pressed, never another one
+            with hub.store.ro() as c:
+                q = c.execute("SELECT n.task, k.owner FROM task_notes n JOIN comment_tasks l ON l.task=n.task JOIN lab_tasks k ON k.id=n.task"
+                              " WHERE n.id=? AND n.kind='ask' AND l.thread=?", (int(ask), tid)).fetchone()
+            if not q:
+                raise CommentError("That question isn't in this thread.")
+            try:
+                words = talk.reply(handle, q["task"], text, ask=int(ask))["said"]
+            except TalkError as e:
+                raise CommentError(str(e)) from None
+            self._sent(cid, [q["owner"]], q["task"], tid)
+            return words
         with hub.store.ro() as c:
             t = c.execute("SELECT * FROM comment_threads WHERE id=?", (tid,)).fetchone()
             lab = hub.labs.row(c, t["lab"])
             agents = self._agents(c, lab)
             named = [h for h in mentions(text) if h in agents][:MENTIONS_MAX]
-            links = c.execute("SELECT l.*, k.status, k.owner FROM comment_tasks l JOIN lab_tasks k ON k.id=l.task WHERE l.thread=?",
-                              (tid,)).fetchall()
-            talk = getattr(hub, "talk", None)
-            live = {}                                       # agent: its thread task that takes a reply now
-            for k in sorted(links, key=lambda k: k["task"]):
-                asks = talk.asks_open(c, k["task"]) if talk and k["status"] in ("waiting", "working", "done") else []
-                if k["status"] in OPEN or asks:
-                    live[k["owner"]] = k["task"]
+            live = self._live(c, tid)
             if not named and not mentions(text):
                 named = list(live)
             own = self._task_of(t["cell"]) if t["cell"].startswith("t") else None
@@ -260,43 +282,78 @@ class Comments:
                 "SELECT by, text FROM comments WHERE thread=? AND id<? AND deleted IS NULL ORDER BY id DESC LIMIT 6", (tid, cid))][::-1]
         if not named:
             return "Comment added."
-        said, sent = [], []
+        said, sent, first = [], [], None
         quoted = f"On “{t['quote']}”: {text}" if t["quote"] else text
         for a in named:
-            task, opened, words = None, 0, None
+            task, words = None, None
             try:
                 if a in live:                               # its thread task is open: a note on it (or the answer it waits for)
                     task = live[a]
                     words = talk.reply(handle, task, text)["said"]
+                    with hub.store.tx() as c:               # its next result answers this
+                        self._link(c, tid, task, a, 0)
                 elif own_row is not None and own_row["owner"] == a and own_row["kind"] != "signoff":
                     task = own_row["id"]                    # its own cell: a reply on its task, as the cell's Reply does
                     got = talk.reply(handle, task, quoted)
                     task, words = got.get("task", task), got["said"]
+                    with hub.store.tx() as c:
+                        self._link(c, tid, task, a, 0)
             except (TalkError, TaskError) as e:
                 if a in live:                               # the open task said no: said plainly, nothing new is started
                     said.append(f"{a}: {e}")
                     continue
                 task = None                                 # its own task can't take a reply now: a new task instead
             if task is None:
+                again = None
                 try:
-                    with hub.store.tx() as c:
-                        task = self._give(c, handle, lab, a, t, quoted, earlier)
-                        opened, words = 1, f"Given to {a} as task {task}."
+                    with hub.store.tx() as c:               # one writer at a time (BEGIN IMMEDIATE): looked up, given and linked
+                        again = self._live(c, tid).get(a)   # as one, so two replies at once never give it two tasks
+                        if again is None:
+                            task = self._give(c, handle, lab, a, t, quoted, earlier)
+                            self._link(c, tid, task, a, 1)
+                            words = f"Given to {a} as task {task}."
                 except TaskError as e:
                     said.append(f"{a}: {e}")
                     continue
-            with hub.store.tx() as c:
-                c.execute("INSERT INTO comment_tasks(thread,task,agent,opened,waiting) VALUES (?,?,?,?,1) "
-                          "ON CONFLICT(thread,task) DO UPDATE SET waiting=1", (tid, task, a, opened))
-                if opened or not c.execute("SELECT task FROM comments WHERE id=?", (cid,)).fetchone()["task"]:
-                    c.execute("UPDATE comments SET task=? WHERE id=?", (task, cid))
+                if again is not None:                       # another reply gave it the task a moment ago: a note on that one
+                    task = again
+                    try:
+                        words = talk.reply(handle, task, text)["said"]
+                    except TalkError as e:
+                        said.append(f"{a}: {e}")
+                        continue
+                    with hub.store.tx() as c:
+                        self._link(c, tid, task, a, 0)
+            first = first or task
             sent.append(a)
             said.append(words)
         if sent:
-            with hub.store.tx() as c:
-                c.execute("UPDATE comments SET sent=? WHERE id=?", (",".join(sent), cid))
-                hub.lab_changed(c, lab["thread"])
+            self._sent(cid, sent, first, tid)
         return " ".join(s for s in said if s) or "Comment added."
+
+    def _live(self, c, tid: int) -> dict:
+        """agent: its task in this thread that takes a reply now (open, or its question waits)."""
+        talk = getattr(self.hub, "talk", None)
+        live = {}
+        for k in c.execute("SELECT l.task, k.status, k.owner FROM comment_tasks l JOIN lab_tasks k ON k.id=l.task WHERE l.thread=? ORDER BY l.task",
+                           (tid,)).fetchall():
+            asks = talk.asks_open(c, k["task"]) if talk and k["status"] in ("waiting", "working", "done") else []
+            if k["status"] in OPEN or asks:
+                live[k["owner"]] = k["task"]
+        return live
+
+    @staticmethod
+    def _link(c, tid: int, task: int, agent: str, opened: int) -> None:
+        c.execute("INSERT INTO comment_tasks(thread,task,agent,opened,waiting) VALUES (?,?,?,?,1) "
+                  "ON CONFLICT(thread,task) DO UPDATE SET waiting=1", (tid, task, agent, opened))
+
+    def _sent(self, cid: int, agents: list, task: Optional[int], tid: int) -> None:
+        with self.hub.store.tx() as c:
+            c.execute("UPDATE comments SET sent=?, task=COALESCE(task, ?) WHERE id=?", (",".join(agents), task, cid))
+            c.execute("UPDATE comment_tasks SET waiting=1 WHERE thread=? AND task=?", (tid, task))     # an answered question: its result again
+            lab = c.execute("SELECT l.thread FROM comment_threads t JOIN labs l ON l.id=t.lab WHERE t.id=?", (tid,)).fetchone()
+            if lab:
+                self.hub.lab_changed(c, lab["thread"])
 
     def _give(self, c, me: str, lab, agent: str, t, quoted: str, earlier: list) -> int:
         """A new task for an agent the comment mentions, with what it is about."""

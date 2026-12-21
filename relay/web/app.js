@@ -5678,7 +5678,7 @@ function cmThread(t) {
   const asks = t.resolved ? [] : t.agents.flatMap((a) => a.asks.map((q) => h("div", { class: "cmask", "data-k": "cm-ask-" + q.id },
     h("p", null, h("b", { text: `${nm(a.agent)} asks` }), " ", q.text),
     q.options.length ? h("div", { class: "row" }, ...q.options.map((o) => h("button", { class: "btn small", type: "button", onclick: press(async () => {
-      const r = await api("POST", `/comment-threads/${t.id}/replies`, { text: o }); loadComments(LAB, true); return r.said; }) }, o))) : null)));
+      const r = await api("POST", `/comment-threads/${t.id}/replies`, { text: o, ask: q.id }); loadComments(LAB, true); return r.said; }) }, o))) : null)));     // exactly this question
   return h("article", { class: "cmthread" + (t.resolved ? " resolved" : "") + (ui.cm && ui.cm.cell === t.cell ? " here" : ""), "data-k": "cm-thread-" + t.id },
     h("div", { class: "cmtop" }, h("a", { class: "cmwhere", href: "#c-" + t.cell, onclick: (e) => { e.preventDefault(); jump(t.cell); }, text: cmWhere(t.cell) }),
       h("span", { class: "grow" }), folks.length > 2 ? h("span", { class: "cmfaces", title: folks.map(nm).join(", ") }, ...folks.slice(0, 3).map((f) => avatar(f, "xs")), folks.length > 3 ? h("span", { class: "dim", text: `+${folks.length - 3}` }) : null) : null,
