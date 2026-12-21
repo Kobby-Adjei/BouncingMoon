@@ -1851,6 +1851,7 @@ def test_color_hierarchy_keeps_content_above_attribution_and_structure():
     _, html = app_files()
     color = lambda sel: css_rule(html, sel)["color"]
     assert color(".say.other .intent") == "var(--ink)"
+    assert color(".say.handed > .sayline .intent") == "var(--ink)"                     # your words to an agent, in full ink
     assert color(".sayline") == "var(--ink2)"                       # the lead's own line on what it did stays grey
     assert color(".say.other .sayby") == "var(--ink2)"
     assert css_rule(html, ".say.handed > .outcome > .sayby")["color"] == "var(--ink2)"

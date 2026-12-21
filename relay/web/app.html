@@ -1180,6 +1180,7 @@ time.since { font-size: 13.5px; color: var(--ink3); white-space: nowrap; font-va
 .say.handed > .outcome > .av.busy, .say.handed > .outcome > .av.need, .say.handed > .outcome > .av.stuck, .say.handed > .outcome > .av.pause { color: var(--ink); box-shadow: none; }
 .say.other .sayby { color: var(--ink2); font-weight: 500; font-size: 13.5px; white-space: nowrap; }
 .say.other .intent { color: var(--ink); }
+.say.handed > .sayline .intent { color: var(--ink); }     /* the words someone gave the agent are content too: full ink */
 .outcome { margin: 4px 0 0; padding-left: 30px; font: 400 18px/1.45 var(--serif); color: var(--ink); max-width: 72ch; }
 .outcome.s-need, .outcome.s-fail, .outcome.s-work, .outcome.s-paused, .outcome.s-stopped, .outcome.held { display: flex; align-items: flex-start; gap: 6px; font: 400 15px/1.5 var(--sans); }
 .outcome:has(.heldup) { display: flex; align-items: flex-start; gap: 6px; font: 400 15px/1.5 var(--sans); }
