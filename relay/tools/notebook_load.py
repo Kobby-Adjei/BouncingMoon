@@ -157,6 +157,19 @@ def seed(data_dir, runs, other_runs, tasks_n, checks_n, experiments_n, datacheck
                                                                at, at, "acc", "new", "base", 1, at, 3))
             for n in rnd.sample(tasks, 3):
                 db.execute("UPDATE lab_tasks SET hypothesis=? WHERE id=?", (hid, n))
+        # ---- runs after the first locks, under plain work, that recorded the tests' metric and count toward nothing yet: the
+        # head's read asks of each whether it may count (ideas.to_count), through its task's lineage (chain.came_from) and
+        # what it recorded. Each of those asks once read every lab's tasks or numbers (Dec 21, lab_beddd498f4: 460 and 169
+        # of them in one read). Rows already here, so the read stays the size it was
+        free = [n for n in tasks if not db.execute("SELECT hypothesis FROM lab_tasks WHERE id=?", (n,)).fetchone()[0]]
+        for i in range(1, min(7, experiments_n)):            # proposed after the first test was locked, before the second
+            eid, n = f"ex_{i:010x}", free[i % len(free)]
+            db.execute("UPDATE lab_tasks SET kind='work' WHERE id=?", (n,))
+            db.execute("UPDATE experiments SET task=? WHERE id=?", (n, eid))
+            for s in range(1, 4):
+                for arm in ("new", "base"):
+                    db.execute("INSERT INTO metrics(lab,task,run,name,value,seed,arm,created) VALUES (?,?,?,?,?,?,?,?)",
+                               (lab["id"], n, eid, "acc", 70 + rnd.random() * 5, str(s), arm, t0 + i * 120 + 60))
         # ---- what the agents said about each step
         for n in tasks:
             db.execute("INSERT OR REPLACE INTO narration(lab,ref,by,say,outcome,said_at,outcome_at) VALUES (?,?,?,?,?,?,?)",

@@ -714,9 +714,12 @@ def names_in(code: str, output: str = "", rows: Optional[list] = None) -> tuple:
     return metrics[:20], arms[:20]
 
 
+@functools.lru_cache(maxsize=32)
 def _comments(code: str) -> str:
     """The code's comments, one per line, each starting with `#`: only what a person wrote about the code, never the code
-    itself (a keyword argument `code_loss=v` is no description of code_loss: Dec 19, lab_beddd498f4)."""
+    itself (a keyword argument `code_loss=v` is no description of code_loss: Dec 19, lab_beddd498f4). Kept for the last
+    few codes: a draft asks it once for each name its run prints, and tokenizing a long run's code each time was half of
+    a notebook read's drafts (Dec 21)."""
     import io
     import tokenize
     try:

@@ -1835,3 +1835,16 @@ def test_a_quote_opens_where_it_says_it():
     assert "api(\"GET\", `/tasks/${task}/claims`)" in js and '"In source"' in js
     assert "(k.kind === \"source\" || k.kind === \"run\") && k.quote" in js          # quotes from a run's output show too
     assert ".excerpt mark" in html
+
+
+def test_turning_the_read_only_link_on_or_off_shows_it_without_reading_the_notebook_again():
+    """POST /labs/{id}/share answers with the link: the sheet shows it from that answer and sets the notebook's one flag,
+    and reads neither the whole notebook nor the link again (Dec 21: on a big notebook each press waited 5 to 7 s on a
+    whole read before the link showed). Opening the sheet on a shared notebook still asks for its link."""
+    js, _ = app_files()
+    share = js[js.index("function shareSheet"):js.index("function stepsSheet")]
+    assert "refresh(" not in share
+    assert 'const x = await api("POST", `/labs/${enc(id)}/share`); turned(id, true, x && x.url);' in share
+    assert 'await api("DELETE", `/labs/${enc(id)}/share`); turned(id, false);' in share
+    assert "NB.lab.shared = on; paint(url);" in share and "let url = known || null;" in share
+    assert 'if (!url) try { url = (await api("GET", `/labs/${enc(LAB)}/share`)).url; } catch {}' in share

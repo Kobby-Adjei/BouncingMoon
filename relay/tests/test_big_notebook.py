@@ -19,7 +19,7 @@ from relay.hub import Store, create_app
 BENCH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools", "notebook_load.py")
 BUILD_MAX_MS = 3000          # generous: about 300 ms on a laptop, 10 s on the hub before (Dec 14)
 BODY_MAX = 4_000_000         # bytes of the list read, as JSON (18 MB before)
-BIG = ("code_runs", "lab_tasks", "experiments", "claims")
+BIG = ("code_runs", "lab_tasks", "experiments", "claims", "metrics")
 
 
 def bench():
@@ -148,12 +148,15 @@ def test_the_indexes_a_notebook_read_needs_are_there(big):
     with app.state.store.ro() as db:
         names = {r["name"] for r in db.execute("SELECT name FROM sqlite_master WHERE type='index'")}
     assert {"code_runs_by_lab", "code_reruns_by_run", "lab_tasks_by_hypothesis", "metrics_by_lab", "claims_by_task",
-            "experiments_by_task", "lab_tasks_by_checks"} <= names
+            "experiments_by_task", "lab_tasks_by_checks", "lab_tasks_by_moved_to", "metrics_by_run"} <= names
 
 
 def test_no_query_in_the_build_reads_a_whole_big_table(big, monkeypatch):
     """A missing index can't come back unseen: every statement the build runs is planned again here, and none may scan
-    code_runs, lab_tasks, experiments or claims (it must SEARCH them by an index)."""
+    code_runs, lab_tasks, experiments, claims or metrics (it must SEARCH them by an index). The head's read asks of each
+    run that may count toward a locked test where its task came from and what it recorded: on the hub those two asks read
+    every lab's tasks and numbers, hundreds of times a read (Dec 21, lab_beddd498f4: 0.7 s of a 1 s build here, 5 to 7 s
+    there)."""
     c, app, key, lab, me = big
     seen, real = [], Store._connect
 
