@@ -2620,7 +2620,7 @@ async function downloadFile(f, btn) {
   } catch (x) { toast(x.message || "Couldn't download it."); }
   finally { if (btn) btn.disabled = false; }
 }
-// a file from this computer into a notebook: its bytes to the hub's store, then the notebook's file list
+// a file from this computer into the notebook: its bytes to the hub's store, then the notebook's file list
 async function putFile(file, id, progress) {
   const art = await new Promise((ok, no) => {
     const x = new XMLHttpRequest();
