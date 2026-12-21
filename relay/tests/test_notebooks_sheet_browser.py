@@ -33,18 +33,35 @@ def _hub():
            "lower": made("we are to find issues and bugs in top 10 popular libraries like fffmpeg...",
                          "we are to find issues and bugs in top 10 popular libraries like fffmpeg, libpng and zlib", ["mycodex"]),
            "cut": made("Where do multimodal models break do their reported gains hold up when w...",
-                       "Where do multimodal models break do their reported gains hold up when we re-run them?", ["mycodex"])}
+                       "Where do multimodal models break do their reported gains hold up when we re-run them?", ["mycodex"]),
+           # same name, same members, same state, started within one minute: only their questions, or the second they
+           # were started, tell them apart
+           "expA": made("Experiment", "Does a warmup schedule change the final loss?", ["myclaudecode"]),
+           "expB": made("Experiment", "Does label smoothing help calibration?", ["myclaudecode"]),
+           "repA": made("Replicate", "Replicate", ["myclaudecode"]), "repB": made("Replicate", "Replicate", ["myclaudecode"]),
+           }
+    inv = c.post("/invites", headers=H(kob), json={"handle": "ama", "role": "human"}).json()
+    ama = c.post("/invites/claim", json={"code": inv["code"]}).json()["token"]
+    ids["stopped"] = c.post("/labs", headers=H(ama), json={"name": "Stopped run", "question": "Does the stopped run say so?", "members": [
+        {"handle": "mycodex", "role": "lead"}, {"handle": "kobby", "role": "member"}]}).json()["id"]      # ama's: kobby is in it
     t = c.post(f"/labs/{ids['asks']}/tasks", headers=H(kob), json={"to": "myclaudecode", "what": "Pick the layer."}).json()["task"]["id"]
     app.state.tasks.start("myclaudecode", t)
     app.state.talk.ask("myclaudecode", t, "Shrink layer 22 or layer 24?", options=["22", "24"])
     t2 = c.post(f"/labs/{ids['works']}/tasks", headers=H(kob), json={"to": "mycodex", "what": "Run the agent benchmark."}).json()["task"]["id"]
     app.state.tasks.start("mycodex", t2)
+    t3 = c.post(f"/labs/{ids['stopped']}/tasks", headers=H(ama), json={"to": "mycodex", "what": "Run the long one."}).json()["task"]["id"]
+    app.state.tasks.start("mycodex", t3)
+    assert c.put(f"/labs/{ids['stopped']}/paused", headers=H(ama), json={"paused": True}).status_code == 200   # Stop everything
     now = time.time()
     with app.state.store.tx() as db:
-        db.execute("INSERT INTO hypotheses(id, lab, text, by, status, created, updated) VALUES (?,?,?,?,?,?,?)",
-                   (uuid.uuid4().hex[:12], ids["held"], "Low rank helps", "myclaudecode", "survived", now, now))
+        for lid in (ids["held"], ids["stopped"]):
+            db.execute("INSERT INTO hypotheses(id, lab, text, by, status, created, updated) VALUES (?,?,?,?,?,?,?)",
+                       (uuid.uuid4().hex[:12], lid, "Low rank helps", "myclaudecode", "survived", now, now))
         for i, (k, lid) in enumerate(ids.items()):
             db.execute("UPDATE labs SET updated=?, created=? WHERE id=?", (now - 86400 * 5, now - 86400 * (6 + i), lid))
+        minute = (now - 86400 * 3) // 60 * 60
+        for k, sec in (("expA", 5), ("expB", 35), ("repA", 10), ("repB", 40)):
+            db.execute("UPDATE labs SET created=? WHERE id=?", (minute + sec, ids[k]))
         db.execute("UPDATE lab_tasks SET touched=? WHERE lab=?", (now - 600, ids["asks"]))
     app.state.needs.flush()
     return app, c, kob, ids, now
@@ -58,6 +75,76 @@ def test_the_notebooks_list_says_whats_working_what_held_and_when_it_was_last_ac
     assert abs(rows[ids["asks"]]["active"] - (now - 600)) < 2              # its last task touched, newer than its settings
     assert abs(rows[ids["quiet"]]["active"] - (now - 86400 * 5)) < 2       # nothing since: its last change
     assert {r["id"] for r in c.get("/labs?archived=1", headers=H(kob)).json()} == set(rows)
+
+
+def _person(c, kob, handle):
+    inv = c.post("/invites", headers=H(kob), json={"handle": handle, "role": "human"}).json()
+    return c.post("/invites/claim", json={"code": inv["code"]}).json()["token"]
+
+
+def _aged(app, lid, ago):
+    with app.state.store.tx() as db:
+        db.execute("UPDATE labs SET updated=?, created=? WHERE id=?", (ago, ago - 86400, lid))
+
+
+def test_a_private_note_and_a_blind_steps_work_stay_out_of_the_others_last_active():
+    """A note for one person is between the two of them, and in a blind step the others' notes and tasks wait: the list's
+    "last active" and "working" don't give their times away to anyone else."""
+    app = create_app(data_dir=tempfile.mkdtemp(), admin_token="adm", hosted_workers=False)
+    c = TestClient(app)
+    kob = c.post("/owner", headers=H("adm"), json={"handle": "kobby"}).json()["token"]
+    ama, zed = _person(c, kob, "ama"), _person(c, kob, "zed")
+    c.post("/agents", headers=H(kob), json={"handle": "mycodex"})
+    lid = c.post("/labs", headers=H(kob), json={"name": "Quiet", "question": "Does it hold?", "members": [
+        {"handle": "mycodex", "role": "lead"}, {"handle": "ama", "role": "member"}, {"handle": "zed", "role": "member"}]}).json()["id"]
+    old = time.time() - 86400 * 5
+    _aged(app, lid, old)
+    n = c.post(f"/labs/{lid}/notes", headers=H(kob), json={"text": "Just for you", "to": "ama"}).json()
+    active = lambda tok: next(r for r in c.get("/labs", headers=H(tok)).json() if r["id"] == lid)["active"]
+    assert abs(active(zed) - old) < 2                                    # zed can't see it, so nothing happened for him
+    assert active(ama) > old + 3600 and active(kob) > old + 3600         # the two it is between see it
+    assert c.delete(f"/labs/{lid}/notes/{n['id']}", headers=H(kob)).status_code == 200
+    assert abs(active(zed) - old) < 2                                    # nor does its removal show
+    # a blind step: the others' text cells and tasks in it wait, so their times and work wait too
+    with app.state.store.tx() as db:
+        db.execute("UPDATE labs SET steps=?, step=0 WHERE id=?",
+                   ('[{"name": "Search alone", "blind": true}, {"name": "Compare"}]', lid))
+    _aged(app, lid, old)
+    c.post(f"/labs/{lid}/notes", headers=H(ama), json={"text": "My lead: Liu 2024."})
+    t = c.post(f"/labs/{lid}/tasks", headers=H(kob), json={"to": "mycodex", "what": "Search."}).json()["task"]["id"]
+    app.state.tasks.start("mycodex", t)
+    row = lambda tok: next(r for r in c.get("/labs", headers=H(tok)).json() if r["id"] == lid)
+    assert abs(row(zed)["active"] - old) < 2 and row(zed)["working"] == 0
+    assert row(ama)["active"] > old + 3600
+    assert row(kob)["working"] == 1 and row(kob)["active"] > old + 3600       # the head sees everything
+
+
+def test_stopped_work_isnt_counted_as_working():
+    """Stop everything holds every agent task; their status stays "working" underneath, but nothing is being worked on."""
+    app = create_app(data_dir=tempfile.mkdtemp(), admin_token="adm", hosted_workers=False)
+    c = TestClient(app)
+    kob = c.post("/owner", headers=H("adm"), json={"handle": "kobby"}).json()["token"]
+    c.post("/agents", headers=H(kob), json={"handle": "mycodex"})
+    lid = c.post("/labs", headers=H(kob), json={"name": "Run", "question": "Q?", "members": [{"handle": "mycodex", "role": "lead"}]}).json()["id"]
+    t = c.post(f"/labs/{lid}/tasks", headers=H(kob), json={"to": "mycodex", "what": "Run it."}).json()["task"]["id"]
+    app.state.tasks.start("mycodex", t)
+    row = lambda: next(r for r in c.get("/labs", headers=H(kob)).json() if r["id"] == lid)
+    assert row()["working"] == 1
+    assert c.put(f"/labs/{lid}/paused", headers=H(kob), json={"paused": True}).status_code == 200
+    assert row()["paused"] and row()["working"] == 0
+
+
+def test_removing_a_text_cell_is_activity_too():
+    """Deleting the newest text cell doesn't send the notebook's last active time back to before it was written."""
+    app = create_app(data_dir=tempfile.mkdtemp(), admin_token="adm", hosted_workers=False)
+    c = TestClient(app)
+    kob = c.post("/owner", headers=H("adm"), json={"handle": "kobby"}).json()["token"]
+    lid = c.post("/labs", headers=H(kob), json={"name": "Old", "question": "Q?"}).json()["id"]
+    old = time.time() - 86400 * 30
+    _aged(app, lid, old)
+    n = c.post(f"/labs/{lid}/notes", headers=H(kob), json={"text": "A thought"}).json()
+    assert c.delete(f"/labs/{lid}/notes/{n['id']}", headers=H(kob)).status_code == 200
+    assert next(r for r in c.get("/labs", headers=H(kob)).json() if r["id"] == lid)["active"] > time.time() - 60
 
 
 def test_the_notebooks_sheet_fits_tells_same_names_apart_and_shows_state():
@@ -122,6 +209,12 @@ def test_the_notebooks_sheet_fits_tells_same_names_apart_and_shows_state():
                     st = pg.locator(f'[data-k="desk-{ids[k]}"] .desk-st')
                     assert st.inner_text().strip() == word and tone in st.get_attribute("class") and st.locator("svg").count() == 1
                 assert "Active 10 min ago" in metas["asks"] and "Started " in metas["quiet"]
+                row = lambda k: pg.locator(f'[data-k="desk-{ids[k]}"]')
+                for a, b2 in (("expA", "expB"), ("repA", "repB")):
+                    assert row(a).locator(".desk-st").inner_text() == row(b2).locator(".desk-st").inner_text()   # the same state
+                    assert row(a).inner_text() != row(b2).inner_text(), (vp, row(a).inner_text())             # still told apart
+                assert row("expA").locator(".desk-q").is_visible(), vp            # on a phone too, the question tells them apart
+                assert row("stopped").locator(".desk-st").inner_text().strip() == "Paused"   # not "Working now", not its idea
                 cur = pg.locator(f'[data-k="desk-{ids["works"]}"]')
                 assert cur.get_attribute("aria-current") == "true" and "Current" in cur.inner_text()
                 assert pg.locator('[data-k="desk-' + ids["asks"] + '"] .desk-faces .av').count() == 3

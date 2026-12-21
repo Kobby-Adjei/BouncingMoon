@@ -263,7 +263,7 @@ function day(t) {
   const d = new Date(t * 1000), now = new Date();
   return d.toDateString() === now.toDateString() ? hhmm(t) : fmt(undefined, { month: "short", day: "numeric" }).format(d);
 }
-const stamp = (t) => { const d = new Date(t * 1000); return fmt(undefined, { year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(d); };
+const stamp = (t, sec) => { const d = new Date(t * 1000); return fmt(undefined, { year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: sec ? "2-digit" : undefined }).format(d); };
 // how long something in Needs you has waited, in a word or two: now, 4 min, 2 h, yesterday, Dec 12. The exact time is its
 // title. Hours while it's the same day (or under six hours), then the day.
 function waited(t) {
@@ -10042,10 +10042,10 @@ async function openSheet() {
   const stateOf = (l, nNeed, nQuiet) => {
     if (l.archived) return ["Archived", "dim"];
     if (nNeed) return [nNeed === 1 ? "Needs you" : `${nNeed} need you`, "need", IC.need];
+    if (l.paused) return ["Paused", "dim"];      // Stop everything: said before any work or history, whatever it holds
     if (l.working) return ["Working now", "wk", IC.work];
     if (nQuiet) return [`Waiting from before · ${nQuiet}`, "dim", IC.wait];      // a notebook you left: grey, said, not counted
     if (l.held) return [l.held === 1 ? "An idea held up" : `${l.held} ideas held up`, "ok", IC.check];
-    if (l.paused) return ["Paused", "dim"];
     if (l.autopilot) return [`Autopilot${l.current ? " · " + l.current.name : ""}`, "dim"];      // running by itself: said, not coloured
     if (l.waiting) return ["Not started", "dim", IC.wait];
     const step = l.steps && l.steps.length ? `Step ${(l.step || 0) + 1} of ${l.steps.length}` : "";
@@ -10059,12 +10059,17 @@ async function openSheet() {
       .sort((a, b) => (need[b.id] ? 1 : 0) - (need[a.id] ? 1 : 0) || when(b) - when(a));
     if (!shown.length) return fill(list, h("p", { class: "dim", style: "padding:14px 4px", text: all.length ? "No notebook matches." : "No notebooks yet. Start one with New notebook." }));
     const titles = shown.map(deskTitle), twins = new Set(titles.filter((t, i) => titles.indexOf(t) !== i));
+    // same-named rows say when each was started: to the minute, to the second when that is the same, then a short id
+    const clash = (said) => said.map((s, i) => !!s && said.some((o, j) => j !== i && o === s && titles[j] === titles[i]));
+    let started = shown.map((l, i) => twins.has(titles[i]) && l.created ? `Started ${stamp(l.created)}` : "");
+    started = clash(started).map((c, i) => c ? `Started ${stamp(shown[i].created, true)}` : started[i]);
+    started = clash(started).map((c, i) => c ? `${started[i]} · ${String(shown[i].id).slice(-4)}` : started[i]);
     fill(list, shown.map((l, i) => {
       const open = () => { closeSheets(); go(`n/${l.id}`); };
       const [stText, stTone, mark] = stateOf(l, need[l.id], quiet[l.id]);
       const t = when(l), since = waited(t), folk = (l.members || []).map((m) => m.handle);
       const ask = l.question && !deskFromQuestion(l) ? l.question : "";
-      return h("button", { type: "button", class: "desk-row" + (l.id === LAB ? " cur" : "") + (l.archived ? " dim" : ""),
+      return h("button", { type: "button", class: "desk-row" + (l.id === LAB ? " cur" : "") + (l.archived ? " dim" : "") + (twins.has(titles[i]) ? " twin" : ""),
           "aria-current": l.id === LAB ? "true" : null, "data-k": "desk-" + l.id, title: l.question || l.name, onclick: open },
         h("span", { class: "desk-line" }, h("span", { class: "desk-title", text: titles[i] }), ask ? h("span", { class: "desk-q", text: ask }) : null),
         h("span", { class: "desk-meta" },
@@ -10074,7 +10079,7 @@ async function openSheet() {
           l.id === LAB ? h("span", { class: "desk-here", text: "Current" }) : null,
           t ? h("time", { class: "desk-time", datetime: new Date(t * 1000).toISOString(), title: `Last active ${stamp(t)}`,
             text: since === "now" ? "Active now" : /^\d/.test(since) ? `Active ${since} ago` : `Active ${since}` }) : null,
-          twins.has(titles[i]) && l.created ? h("span", { class: "desk-time", text: `Started ${stamp(l.created)}` }) : null,
+          started[i] ? h("span", { class: "desk-time", text: started[i] }) : null,
           l.head && l.head !== ME.handle ? h("span", { class: "desk-time", text: `Owned by ${nm(l.head)}` }) : null));
     }));
   };
