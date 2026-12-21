@@ -1116,6 +1116,9 @@ class Hypotheses:
             c.execute("CREATE INDEX IF NOT EXISTS lab_tasks_by_checks ON lab_tasks(checks)")    # checks of a task, quickly
             c.execute("CREATE INDEX IF NOT EXISTS lab_tasks_by_hypothesis ON lab_tasks(hypothesis)")   # an idea's tasks (out)
             c.execute("CREATE INDEX IF NOT EXISTS metrics_by_lab ON metrics(lab, run)")      # a notebook's numbers, and a verdict's runs
+            # one run's numbers, by its id alone (ideas.countable, hypotheses.py): metrics_by_lab can't serve a read without
+            # the lab, so each was a scan of every lab's numbers (Dec 21: 169 of them in one notebook read, 280 ms)
+            c.execute("CREATE INDEX IF NOT EXISTS metrics_by_run ON metrics(run, name, arm)")
             c.execute("CREATE TABLE IF NOT EXISTS hypothesis_runs(hypothesis TEXT NOT NULL, run TEXT NOT NULL, task INTEGER, "
                       "created REAL NOT NULL, how TEXT, PRIMARY KEY(hypothesis, run, task))")
             if "how" not in {r["name"] for r in c.execute("PRAGMA table_info(hypothesis_runs)")}:

@@ -97,6 +97,8 @@ const IC = {
   chevL: p16("M10 3.5L5.5 8l4.5 4.5"),
   send: p16("M2.5 8h9M8 4.2L11.8 8 8 11.8"),
   link: p16("M6.8 9.2a2.6 2.6 0 0 0 3.7 0l2-2a2.6 2.6 0 0 0-3.7-3.7l-.8.8", "M9.2 6.8a2.6 2.6 0 0 0-3.7 0l-2 2a2.6 2.6 0 0 0 3.7 3.7l.8-.8"),
+  // a chart's forms, in its ⋯ (showChart): one number, dots, bars, a line, a table
+  cf_number: () => CF_ICON.number(), cf_dots: () => CF_ICON.dots(), cf_bars: () => CF_ICON.bars(), cf_line: () => CF_ICON.line(), cf_table: () => CF_ICON.table(),
 };
 
 // ---- the theme: the system's by default, or the one picked in View › Theme (theme.js applies it before the first paint)
@@ -450,11 +452,12 @@ function menu(btn, items, opts) {
   for (const it of items) {
     if (it === "-") { box.append(h("hr")); continue; }
     if (it.head) { box.append(h("div", { class: "mhead" + (it.quiet ? " quiet" : ""), text: it.head })); continue; }
-    const lead = !slot ? null : h("span", { class: "ic", "aria-hidden": "true" }, it.face ? avatar(it.face, "sm") : it.check != null && row ? MOON(it.check) : it.check ? IC.check() : it.icon ? IC[it.icon]() : null);
+    const both = it.icon && it.check != null && !row;         // a mark and a tick: the mark on the left, the chosen one ticked on the right
+    const lead = !slot ? null : h("span", { class: "ic", "aria-hidden": "true" }, it.face ? avatar(it.face, "sm") : both ? IC[it.icon]() : it.check != null && row ? MOON(it.check) : it.check ? IC.check() : it.icon ? IC[it.icon]() : null);
     box.append(h("button", { class: it.danger ? "dangeritem" : null, type: "button", role: it.check != null ? "menuitemradio" : "menuitem", "aria-checked": it.check != null ? String(!!it.check) : null,
       "aria-haspopup": it.sub ? "menu" : null, disabled: !!it.off, title: it.title || null, onclick: () => { close(); if (it.sub) return menu(btn, it.sub(), opts); lastHit = { el: btn, at: Date.now() }; pressFrom = btn; try { it.run(); } finally { pressFrom = null; } } },
       h("span", { class: "ml" }, lead, h("span", { text: it.label })),
-      it.sub ? h("span", { class: "about", "aria-hidden": "true", text: "›" }) : it.aboutFace ? h("span", { class: "about face", title: it.about || null }, avatar(it.aboutFace, "sm"))
+      both ? h("span", { class: "about tick", "aria-hidden": "true" }, it.check ? IC.check() : null) : it.sub ? h("span", { class: "about", "aria-hidden": "true", text: "›" }) : it.aboutFace ? h("span", { class: "about face", title: it.about || null }, avatar(it.aboutFace, "sm"))
         : it.about ? h("span", { class: "about" + (it.need ? " need" : ""), text: it.about }) : null));
   }
   host.append(box);
@@ -5279,17 +5282,27 @@ function errLine(text, err) {
   const e = [...ls].reverse().find((l) => /^[\w.]*(Error|Exception|Interrupt|Exit)\b/.test(l)) || String(err || "").trim().split("\n")[0] || ls[ls.length - 1] || "";
   return short(e.replace(TMP_PATH, ""), 160);
 }
-// the hub's own charts of a run's METRIC lines (show.py run_charts): one per metric, the idea's metric first, drawn as an
-// agent's chart is. Two sit side by side under the table; the others wait behind one press, so the cell stays short
+// the hub's own charts of a run's METRIC lines (show.py run_charts): one per metric, the idea's metric first, each in the
+// form its numbers' shape picks (chartform.py). A metric that printed the same number every time is one line, no chart;
+// those come first, lined up. Two charts sit side by side under the table; the others wait behind one press, so the cell
+// stays short. A metric an experiment shares with its task's run cell is drawn there once, and linked to from here
 const CHARTS_SHOWN = 2;
 function runCharts(c) {
-  const all = c.charts || [];
-  if (!all.length) return null;
-  const k = "rcharts-" + c.id, open = ui.open.has(k), extra = all.length - CHARTS_SHOWN;
-  const box = h("div", { class: "runcharts", "data-k": k }, ...(open ? all : all.slice(0, CHARTS_SHOWN)).map((b) => h("div", { class: "sb sb-chartbox" }, showChart(b, { own: true }))));
+  const all = c.charts || [], key = (b) => `${c.ref}:${b.metric || b.title}`;
+  const flat = all.filter((b) => b.form && b.form.rule === "flat"), drawn = all.filter((b) => !flat.includes(b));
+  const k = "rcharts-" + c.id, open = ui.open.has(k), extra = drawn.length - CHARTS_SHOWN;
+  const elsewhere = (c.chart_in || []).length ? h("p", { class: "rcap cf-elsewhere", "data-k": "chart-in-" + c.id }, ...joined(uniq(c.chart_in.map((x) => x.ref)).map((ref) => {
+    const xs = c.chart_in.filter((x) => x.ref === ref), at = c.chart_in.find((x) => x.ref === ref).cell, n = (ui.nums && ui.nums.get(at)) || (ui.lastNums && ui.lastNums.get(at));
+    return h("span", null, xs.length === 1 && drawn.length + flat.length ? `The chart of ${xs[0].metric} is in the run ` : xs.length === 1 ? "Its chart is in the run " : "Its charts are in the run ",
+      runLink(ref, n ? `[${n}] ↓` : `${runLabel(ref)} ↓`));
+  }), " · ")) : null;
+  if (!all.length) return elsewhere ? { box: elsewhere, more: null } : null;
+  const box = h("div", { class: "runcharts", "data-k": k },
+    flat.length ? h("div", { class: "cf-flat" }, ...flat.map((b) => cfFlatRow(b, { own: true, key: key(b) }))) : null,
+    ...(open ? drawn : drawn.slice(0, CHARTS_SHOWN)).map((b) => showChart(b, { own: true, key: key(b) })));
   const more = extra > 0 ? h("button", { class: "link", type: "button", "data-k": k + "-more", "aria-expanded": String(open),
     onclick: () => { open ? ui.open.delete(k) : ui.open.add(k); draw(); } }, open ? "Fewer charts" : plural(extra, "more chart")) : null;
-  return { box, more };
+  return { box: elsewhere ? h("div", null, elsewhere, box) : box, more };
 }
 function runResult(c, { out, err, code, ok, word, failed }) {
   const n = c.narration, said = n && n.outcome_given ? n.outcome : null;
@@ -7311,7 +7324,7 @@ function showBlock(c, x, b, i) {
       h("span", { class: "sb-mvalue" }, h("b", { text: typeof b.value === "number" ? shownum(b.value) : b.value }), b.unit ? h("span", { class: "sb-unit", text: b.unit }) : null),
       d != null ? h("span", { class: "sb-delta " + good, text: `${d > 0 ? "+" : d < 0 ? "−" : "±"}${shownum(Math.abs(d))}${b.delta_label ? " " + b.delta_label : ""}` }) : null);
   }
-  if (b.type === "chart") return h("div", { class: "sb sb-chartbox" }, showChart(b));
+  if (b.type === "chart") return showChart(b, { key: `${x.id}:${i}` });
   if (b.type === "picture") return showPicture(b);
   if (b.type === "drawing") return showDrawing(b, x);
   if (b.type === "vote") return showVote(c, x, b);
@@ -7360,54 +7373,334 @@ function showChoices(c, x, b) {
       : !x.open ? h("p", { class: "dim", text: "Answered in words, or the task moved on." })
       : can ? h("p", { class: "dim", text: `Your press goes to ${nm(c.by)} as the answer to this task.` }) : null);
 }
-// a small chart from an agent's numbers: strip (dots per series), bar (one bar per x, side by side per series), line
+// ---- charts that pick their form. The hub reads the numbers' shape before anything is drawn (relay/chartform.py gives
+// each chart block its form: b.form) and the app draws that form here; the shared page draws the same (readonly.py).
+// Same in every value: one line, no chart. Arms with seeds: a dot per seed and a mean tick per arm, with two arms their
+// difference said and marked. One value per name: bars from 0, largest first, the names whole in their own column. An
+// ordered x: a line. Past 24 names: the table. The chart's ⋯ switches to any other form that fits (kept on this device);
+// the ⓘ says which rule picked it. Ink on paper: colour is for state only, so series differ by shape and lines by dashes
 const SERIES_INK = ["fill:var(--ink)", "fill:var(--bg)", "fill:var(--ink);fill-opacity:.4", "fill:var(--bg);stroke-dasharray:3 2"];
 const SERIES_DASH = ["", "6 4", "2 3", "9 3 2 3"];
-function showChart(b, o = {}) {           // o.own: the hub's own chart of a run's numbers: ink dots, text at 13.5
-  const fs = "13.5", ft = "13.5", cw = 8.5;      // nothing readable under 13.5, an agent's chart as the hub's own
-  const ser = b.series, all = ser.flatMap((x) => x.points.map((p) => p[1]));
-  const lo = Math.min(...all, b.kind === "bar" ? 0 : Infinity), hi = Math.max(...all, b.kind === "bar" ? 0 : -Infinity);
-  const ax = ticks(lo, hi === lo ? lo + 1 : hi);
-  if (lo >= 0 && ax.min < 0) { ax.list = ax.list.filter((v) => v >= 0); ax.min = 0; }      // counts start at zero
-  const X0 = 68, Y0 = 28, W = 358, H = 200, y = (v) => Y0 + H - (v - ax.min) / (ax.max - ax.min) * H;
-  // ink on paper: colour is for state only, so series differ by shape. Solid, hollow, half-tone, hollow dashed; lines dash
-  const col = (k) => o.own ? "fill:var(--ink)" : SERIES_INK[k % 4];
-  const dash = (k) => o.own ? null : SERIES_DASH[k % 4] || null;
-  let marks = [], xl = [];
-  if (b.kind === "line") {
-    const xs = ser.flatMap((x) => x.points.map((p) => p[0])), x0 = Math.min(...xs), x1 = Math.max(...xs), px = (v) => X0 + (x1 === x0 ? W / 2 : (v - x0) / (x1 - x0) * W);
-    marks = ser.map((x, k) => s("g", { style: `stroke:var(--ink);${col(k)}` }, s("polyline", { points: x.points.map((p) => `${px(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join(" "), style: "fill:none", "stroke-width": "1.8", "stroke-dasharray": dash(k) }),
-      x.points.length <= 40 ? x.points.map((p) => s("circle", { cx: px(p[0]).toFixed(1), cy: y(p[1]).toFixed(1), r: "3" }, s("title", { text: `${x.name || "series"}: ${p[0]}, ${p[1]}` }))) : null));
-    const xt = ticks(x0, x1 === x0 ? x0 + 1 : x1, 5);
-    xl = xt.list.filter((v) => v >= x0 && v <= x1).map((v) => s("text", { x: px(v).toFixed(1), y: Y0 + H + 16, text: xt.fmt(v) }));
-  } else {
-    const cats = [...new Set(ser.flatMap((x) => x.points.map((p) => String(p[0]))))].slice(0, 24), bw = W / cats.length, cx = (k) => X0 + bw * (k + 0.5);
-    if (b.kind === "bar") {
-      const one = Math.max(2, (bw * 0.72) / ser.length);
-      marks = ser.map((x, k) => s("g", { style: `stroke:var(--ink);${col(k)}`, "stroke-width": "1.2" }, ...x.points.filter((p) => cats.includes(String(p[0]))).map((p) => { const i = cats.indexOf(String(p[0])), top = y(Math.max(p[1], 0)), bot = y(Math.min(p[1], 0));
-        return s("rect", { x: (cx(i) - one * ser.length / 2 + one * k).toFixed(1), y: top.toFixed(1), width: (one - 1).toFixed(1), height: Math.max(0.5, bot - top).toFixed(1) }, s("title", { text: `${x.name ? x.name + ", " : ""}${p[0]}: ${p[1]}` })); })));
-    } else {
-      const jit = [-6, 5, -2, 3, 8, -8, 0, 4, -4, 7];
-      marks = ser.map((x, k) => s("g", { style: `stroke:var(--ink);${col(k)}`, "stroke-width": "1.2" }, ...x.points.map((p, j) => s("circle", { cx: (cx(cats.indexOf(String(p[0]))) + (ser.length > 1 ? (k - (ser.length - 1) / 2) * 10 : 0) + jit[j % jit.length]).toFixed(1), cy: y(p[1]).toFixed(1), r: "4" },
-        s("title", { text: `${x.name ? x.name + ", " : ""}${p[0]}: ${p[1]}` })))));
-    }
-    xl = cats.map((t, k) => s("text", { x: cx(k).toFixed(1), y: Y0 + H + 16, text: short(t, Math.max(4, Math.floor(bw / cw))) }));
+const CF_NAME = { number: "Number", dots: "Dots", bars: "Bars", line: "Line", table: "Table" };
+const CF_ICON = {
+  number: p16("M3 6.5h10M3 9.5h10"),
+  dots: () => i16(...[[4.5, 4.5], [4.5, 10], [11.5, 7], [11.5, 12.5]].map(([cx, cy]) => s("circle", { cx, cy, r: "1.7", fill: "currentColor", stroke: "none" })), s("path", { d: "M2 7.3h5M9 9.8h5" })),
+  bars: p16("M2.2 2v12", "M2.2 4h10.5M2.2 8h6.8M2.2 12h4"),
+  line: p16("M2 12.5l3.6-5 3.2 2.6L14 3.5"),
+  table: () => i16(s("rect", { x: "2", y: "3", width: "12", height: "10", rx: "1.2" }), s("path", { d: "M2 6.4h12M2 9.7h12M6.6 3v10" })),
+  info: () => i16(s("circle", { cx: "8", cy: "8", r: "6" }), s("path", { d: "M8 7.2v4" }), s("circle", { cx: "8", cy: "4.9", r: ".5", fill: "currentColor" })),
+};
+const CF_PLOT = 210;                                   // the plot's height; the width is the cell's
+const cfSaved = new Map();                             // chart key -> its width when last drawn, so a redraw draws it the same
+const cfStore = (key) => "bm-chart-form:" + key;
+function cfChosen(f, key) {
+  let v = null;
+  try { v = key ? localStorage.getItem(cfStore(key)) : null; } catch {}
+  return f.forms.includes(v) ? v : f.pick;
+}
+let cfCtx = null, cfFamily = null;
+function cfW(text, bold) {                             // a label's width at 13.5px in the page's own font: margins are measured
+  if (!cfCtx) { cfCtx = document.createElement("canvas").getContext("2d"); cfFamily = getComputedStyle(document.body).fontFamily || "sans-serif"; }
+  cfCtx.font = `${bold ? 600 : 400} 13.5px ${cfFamily}`;
+  return cfCtx.measureText(String(text)).width;
+}
+function cfWrap(text, max) {                           // wrapped at spaces, hyphens and underscores; a word wider than the room breaks inside, never cut
+  const t = String(text), out = [];
+  if (cfW(t) <= max) return [t];
+  let cur = "";
+  for (const part of t.split(/(?<=[\s_\-/.])/)) {
+    if (cur && cfW(cur + part) > max) { out.push(cur.trimEnd()); cur = ""; }
+    if (cfW(part) > max) { for (const ch of part) { if (cur && cfW(cur + ch) > max) { out.push(cur); cur = ""; } cur += ch; } }
+    else cur += part;
   }
-  let lx = X0;                                 // the legend, each name after the last
-  const line = b.kind === "line", key = line ? 30 : 14;      // a line's key is its own dash and dot, a bar's or a dot's its fill
-  const names = ser.some((x) => x.name) && ser.length > 1 ? ser.map((x, k) => { const t = short(x.name || "", 18), at = lx; lx += key + 16 + t.length * 7.8;
-    return s("g", null, line ? [s("line", { x1: at, x2: at + 24, y1: 13, y2: 13, style: "stroke:var(--ink)", "stroke-width": "1.8", "stroke-dasharray": dash(k) }),
-        s("circle", { cx: at + 12, cy: 13, r: "3", style: `stroke:var(--ink);${col(k)}`, "stroke-width": "1.2" })]
-      : s("rect", { x: at, y: 8, width: 10, height: 10, style: `stroke:var(--ink);${col(k)}`, "stroke-width": "1.2" }), s("text", { x: at + key, y: 17, "font-size": "13.5", style: FILL_INK, text: t })); }) : null;
-  const say = ser.map((x) => `${x.name || "values"}: ${x.points.length} points from ${num(Math.min(...x.points.map((p) => p[1])))} to ${num(Math.max(...x.points.map((p) => p[1])))}`).join(". ");
-  return s("svg", { class: "plot sb-chart", viewBox: "0 0 440 268", role: "img", "aria-label": `${b.title ? b.title + ". " : ""}${say}.` },
-    b.title && !names ? s("text", { x: X0 + W / 2, y: 18, "font-size": ft, "text-anchor": "middle", style: FILL_INK, text: short(b.title, 60) }) : null, names,
-    s("rect", { x: X0, y: Y0, width: W, height: H, style: `fill:var(--bg);${INK}`, "stroke-width": "0.9" }),
-    s("g", { style: INK, "stroke-width": "0.9" }, ...ax.list.map((v) => s("line", { x1: X0 - 4, x2: X0, y1: y(v).toFixed(1), y2: y(v).toFixed(1) }))),
-    s("g", { "font-size": fs, style: FILL_INK, "text-anchor": "end" }, ...ax.list.map((v) => s("text", { x: X0 - 8, y: (y(v) + 4).toFixed(1), text: ax.fmt(v) }))),
-    s("g", { "font-size": fs, style: FILL_INK, "text-anchor": "middle" }, ...xl, b.x_label ? s("text", { x: X0 + W / 2, y: Y0 + H + 34, text: short(b.x_label, o.own ? 60 : 50) }) : null),
-    b.y_label ? s("text", { x: 14, y: Y0 + H / 2, "font-size": fs, style: FILL_INK, "text-anchor": "middle", transform: `rotate(-90 14 ${Y0 + H / 2})`, text: short(b.y_label, 28) }) : null,
-    ...marks);
+  if (cur.trim()) out.push(cur.trimEnd());
+  return out;
+}
+const cfFix = (v, ref) => v.toFixed(Math.min(8, Math.max(0, 3 - Math.floor(Math.log10(Math.abs(ref) || 1)))));   // 4 significant digits of the largest, the same decimals for all
+const cfSign = (v, ref) => (v < 0 ? "−" : "+") + cfFix(Math.abs(v), ref);
+const cfMean = (xs) => xs.reduce((t, x) => t + x, 0) / xs.length;
+function cfData(b) {
+  const ser = b.series.map((x, k) => ({ name: x.name || "", k, points: x.points, seeds: x.seeds || null }));     // seeds: each point's own, when the hub knows it
+  const cats = [...new Set(ser.flatMap((x) => x.points.map((p) => String(p[0]))))];
+  const cols = cats.map((name) => ({ name, pts: ser.flatMap((x) => x.points.flatMap((p, i) => String(p[0]) === name ? [{ v: p[1], k: x.k, s: x.seeds ? x.seeds[i] : null }] : [])) }));
+  return { ser, cols, all: ser.flatMap((x) => x.points.map((p) => p[1])), multi: ser.length > 1 };
+}
+function cfAxis(vals, from0, offset) {                 // y ticks; under a 1% spread they count up from a printed base
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  if (from0) { lo = Math.min(lo, 0); hi = Math.max(hi, 0); }
+  const ax = ticks(lo, hi, 5);
+  if (lo >= 0 && ax.min < 0 && (from0 || !offset)) { ax.list = ax.list.filter((v) => v >= 0); ax.min = 0; }
+  const dec = (ax.fmt(ax.list[1] != null ? ax.list[1] - ax.list[0] : 0).split(".")[1] || "").length;
+  ax.offset = !!offset && !from0;
+  ax.label = (v, i) => ax.offset && i > 0 ? "+" + (v - ax.list[0]).toFixed(dec) : ax.fmt(v);
+  return ax;
+}
+function cfFrame(svg, ax, L, right, top) {            // gridlines and tick labels; the margin was measured from the widest tick
+  const y = (v) => top + CF_PLOT - (v - ax.min) / (ax.max - ax.min) * CF_PLOT;
+  svg.append(s("g", { class: "cf-grid" }, ...ax.list.map((v) => s("line", { x1: L, x2: right, y1: y(v).toFixed(1), y2: y(v).toFixed(1) }))),
+    s("g", { class: "cf-tick", "text-anchor": "end" }, ...ax.list.map((v, i) => s("text", { x: L - 8, y: (y(v) + 4.5).toFixed(1), class: ax.offset && i === 0 ? "cf-base" : null, text: ax.label(v, i) }))),
+    s("line", { class: "cf-axis", x1: L, x2: right, y1: top + CF_PLOT, y2: top + CF_PLOT }));
+  return y;
+}
+const cfLeft = (ax) => Math.ceil(Math.max(...ax.list.map((v, i) => cfW(ax.label(v, i))))) + 16;
+const cfHit = (x, y, tip, r = 9) => s("circle", { class: "cf-hit", cx: x.toFixed(1), cy: y.toFixed(1), r, "data-tip": tip });
+// dots: a column per name. Arms with seeds get a mean tick each, and with two arms the difference marked between them
+function cfDots(b, d, f, W) {
+  const ax = cfAxis(d.all, false, f.offset), L = cfLeft(ax), R = 18, top = 12, n = d.cols.length;
+  const band = (W - L - R) / n, cx = (i) => L + band * (i + 0.5), arms = f.rule === "arms";
+  const names = d.cols.map((c) => cfWrap(c.name, Math.max(24, band - 10))), nl = Math.max(...names.map((x) => x.length));
+  const xl = b.x_label ? cfWrap(b.x_label, W - L) : [];
+  const H = top + CF_PLOT + 12 + nl * 18 + (xl.length ? 8 + xl.length * 18 : 0) + 4;
+  const svg = s("svg", { class: "plot sb-chart", width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: "img",
+    "aria-label": `${b.title ? b.title + ". " : ""}${d.cols.map((c) => `${c.name}: ${arms ? `mean ${shownum(cfMean(c.pts.map((p) => p.v)))} of ${c.pts.length}` : c.pts.map((p) => shownum(p.v)).join(", ")}`).join(". ")}.` });
+  const y = cfFrame(svg, ax, L, W - R, top);
+  const means = d.cols.map((c) => cfMean(c.pts.map((p) => p.v))), ref = Math.max(...means.map(Math.abs)), two = arms && n === 2 && f.diff;
+  const ns = d.ser.length, dots = [];
+  d.cols.forEach((c, i) => {
+    const per = {};
+    c.pts.forEach((p) => { per[p.k] = (per[p.k] || 0) + 1; });
+    const seen = {};
+    for (const p of c.pts) {
+      const j = seen[p.k] = (seen[p.k] || 0) + 1, m = per[p.k], step = Math.min(7, (band * 0.45) / Math.max(1, m));
+      const x = cx(i) + (ns > 1 ? (p.k - (ns - 1) / 2) * Math.min(12, band / (ns + 1)) : 0) + (j - 1 - (m - 1) / 2) * step;
+      dots.push([x, y(p.v)]);
+      const who = ns > 1 ? `${d.ser[p.k].name || "series " + (p.k + 1)}, ${c.name}` : c.name;
+      svg.append(s("g", null, s("circle", { class: "cf-dot", cx: x.toFixed(1), cy: y(p.v).toFixed(1), r: "4.5", style: ns > 1 ? SERIES_INK[p.k % 4] : null }),
+        cfHit(x, y(p.v), `${who}${m > 1 ? `, value ${j} of ${m}` : ""}: ${shownum(p.v)}`)));
+    }
+    if (arms && c.pts.length > 1) {
+      const m = means[i], half = Math.min(24, band * 0.3), left = two && i === 0;
+      svg.append(s("line", { class: "cf-mean", x1: (cx(i) - half).toFixed(1), x2: (cx(i) + half).toFixed(1), y1: y(m).toFixed(1), y2: y(m).toFixed(1), "data-tip": `${c.name}: mean ${cfFix(m, ref)} of ${c.pts.length}` }));
+      if (band >= 110) svg.append(s("text", { class: "cf-v", x: (left ? cx(i) - half - 6 : cx(i) + half + 6).toFixed(1), y: (y(m) + 4.5).toFixed(1), "text-anchor": left ? "end" : "start", text: cfFix(m, ref) }));
+    }
+    names[i].forEach((ln, k) => svg.append(s("text", { class: "cf-name", x: cx(i).toFixed(1), y: top + CF_PLOT + 20 + k * 18, "text-anchor": "middle", text: ln })));
+  });
+  if (two) {                                           // the difference of the means, between the arms
+    const mx = L + band, y0 = y(means[0]), y1 = y(means[1]), dv = means[1] - means[0], half = Math.min(24, band * 0.3), lab = cfSign(dv, ref);
+    svg.append(s("path", { class: "cf-ref", d: `M${(cx(0) + half + 2).toFixed(1)} ${y0.toFixed(1)}H${mx.toFixed(1)}M${(cx(1) - half - 2).toFixed(1)} ${y1.toFixed(1)}H${mx.toFixed(1)}` }),
+      s("path", { class: "cf-diff", d: `M${mx - 5} ${y0.toFixed(1)}H${mx + 5}M${mx} ${y0.toFixed(1)}V${y1.toFixed(1)}M${mx - 5} ${y1.toFixed(1)}H${mx + 5}`, "data-tip": `Difference of the means: ${lab}` }));
+    const lw = cfW(lab, true);
+    let best = null;                                   // its number beside the line, where it keeps clearest of the dots
+    for (const side of [1, -1]) for (let yy = Math.min(y0, y1) + 8; yy <= Math.max(y0, y1) - 2; yy += 2) {
+      const xa = side > 0 ? mx + 8 : mx - 8 - lw, xb = xa + lw;
+      const room = Math.min(99, ...dots.filter(([x]) => x > xa - 6 && x < xb + 6).map(([, dy]) => Math.abs(dy - yy)));
+      const score = room - Math.abs(yy - (y0 + y1) / 2) * 0.05;
+      if (!best || score > best.score) best = { score, yy, side };
+    }
+    if (best) svg.append(s("text", { class: "cf-v", x: best.side > 0 ? mx + 8 : mx - 8, y: (best.yy + 4.5).toFixed(1), "text-anchor": best.side > 0 ? "start" : "end", text: lab }));
+  }
+  xl.forEach((ln, k) => svg.append(s("text", { class: "cf-tick", x: (L + (W - R - L) / 2).toFixed(1), y: top + CF_PLOT + 20 + nl * 18 + 8 + k * 18, "text-anchor": "middle", text: ln })));
+  return { svg, base: ax.offset ? ax.fmt(ax.list[0]) : null };
+}
+// rows: a name per row in its own column (whole, wrapped), largest first. Bars from 0; dots on the form's own axis (from
+// a printed base under a 1% spread), each on a quiet guide across its row, so no length stands for the value
+function cfRows(b, d, f, W, kind) {
+  const ns = d.ser.length, unit = b.y_label ? " " + b.y_label : "";
+  const rows = d.cols.map((c) => ({ name: c.name, n: c.pts.length, vals: d.ser.map((x) => { const v = c.pts.filter((p) => p.k === x.k).map((p) => p.v); return v.length ? cfMean(v) : null; }) }))
+    .sort((a, b2) => (b2.vals[0] ?? -Infinity) - (a.vals[0] ?? -Infinity));
+  const vals = rows.flatMap((r) => r.vals).filter((v) => v != null);
+  const maxName = Math.min(Math.max(...rows.map((r) => cfW(r.name))), W * 0.38), names = rows.map((r) => cfWrap(r.name, maxName));
+  const L = Math.ceil(maxName) + 16, R = Math.ceil(Math.max(...vals.map((v) => cfW(shownum(v), true)))) + 16;
+  const bars = kind === "bars", ax = cfAxis(vals, bars, !bars && f.offset), x = (v) => L + (v - ax.min) / (ax.max - ax.min) * (W - L - R);
+  const zero = ax.min <= 0 && ax.max >= 0, x0 = bars || zero ? x(0) : L;
+  const sub = ns === 1 ? 20 : 12, rowH = (k) => Math.max(36, ns * (sub + 3) + 14, names[k].length * 18 + 14);
+  let yy = 4; const ys = rows.map((r, k) => { const at = yy + rowH(k) / 2; yy += rowH(k); return at; });
+  const Hp = yy + 4, H = Hp + 26 + (b.y_label ? 20 : 0);
+  const svg = s("svg", { class: "plot sb-chart", width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: "img",
+    "aria-label": `${b.title ? b.title + ". " : ""}${rows.map((r) => `${r.name} ${r.vals.map((v) => v == null ? "none" : shownum(v)).join(" and ")}`).join(", ")}.` },
+    s("g", { class: "cf-grid" }, ...ax.list.map((v) => s("line", { x1: x(v).toFixed(1), x2: x(v).toFixed(1), y1: 0, y2: Hp }))),
+    s("g", { class: "cf-tick", "text-anchor": "middle" }, ...ax.list.map((v, i) => s("text", { x: x(v).toFixed(1), y: Hp + 18, class: ax.offset && i === 0 ? "cf-base" : null, text: ax.label(v, i) }))),
+    bars || zero ? s("line", { class: "cf-axis", x1: x0.toFixed(1), x2: x0.toFixed(1), y1: 0, y2: Hp }) : null,
+    b.y_label ? s("text", { class: "cf-tick", x: (L + (W - L - R) / 2).toFixed(1), y: Hp + 38, "text-anchor": "middle", text: b.y_label }) : null);
+  rows.forEach((r, k) => {
+    const cy = ys[k];
+    names[k].forEach((ln, j) => svg.append(s("text", { class: "cf-name", x: L - 10, y: (cy + 4.5 + (j - (names[k].length - 1) / 2) * 18).toFixed(1), "text-anchor": "end", text: ln })));
+    r.vals.forEach((v, si) => {
+      if (v == null) return;
+      const yc = cy + (si - (ns - 1) / 2) * (sub + 3), who = ns > 1 ? `${d.ser[si].name || "series " + (si + 1)}, ${r.name}` : r.name;
+      const tip = `${who}: ${shownum(v)}${unit}${f.rule === "arms" ? `, the mean of ${r.n}` : ""}`, xe = x(v);
+      if (kind === "bars") {
+        const w = Math.abs(xe - x0), rr = Math.min(4, w / 2), sg = xe >= x0 ? 1 : -1, t0 = yc - sub / 2, b0 = yc + sub / 2;
+        const dd = w < 0.5 ? `M${x0} ${t0}h0.5V${b0}h-0.5Z` : `M${x0.toFixed(1)} ${t0.toFixed(1)}H${(xe - sg * rr).toFixed(1)}a${rr} ${rr} 0 0 ${sg > 0 ? 1 : 0} ${sg * rr} ${rr}V${(b0 - rr).toFixed(1)}a${rr} ${rr} 0 0 ${sg > 0 ? 1 : 0} ${-sg * rr} ${rr}H${x0.toFixed(1)}Z`;
+        svg.append(s("path", { class: "cf-bar", d: dd, style: ns > 1 ? SERIES_INK[si % 4] : null, "data-tip": tip }));
+      } else {
+        svg.append(s("line", { class: "cf-stem", x1: L, x2: (W - R).toFixed(1), y1: yc.toFixed(1), y2: yc.toFixed(1) }),
+          s("g", null, s("circle", { class: "cf-dot", cx: xe.toFixed(1), cy: yc.toFixed(1), r: "5", style: ns > 1 ? SERIES_INK[si % 4] : null }), cfHit(xe, yc, tip, 11)));
+      }
+      svg.append(s("text", { class: "cf-v", x: (xe >= x0 ? xe + (kind === "bars" ? 7 : 11) : xe - (kind === "bars" ? 7 : 11)).toFixed(1), y: (yc + 4.5).toFixed(1), "text-anchor": xe >= x0 ? "start" : "end", text: shownum(v) }));
+    });
+  });
+  return { svg, base: ax.offset ? ax.fmt(ax.list[0]) : null };
+}
+// a line over an ordered x: a crosshair finds the nearest x and says every series' value there
+function cfLine(b, d, f, W, dotsOnly, tipAt) {
+  d = { ...d, ser: d.ser.map((x) => ({ ...x, points: [...x.points].sort((p, q) => p[0] - q[0]) })) };     // drawn in x order
+  const ax = cfAxis(d.all, false, f.offset), L = cfLeft(ax), top = 12, ns = d.ser.length;
+  const ends = d.ser.map((x) => { const p = x.points[x.points.length - 1]; return { p, t: (ns > 1 && x.name ? x.name + " " : "") + shownum(p[1]) }; });
+  const R = Math.min(W * 0.3, Math.ceil(Math.max(...ends.map((e) => cfW(e.t, true)))) + 20);
+  const xs = [...new Set(d.ser.flatMap((x) => x.points.map((p) => p[0])))].sort((a, c) => a - c), x0 = xs[0], x1 = xs[xs.length - 1];
+  const px = (v) => L + 8 + (x1 === x0 ? (W - L - R - 8) / 2 : (v - x0) / (x1 - x0) * (W - L - R - 8));
+  const xt = ticks(x0, x1 === x0 ? x0 + 1 : x1, 6), xl = b.x_label ? cfWrap(b.x_label, W - L) : [];
+  const H = top + CF_PLOT + 28 + (xl.length ? xl.length * 18 + 4 : 0);
+  const svg = s("svg", { class: "plot sb-chart", width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: "img",
+    "aria-label": `${b.title ? b.title + ". " : ""}${d.ser.map((x) => `${x.name || "values"}: from ${shownum(x.points[0][1])} at ${x.points[0][0]} to ${shownum(x.points[x.points.length - 1][1])} at ${x.points[x.points.length - 1][0]}`).join(". ")}.` });
+  const y = cfFrame(svg, ax, L, W - R + 8, top);
+  svg.append(s("g", { class: "cf-tick", "text-anchor": "middle" }, ...xt.list.filter((v) => v >= x0 && v <= x1).map((v) => s("text", { x: px(v).toFixed(1), y: top + CF_PLOT + 20, text: xt.fmt(v) }))),
+    ...xl.map((ln, k) => s("text", { class: "cf-tick", x: (L + (W - R - L) / 2).toFixed(1), y: top + CF_PLOT + 40 + k * 18, "text-anchor": "middle", text: ln })));
+  d.ser.forEach((x, k) => {
+    if (!dotsOnly) svg.append(s("polyline", { class: "cf-line", points: x.points.map((p) => `${px(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join(" "), "stroke-dasharray": SERIES_DASH[k % 4] || null }));
+    x.points.forEach((p, i) => { if (dotsOnly || i === x.points.length - 1 || (ns > 1 && x.points.length <= 40)) svg.append(s("circle", { class: "cf-dot", cx: px(p[0]).toFixed(1), cy: y(p[1]).toFixed(1), r: dotsOnly ? "4" : "3.5", style: ns > 1 ? SERIES_INK[k % 4] : null })); });
+  });
+  const placed = [];                                   // each line's last value at its end, pushed apart so none covers another
+  ends.map((e, k) => ({ ...e, k, at: y(e.p[1]) })).sort((a, c) => a.at - c.at).forEach((e) => {
+    let at = e.at; for (const q of placed) if (Math.abs(q - at) < 17) at = q + 17;
+    placed.push(at);
+    svg.append(s("text", { class: "cf-v", x: (px(e.p[0]) + 9).toFixed(1), y: (at + 4.5).toFixed(1), text: e.t }));
+  });
+  const xh = s("line", { class: "cf-xhair", y1: top, y2: top + CF_PLOT, visibility: "hidden" });
+  const hd = d.ser.map(() => s("circle", { class: "cf-dot on", r: "5", visibility: "hidden" }));
+  const pad = s("rect", { class: "cf-pad", x: L, y: top, width: Math.max(0, W - R + 8 - L), height: CF_PLOT });
+  svg.append(xh, ...hd, pad);
+  pad.addEventListener("pointermove", (e) => {
+    const r = svg.getBoundingClientRect(), mx = (e.clientX - r.left) * (W / r.width);
+    const at = xs.reduce((a, c) => Math.abs(px(c) - mx) < Math.abs(px(a) - mx) ? c : a);
+    xh.setAttribute("x1", px(at).toFixed(1)); xh.setAttribute("x2", px(at).toFixed(1)); xh.setAttribute("visibility", "visible");
+    const said = [];
+    d.ser.forEach((x, k) => { const p = x.points.find((q) => q[0] === at);
+      if (!p) return hd[k].setAttribute("visibility", "hidden");
+      hd[k].setAttribute("cx", px(at).toFixed(1)); hd[k].setAttribute("cy", y(p[1]).toFixed(1)); hd[k].setAttribute("visibility", "visible");
+      said.push(`${ns > 1 ? (x.name || "series " + (k + 1)) + " " : ""}${shownum(p[1])}`); });
+    tipAt(`${b.x_label ? short(b.x_label, 30) + " " : "at "}${at}: ${said.join(" · ")}`, e.clientX, e.clientY);
+  });
+  pad.addEventListener("pointerleave", () => { xh.setAttribute("visibility", "hidden"); hd.forEach((c) => c.setAttribute("visibility", "hidden")); tipAt(null); });
+  return { svg, base: ax.offset ? ax.fmt(ax.list[0]) : null };
+}
+// the table: every number, nothing cut. Arms with seeds the hub knows: a row per seed, each arm's value for that seed, the
+// means under them. Arms whose seeds it doesn't know: a row per arm with all its values, so nothing reads as paired
+function cfTable(b, d, f) {
+  const th = (t, n) => h("th", { class: n ? "n" : null, text: t }), td = (t, n) => h("td", { class: n ? "n" : null, text: t });
+  const many = Math.max(...d.cols.map((c) => c.pts.length));
+  const known = d.cols.every((c) => c.pts.every((p) => p.s != null) && new Set(c.pts.map((p) => p.s)).size === c.pts.length);
+  if (f.rule === "arms" && d.cols.length <= 8 && known) {
+    const seeds = [...new Set(d.cols.flatMap((c) => c.pts.map((p) => p.s)))];
+    if (seeds.every((x) => /^-?\d+$/.test(x))) seeds.sort((a, c) => Number(a) - Number(c));
+    return h("table", { class: "t cf-table" },
+      h("thead", null, h("tr", null, th("Seed"), ...d.cols.map((c) => th(c.name, true)))),
+      h("tbody", null, ...seeds.map((sd) => h("tr", null, td(sd), ...d.cols.map((c) => { const p = c.pts.find((q) => q.s === sd); return td(p ? shownum(p.v) : "–", true); }))),
+        h("tr", { class: "cf-means" }, td("Mean"), ...d.cols.map((c) => td(shownum(cfMean(c.pts.map((p) => p.v))), true)))));
+  }
+  if (f.rule === "arms" || (f.rule === "many" && many > 1 && !d.multi)) return h("table", { class: "t cf-table" },
+    h("thead", null, h("tr", null, th(b.x_label ? upper(b.x_label) : "Name"), th("Mean", true), th("Values"))),
+    h("tbody", null, ...d.cols.map((c) => h("tr", null, td(c.name), td(shownum(cfMean(c.pts.map((p) => p.v))), true), td(c.pts.map((p) => shownum(p.v)).join(", "))))));
+  const ordered = f.rule === "ordered" || (f.forms.includes("line") && d.ser.every((x) => x.points.every((p) => typeof p[0] === "number")));
+  const xs = ordered ? [...new Set(d.ser.flatMap((x) => x.points.map((p) => p[0])))].sort((a, c) => a - c) : d.cols.map((c) => c.name);
+  const at = (x, key) => { const vs = x.points.filter((q) => (ordered ? q[0] : String(q[0])) === key).map((q) => shownum(q[1])); return vs.length ? vs.join(", ") : "–"; };
+  return h("table", { class: "t cf-table" },
+    h("thead", null, h("tr", null, th(b.x_label ? upper(b.x_label) : ordered ? "x" : "Name"), ...d.ser.map((x, k) => th(x.name || (d.multi ? `Series ${k + 1}` : b.y_label || "Value"), true)))),
+    h("tbody", null, ...xs.map((key) => h("tr", null, td(String(key)), ...d.ser.map((x) => td(at(x, key), true))))));
+}
+// one number that never changed: the number and how often, no chart (`own`: the hub's own, each value a run). A row of
+// the .cf-flat grid, so a run's flat metrics line up under each other
+function cfFlatRow(b, o = {}) {
+  const f = b.form, key = o.key || null, own = !!o.own;
+  const cur = cfChosen(f, key);
+  const counts = new Map(f.counts || []); if (!f.counts) b.series.forEach((x) => x.points.forEach((p) => counts.set(p[1], (counts.get(p[1]) || 0) + 1)));
+  const tbl = h("table", { class: "t cf-table" }, h("thead", null, h("tr", null, h("th", { class: "n", text: "Value" }), h("th", { class: "n", text: own ? "Runs" : "Times" }))),
+    h("tbody", null, ...[...counts].sort((a, c) => a[0] - c[0]).map(([v, n]) => h("tr", null, h("td", { class: "n", text: String(v) }), h("td", { class: "n", text: String(n) })))));
+  const say = cur === "table" ? tbl : h("span", null, `same in all ${f.n} ${own ? "runs" : "values"}`,
+    f.lo !== f.hi ? h("span", { class: "dim", text: ` · ${f.lo} to ${f.hi} before rounding` }) : null);
+  if (key) cfLive.set(key, () => { const now = app.querySelector(`[data-k="chart-${CSS.escape(key)}"]`); if (now) now.replaceWith(cfFlatRow(b, o)); });
+  return h("div", { class: "cf-frow", "data-k": key ? "chart-" + key : null, "data-form": cur },
+    h("div", { class: "cf-fname", text: b.title || "Every value" }), h("div", { class: "cf-fnum", text: shownum(f.value) }), h("div", { class: "cf-fsay" }, say),
+    h("div", { class: "cf-ftools" }, cfMore(b, f, cur, key, () => cfRedraw(key))));
+}
+// a chart's ⋯: the forms that fit its numbers, each with its mark, the one shown ticked. The choice stays on this device
+function cfMore(b, f, cur, key, redraw) {
+  return h("button", { class: "ib cf-more", type: "button", title: "Show as", "aria-label": `Show ${b.title ? "“" + short(b.title, 40) + "”" : "this chart"} as`, "aria-haspopup": "menu", "aria-expanded": "false",
+    "data-k": key ? "chart-more-" + key : null, onclick: (e) => menu(e.currentTarget, [{ head: "Show as" },
+      ...f.forms.map((fm) => ({ label: CF_NAME[fm], icon: "cf_" + fm, check: fm === cur, run: () => { try { if (key) localStorage.setItem(cfStore(key), fm); } catch {} redraw(fm); } }))], { label: "Show as" }) }, IC.more());
+}
+// which rule picked the form, short: what the ⓘ says. The same words as chartform.py's _why, from the same fields (the
+// notebook's read leaves them out, so a big notebook stays small)
+function cfWhy(b, f, d) {
+  if (f.why) return f.why;
+  const cur = f.pick, asked = { strip: "dots", bar: "bars", line: "line" }[b.kind], ns = d.ser.length, nc = d.cols.length;
+  const each = uniq(d.cols.map((c) => c.pts.length)), seeds = each.length === 1 ? `${each[0]} seeds each` : `${Math.min(...each)} to ${Math.max(...each)} seeds`;
+  const barsOk = f.forms.includes("bars");
+  let say = { flat: `One number, because all ${f.n} values are the same at 4 significant digits.`, ordered: "A line, because x is in order.",
+    many: `A table, because ${nc} names are more than the 24 a chart shows whole.`,
+    arms: `Dots, because it's ${nc} ${nc === 1 ? "arm" : "arms"} with ${seeds}. Each dot is a seed and the line across is the mean.`,
+    named: "Bars, because it's one value per name, measured from 0.", groups: `Dots, because it's ${ns} series over the same names, each its own mark.` }[f.rule] || "";
+  if (f.rule === "named" && cur === "dots") say = "Dots, because it's one value per name" + (!barsOk && asked !== "bars" ? " and bars from 0 would hide the differences." : ".");
+  else if (f.rule === "arms" && cur === "bars") say = `Bars of the means, because it's ${nc} arms with ${seeds}.`;
+  else if (f.rule === "groups" && cur === "bars") say = `Bars, because it's ${ns} series over the same names.`;
+  else if (cur === "line" && f.rule !== "ordered") say = "A line, because x is in order.";
+  if (asked && !f.forms.includes(asked) && f.rule !== "many" && f.rule !== "flat")
+    say += { bars: " The agent asked for bars, but from 0 they would hide the differences.", line: " The agent asked for a line, but x repeats, so it has no order to follow." }[asked] || "";
+  if (f.offset && (cur === "dots" || cur === "line")) say += " The spread is under 1% of the values, so the axis counts up from a printed base.";
+  return say;
+}
+const cfLive = new Map();                              // chart key -> how to draw it again (a press in its ⋯)
+function cfRedraw(key) { const go = cfLive.get(key); if (go) go(); else if (NB) draw(); }
+function showChart(b, o = {}) {           // o.own: the hub's own chart of a run's numbers; o.key: this chart, for its choice of form
+  const f = b.form || { rule: "many", pick: "table", forms: ["table"], why: "" }, key = o.key || null, d = cfData(b);
+  if (f.rule === "flat") return h("div", { class: "cf-flat" }, cfFlatRow(b, o));
+  const cur = cfChosen(f, key);
+  const tip = h("div", { class: "sb-tip cf-tip", role: "status", "aria-live": "off", hidden: true });
+  const tipAt = (text, cx, cy, under) => {             // inside the chart's own edges, never past them
+    if (!text) { tip.hidden = true; return; }
+    tip.textContent = text; tip.hidden = false;
+    const bx = box.getBoundingClientRect();
+    let left = under ? cx - bx.left - tip.offsetWidth : cx - bx.left + 12;
+    const top = under ? cy - bx.top + 6 : Math.max(0, cy - bx.top - tip.offsetHeight - 10);
+    if (left + tip.offsetWidth > bx.width) left = cx - bx.left - tip.offsetWidth - 12;
+    tip.style.left = Math.max(0, Math.min(left, bx.width - tip.offsetWidth)) + "px"; tip.style.top = top + "px";
+  };
+  const said = cfWhy(b, f, d), why = cur === f.pick ? said : `Shown as ${CF_NAME[cur].toLowerCase()}, your choice. The first pick was ${CF_NAME[f.pick].toLowerCase()}: ${said.charAt(0).toLowerCase() + said.slice(1)}`;
+  const info = h("button", { class: "ib cf-info", type: "button", "aria-label": why, "data-k": key ? "chart-why-" + key : null }, CF_ICON.info());
+  const legend = d.multi && d.ser.some((x) => x.name) && cur !== "table" ? h("span", { class: "sb-legend cf-legend" }, ...d.ser.map((x, k) => h("span", null,
+    cur === "line" ? pic(26, 10, s("line", { x1: 1, x2: 25, y1: 5, y2: 5, style: "stroke:var(--ink)", "stroke-width": "2", "stroke-dasharray": SERIES_DASH[k % 4] || null }))
+      : pic(12, 12, s("circle", { cx: 6, cy: 6, r: 4.5, style: `stroke:var(--ink);${SERIES_INK[k % 4]}`, "stroke-width": "1.4" })), x.name || `series ${k + 1}`))) : null;
+  let say = null;
+  if (f.diff) {
+    const up = /higher is better/.test(b.title || ""), [n1, n2] = f.diff.seeds, unit = b.y_label ? ` ${b.y_label}` : "";
+    say = h("p", { class: "cf-say" }, h("b", { text: up ? f.diff.higher : f.diff.lower }), ` is ${up ? "higher" : "lower"} by `, h("b", { text: cfFix(f.diff.by, Math.max(...d.cols.map((c) => Math.abs(cfMean(c.pts.map((p) => p.v)))))) }), unit,
+      h("span", { class: "dim", text: n1 === n2 ? ` · mean of ${n1} seeds each` : ` · means of ${n1} and ${n2} seeds` }));
+  }
+  const fig = h("div", { class: "cf-fig" }), cap = h("p", { class: "sb-cap cf-cap" });
+  const more = cfMore(b, f, cur, key, () => cfRedraw(key));
+  const box = h("div", { class: "sb sb-chartbox cf", "data-k": key ? "chart-" + key : null, "data-form": cur },
+    h("div", { class: "cf-head" }, h("p", { class: "cf-title", text: b.title || "" }), legend, h("div", { class: "cf-tools" }, info, more)), say, fig, cap, tip);
+  let drawnAt = 0;
+  const paint = (W) => {
+    drawnAt = W;
+    if (cur === "table") { fill(fig, h("div", { class: "sb-scroll" }, cfTable(b, d, f))); cap.textContent = b.cut || ""; cap.hidden = !b.cut; return; }
+    const r = cur === "line" ? cfLine(b, d, f, W, false, tipAt) : cur === "bars" ? cfRows(b, d, f, W, "bars")
+      : f.rule === "named" || (f.rule === "many" && !d.multi) ? cfRows(b, d, f, W, "dots") : f.rule === "ordered" ? cfLine(b, d, f, W, true, tipAt) : cfDots(b, d, f, W);
+    fill(fig, r.svg);
+    const words = [r.base ? `The axis counts up from ${r.base}.` : null, cur === "bars" && f.rule === "arms" ? `Each bar is the mean of its seeds.` : null, b.cut || null].filter(Boolean).join(" ");
+    cap.textContent = words; cap.hidden = !words;
+  };
+  paint(Math.max(260, (key && cfSaved.get(key)) || 520));
+  // hover: a mark's own words beside it; the ⓘ's words under it (a tap shows them too)
+  box.addEventListener("pointermove", (e) => {
+    const t = e.target.closest && e.target.closest("[data-tip], .cf-info");
+    if (!t || !box.contains(t)) { if (!e.target.closest || !e.target.closest(".cf-pad")) tipAt(null); return; }
+    const r = t.getBoundingClientRect();
+    if (t === info) tipAt(why, r.right, r.bottom, true); else tipAt(t.getAttribute("data-tip"), r.right, r.top);
+  });
+  box.addEventListener("pointerleave", () => tipAt(null));
+  const whyOpen = () => { const r = info.getBoundingClientRect(); tipAt(why, r.right, r.bottom, true); };
+  info.addEventListener("click", () => tip.hidden || tip.textContent !== why ? whyOpen() : tipAt(null));
+  info.addEventListener("focus", whyOpen);
+  info.addEventListener("blur", () => tipAt(null));
+  if (window.ResizeObserver) new ResizeObserver(() => {      // drawn to the room it has: the text stays 13.5px at any width
+    if (!fig.isConnected) return;
+    const w = Math.round(fig.clientWidth);
+    if (w > 0 && Math.abs(w - drawnAt) > 1) { if (key) cfSaved.set(key, Math.max(260, w)); paint(Math.max(260, w)); }
+  }).observe(fig);
+  if (key) cfLive.set(key, () => { const now = app.querySelector(`[data-k="chart-${CSS.escape(key)}"]`); if (now) now.replaceWith(showChart(b, o)); });
+  return box;
 }
 // pictures an agent shows when asked how something looks: a run's own picture (one of the notebook's files), or a grid or a
 // plane of points the app draws from numbers. Ink on paper: one grey ramp, shapes instead of colours; a hover says the value
@@ -10079,14 +10372,17 @@ function shareSheet() {
   const access = h("div", { class: "stack tight" }, h("h3", { class: "shh", text: "Notebook members" }),
     h("ul", { class: "plist", "data-k": "share-members" }, ...Object.values(NB.people).map((p) =>
       h("li", null, h("b", { text: nmYou(p.handle) }), h("span", { class: "dim", text: ` · ${p.role === "head" ? "Notebook owner" : ROLE[p.role] || "Member"}` })))));
-  async function paint() {
+  // turning the link on or off answers with the link itself: the sheet shows it at once, and the notebook isn't read again
+  // for one flag (Dec 21: each press waited on a whole read of a big notebook, 5 to 7 s, before the link showed)
+  const turned = (id, on, url) => { if (NB && LAB === id) { NB.lab.shared = on; paint(url); refresh(); } };   // a read already on its way has the old flag: one more after it, waited on by nobody
+  async function paint(known) {
     if (!NB.lab.shared) return fill(body, h("p", { text: "Anyone with the link reads this notebook: the question, the ideas and their checks, the runs and their output. They can't run or change anything." }),
-      isHead() ? h("div", null, h("button", { class: AUTH.mail ? "btn" : "btn primary", type: "button", onclick: async (e) => { e.currentTarget.disabled = true; try { await api("POST", `/labs/${enc(LAB)}/share`); await refresh(true); paint(); } catch (x) { toast(x.message); } } }, "Make a read-only link")) : null);
-    let url = null;
-    try { url = (await api("GET", `/labs/${enc(LAB)}/share`)).url; } catch {}
+      isHead() ? h("div", null, h("button", { class: AUTH.mail ? "btn" : "btn primary", type: "button", onclick: async (e) => { const b = e.currentTarget, id = LAB; b.disabled = true; try { const x = await api("POST", `/labs/${enc(id)}/share`); turned(id, true, x && x.url); } catch (x) { toast(x.message); b.disabled = false; } } }, "Make a read-only link")) : null);
+    let url = known || null;
+    if (!url) try { url = (await api("GET", `/labs/${enc(LAB)}/share`)).url; } catch {}
     fill(body, h("p", { text: isHead() ? "Anyone with this link can read the notebook. Nobody can run or change anything from it." : `${lab.head} shared this notebook with a read-only link.` }),
       url ? copyBlock(url, "Copy link", true) : null,
-      isHead() ? h("div", null, h("button", { class: "btn danger", type: "button", onclick: async (e) => { e.currentTarget.disabled = true; try { await api("DELETE", `/labs/${enc(LAB)}/share`); await refresh(true); paint(); done(null, "Link turned off"); } catch (x) { toast(x.message); } } }, "Turn off the link")) : null);
+      isHead() ? h("div", null, h("button", { class: "btn danger", type: "button", onclick: async (e) => { const b = e.currentTarget, id = LAB; b.disabled = true; try { await api("DELETE", `/labs/${enc(id)}/share`); turned(id, false); done(null, "Link turned off"); } catch (x) { toast(x.message); b.disabled = false; } } }, "Turn off the link")) : null);
   }
   paint();
   const invite = inviteBox();
