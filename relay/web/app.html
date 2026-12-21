@@ -2076,27 +2076,43 @@ button.pulse-info:hover { background: var(--hover); }
 /* Plain-English verdict summary and two-line arm comparison bars */
 .vplain { margin: 10px 0 6px; font-size: 15px; line-height: 1.5; color: var(--ink); }
 .vplain-tag { font-weight: 600; }
-/* All Notebooks Desk: pure paper hairline rows with live state */
-.desk-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+/* All Notebooks Desk: pure paper hairline rows with live state. The filter, the rows' words and the buttons share the
+   heading's 20px edges; a row's hover runs to the sheet's edges. A row's two lines: its name (with its question after it,
+   when the name isn't cut from it), then who is in it, its state and when it was last active. Grid children get
+   min-width 0, so a long name is cut with "…" inside the sheet and never widens it. */
+dialog.sheet .sbody > .desk-tools, dialog.sheet .sbody > .desk-list { min-width: 0; }
+.desk-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; position: sticky; top: -12px; z-index: 1;
+  margin: -12px 0 -12px; padding: 12px 0; background: var(--bg); }
+.desk-tools .field:focus-visible { outline: none; border-color: var(--blue); }      /* one quiet line, as in the files filter */
 .desk-tabs { display: inline-flex; gap: 4px; flex: none; }
 .desk-tabs button { border: 0; background: none; padding: 4px 8px; border-radius: 4px; font-size: 13.5px; color: var(--ink2); }
 .desk-tabs button:hover { background: var(--hover); color: var(--ink); }
 .desk-tabs button.on { color: var(--ink); font-weight: 600; text-decoration: underline; text-underline-offset: 4px; }
-.desk-list { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
-.desk-row { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; width: 100%; padding: 11px 6px;
-  border: 0; border-bottom: 1px solid var(--line2); background: transparent; text-align: left; }
+.desk-list { display: flex; flex-direction: column; margin: 0 -20px; border-top: 1px solid var(--line); }
+.desk-row { display: flex; flex-direction: column; gap: 3px; width: 100%; min-width: 0; padding: 10px 20px;
+  border: 0; border-bottom: 1px solid var(--line2); background: transparent; text-align: left; color: var(--ink); }
 .desk-row:hover { background: var(--hover); }
-.desk-row.cur { background: var(--hover); }
-.desk-left { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.desk-title { font-size: 15px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.desk-q { font-size: 13.5px; color: var(--ink2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.desk-right { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; font-size: 13.5px; white-space: nowrap; }
-.desk-st { font-weight: 500; }
+.desk-row.cur { background: var(--hover); box-shadow: inset 3px 0 0 var(--ink2); }
+.desk-row:focus-visible { outline: none; box-shadow: inset 3px 0 0 var(--blue); background: var(--hover); }
+.desk-line { display: flex; align-items: baseline; gap: 10px; min-width: 0; width: 100%; }
+.desk-title { flex: 0 1 auto; min-width: 0; font-size: 15px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.desk-q { flex: 1 1 0; min-width: 6em; font-size: 13.5px; color: var(--ink2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.desk-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; min-width: 0; font-size: 13.5px; color: var(--ink2); }
+.desk-faces { display: inline-flex; align-items: center; gap: 3px; }
+.desk-faces .av { width: 22px; height: 22px; }
+.desk-st { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; white-space: nowrap; }
 .desk-st.dim { font-weight: 400; color: var(--ink2); }
-.desk-time { font-size: 13.5px; color: var(--ink2); font-variant-numeric: tabular-nums; }
+.desk-st.need { color: var(--blue); } .desk-st.wk { color: var(--amber); } .desk-st.ok { color: var(--green); }
+.desk-st .ic { display: inline-flex; width: 14px; justify-content: center; }
+.desk-here { color: var(--ink); font-weight: 600; white-space: nowrap; }
+.desk-time { white-space: nowrap; font-variant-numeric: tabular-nums; }
+dialog.sheet.pinned .sbody > .desk-acts { position: sticky; bottom: -18px; z-index: 1; margin: 0 -20px -18px; padding: 12px 20px 18px; background: var(--bg); border-top: 1px solid var(--line2); }
 @media (max-width: 560px) {
-  .desk-row { flex-direction: column; gap: 4px; }
-  .desk-right { flex-direction: row; align-items: baseline; gap: 10px; }
+  .desk-line { flex-direction: column; align-items: stretch; gap: 2px; }
+  .desk-title { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .desk-q { display: none; }
+  /* a name another row has too keeps its question on a phone: it is what tells the two apart */
+  .desk-row.twin .desk-q { display: -webkit-box; flex: none; min-width: 0; white-space: normal; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 }
 
 /* Loading: the mark bounces. The half moon falls, squashes on the floor and springs back up; its six dots wax in on the
