@@ -537,7 +537,7 @@ HELD_STOPPED = "Held: everything is stopped"
 
 def attach(cells: list, said: dict, lab: Optional[dict] = None) -> None:
     """Give every step-like cell (and each earlier version of a code cell) its `narration`: intent, outcome, whether
-    the agent gave each (and who said a given intent: a task's comes from the agent that handed it on), its state,
+    the agent gave each (and who said a given intent, when not the cell's own agent: a task's giver), its state,
     progress while it runs, and what happens next when it failed."""
     def ref_of(x):
         return {"task": lambda: f"task:{x['task']}", "check": lambda: f"task:{x['task']}", "run": lambda: x["ref"],
@@ -569,9 +569,10 @@ def attach(cells: list, said: dict, lab: Optional[dict] = None) -> None:
                 out = given_o if v.get("status") == "working" and given_o and not v.get("asking") else None
             elif v["kind"] in ("task", "check") and given_o and (s.get("outcome_at") or 0) < (v.get("finished") or 0):
                 out = None                        # a line from while it worked, even a moment before: its finish says how it ended
-            n = {"intent": given_i or intent_of(v), "intent_given": bool(given_i), "intent_by": s.get("by") if given_i else None,
-                 "outcome": out or fallback(v),
+            n = {"intent": given_i or intent_of(v), "intent_given": bool(given_i), "outcome": out or fallback(v),
                  "outcome_given": bool(out), "state": st, "progress": progress(v), "next": None}
+            if given_i and s.get("by") and s["by"] != v.get("by"):
+                n["intent_by"] = s["by"]          # someone else said it (a task's giver): only then, as thousands of cells ride in the list read
             if st == "fail" and v["kind"] in ("run", "experiment"):
                 n["next"] = next_after(v, code, said, tasks, near)
             card = run_card(v) or approved_card(v, stuck_card(v, lab))

@@ -4447,7 +4447,7 @@ function sayBlock(c, side, held) {
   const avCls = "sm" + (c.status === "working" ? " busy" : c.status === "stuck" && !c.on_run ? (c.narration && c.narration.state === "need" ? " need" : " stuck") : "");
   // a task's first line is its giver's words (a person's ask, or the line an agent said as it handed the task on): the
   // giver's face leads it, and the agent's face leads its answer under it, so your words never read as the agent's
-  const speaker = n.intent_given ? n.intent_by : giverOf(c);
+  const speaker = n.intent_given ? n.intent_by || c.by : giverOf(c);
   const asker = c.helpers && c.helpers.length || !speaker || speaker === c.by || speaker === "relay" ? null : speaker;
   const answerer = asker ? [avatar(c.by, avCls), side ? h("b", { class: "sayby", text: nm(c.by) }) : h("span", { class: "vh", text: nm(c.by) + ": " })] : [];
   return h("div", { class: `say ${side ? "other" : "lead"}${asker ? " handed" : ""}` },

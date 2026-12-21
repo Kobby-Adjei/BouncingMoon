@@ -62,7 +62,7 @@ def test_lines_are_kept_given_or_worked_out_and_a_failure_says_why_and_whats_nex
     cells = {v["id"]: v for v in nb["cells"]}
     t = cells[f"t{n}"]["narration"]
     assert t["outcome"] == "The clips are ready" and t["outcome_given"] and t["state"] == "ok"
-    assert t["intent"] == "Get the clips ready." and not t["intent_given"] and t["intent_by"] is None   # the person's own words, when no agent said
+    assert t["intent"] == "Get the clips ready." and not t["intent_given"] and "intent_by" not in t   # the person's own words, when no agent said
     given = cells[f"t{k}"]["narration"]
     assert given["intent"] == "Asking codex to check the clips are usable" and given["intent_given"]
     assert given["intent_by"] == "claude-lead" and cells[f"t{k}"]["by"] == "codex-res"    # said by the lead as it handed it on, not by codex
