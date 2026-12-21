@@ -1123,7 +1123,23 @@ class Labs:
         with self.hub.store.ro() as c:
             rows = c.execute("SELECT l.* FROM labs l WHERE (l.id IN (SELECT lab FROM lab_members WHERE handle=?)"
                              " OR l.head=?)" + ("" if archived else " AND l.archived IS NULL") + " ORDER BY l.updated DESC", (me, me)).fetchall()
-            return [self.out(c, r, me) for r in rows if self.visible(c, me, r)]
+            return [{**self.out(c, r, me), **self.pulse(c, r)} for r in rows if self.visible(c, me, r)]
+
+    @staticmethod
+    def pulse(c, r) -> dict:
+        """What the Notebooks list says about a notebook beside its name, from three indexed counts: how many of its
+        tasks are being worked on now, how many of its ideas held up, and when anything last happened in it (its last
+        task touched, text cell written, or setting changed)."""
+        have = {x[0] for x in c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('lab_tasks','hypotheses','lab_notes')")}
+        one = lambda q: (c.execute(q, (r["id"],)).fetchone()[0] or 0)
+        working = one("SELECT COUNT(*) FROM lab_tasks WHERE lab=? AND status='working'") if "lab_tasks" in have else 0
+        held = one("SELECT COUNT(*) FROM hypotheses WHERE lab=? AND status='survived'") if "hypotheses" in have else 0
+        times = [r["updated"] or 0, r["created"] or 0]
+        if "lab_tasks" in have:
+            times.append(one("SELECT MAX(touched) FROM lab_tasks WHERE lab=?"))
+        if "lab_notes" in have:
+            times.append(one("SELECT MAX(updated) FROM lab_notes WHERE lab=?"))
+        return {"working": working, "held": held, "active": max(times)}
 
     REPORT_RX = re.compile(r"^(final[-_ ]?)?(report|paper|write-?up)[^/]*\.md$", re.I)     # share.REPORT_FILE_RE, the app's REPORT_RX
 

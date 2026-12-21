@@ -10005,6 +10005,21 @@ function stepsSheet() {
         if (stale) { closeSheets(); return signOffAnyway(stale.relock, () => api("POST", `/labs/${enc(LAB)}/step`, { to: lab.step + 1, seen: stale.relock })); }   // as its OK, go: asked first
         e.currentTarget.disabled = true; try { await api("POST", `/labs/${enc(LAB)}/step`, { to: lab.step + 1, seen: [] }); closeSheets(); await refresh(true); done(null, `Now at ${next.name}`); } catch (x) { toast(x.message); e.currentTarget.disabled = false; } } }, `Move on to ${next.name}`) : null)], yes: null, no: "Done" });
 }
+// A notebook's name as the Notebooks list shows it. A name cut from its question ends at a whole word with "…" (never
+// "Instruct," or "when w..."), and every name starts with a capital. Only what is shown changes: the stored name stays.
+const deskBase = (l) => String(l.name || "").split(/\s+/).join(" ").trim().replace(/\s*(\.\.\.|…)$/, "");
+const deskFromQuestion = (l) => { const base = deskBase(l).toLowerCase(), q = String(l.question || "").split(/\s+/).join(" ").trim().toLowerCase();
+  return !!base && q.startsWith(base); };
+function deskTitle(l) {
+  const raw = String(l.name || "").split(/\s+/).join(" ").trim(), q = String(l.question || "").split(/\s+/).join(" ").trim();
+  let s = deskBase(l);
+  const cut = s !== raw || (deskFromQuestion(l) && q.length > s.length);
+  if (cut) {
+    if (deskFromQuestion(l) && /[\p{L}\p{N}]$/u.test(s) && /[\p{L}\p{N}]/u.test(q[s.length] || " ")) { const whole = s.replace(/\s*\S+$/, ""); if (whole) s = whole; }   // a word cut in two goes
+    s = s.replace(/[\s,;:(\-–—]+$/, "") + "…";
+  }
+  return s ? s[0].toUpperCase() + s.slice(1) : "Untitled";
+}
 async function openSheet() {
   let all;
   try { [all] = await Promise.all([api("GET", "/labs?archived=1"), loadNeeds(true)]); } catch (x) { return toast(x.message); }
@@ -10022,41 +10037,52 @@ async function openSheet() {
       h("button", { type: "button", "aria-pressed": String(showArch), class: showArch ? "on" : null, "data-k": "desk-archived",
         onclick: (e) => { showArch = true; paintTabs(); paint(); tabs.querySelector('[data-k="desk-archived"]').focus(); } }, `Archived (${archCount})`)]);
   };
+  // its state in a word, with its mark and colour (docs/colour.md): blue needs you, amber working now, green held up,
+  // grey for the rest. The word always goes with the colour.
   const stateOf = (l, nNeed, nQuiet) => {
     if (l.archived) return ["Archived", "dim"];
-    if (nNeed) return [`Needs you · ${nNeed}`, "need"];
-    if (nQuiet) return [`Waiting from before · ${nQuiet}`, "dim"];      // a notebook you left: grey, said, not counted
-    if (l.autopilot) return [`Autopilot${l.current ? " · " + l.current.name : ""}`, ""];      // running by itself: said, not coloured
+    if (nNeed) return [nNeed === 1 ? "Needs you" : `${nNeed} need you`, "need", IC.need];
+    if (l.working) return ["Working now", "wk", IC.work];
+    if (nQuiet) return [`Waiting from before · ${nQuiet}`, "dim", IC.wait];      // a notebook you left: grey, said, not counted
+    if (l.held) return [l.held === 1 ? "An idea held up" : `${l.held} ideas held up`, "ok", IC.check];
     if (l.paused) return ["Paused", "dim"];
-    if (l.waiting) return ["Not started", "dim"];
+    if (l.autopilot) return [`Autopilot${l.current ? " · " + l.current.name : ""}`, "dim"];      // running by itself: said, not coloured
+    if (l.waiting) return ["Not started", "dim", IC.wait];
     const step = l.steps && l.steps.length ? `Step ${(l.step || 0) + 1} of ${l.steps.length}` : "";
     return [[step, l.current && l.current.name].filter(Boolean).join(" · ") || "Active", "dim"];
   };
   const paint = () => {
     const need = NEEDS.by_lab || {}, quiet = NEEDS.quiet_by_lab || {};
     const w = q.value.trim().toLowerCase();
+    const when = (l) => l.active || l.updated || 0;
     const shown = all.filter((l) => !!l.archived === showArch && (!w || `${l.name} ${l.question} ${l.head}`.toLowerCase().includes(w)))
-      .sort((a, b) => (need[b.id] ? 1 : 0) - (need[a.id] ? 1 : 0) || (b.updated || 0) - (a.updated || 0));
+      .sort((a, b) => (need[b.id] ? 1 : 0) - (need[a.id] ? 1 : 0) || when(b) - when(a));
     if (!shown.length) return fill(list, h("p", { class: "dim", style: "padding:14px 4px", text: all.length ? "No notebook matches." : "No notebooks yet. Start one with New notebook." }));
-    fill(list, shown.map((l) => {
+    const titles = shown.map(deskTitle), twins = new Set(titles.filter((t, i) => titles.indexOf(t) !== i));
+    fill(list, shown.map((l, i) => {
       const open = () => { closeSheets(); go(`n/${l.id}`); };
-      const [stText, stTone] = stateOf(l, need[l.id], quiet[l.id]);
-      const by = l.head && l.head !== ME.handle ? ` · ${nm(l.head)}` : "";
+      const [stText, stTone, mark] = stateOf(l, need[l.id], quiet[l.id]);
+      const t = when(l), since = waited(t), folk = (l.members || []).map((m) => m.handle);
+      const ask = l.question && !deskFromQuestion(l) ? l.question : "";
       return h("button", { type: "button", class: "desk-row" + (l.id === LAB ? " cur" : "") + (l.archived ? " dim" : ""),
-          "aria-current": l.id === LAB ? "true" : null, onclick: open },
-        h("span", { class: "desk-left" },
-          h("span", { class: "desk-title", text: l.name }),
-          l.question && l.question !== l.name ? h("span", { class: "desk-q", title: l.question, text: l.question }) : null),
-        h("span", { class: "desk-right" },
-          h("span", { class: `desk-st ${stTone}`, "data-k": need[l.id] ? "needs-" + l.id : null, text: stText }),
-          h("span", { class: "desk-time", text: `${day(l.updated)}${by}` })));
+          "aria-current": l.id === LAB ? "true" : null, "data-k": "desk-" + l.id, title: l.question || l.name, onclick: open },
+        h("span", { class: "desk-line" }, h("span", { class: "desk-title", text: titles[i] }), ask ? h("span", { class: "desk-q", text: ask }) : null),
+        h("span", { class: "desk-meta" },
+          folk.length ? h("span", { class: "desk-faces", title: folk.map(nm).join(", ") }, ...folk.slice(0, 4).map((f) => avatar(f, "sm")),
+            folk.length > 4 ? h("span", { class: "dim", text: ` +${folk.length - 4}` }) : null) : null,
+          h("span", { class: `desk-st ${stTone}`, "data-k": need[l.id] ? "needs-" + l.id : null }, mark ? h("span", { class: "ic", "aria-hidden": "true" }, mark()) : null, stText),
+          l.id === LAB ? h("span", { class: "desk-here", text: "Current" }) : null,
+          t ? h("time", { class: "desk-time", datetime: new Date(t * 1000).toISOString(), title: `Last active ${stamp(t)}`,
+            text: since === "now" ? "Active now" : /^\d/.test(since) ? `Active ${since} ago` : `Active ${since}` }) : null,
+          twins.has(titles[i]) && l.created ? h("span", { class: "desk-time", text: `Started ${stamp(l.created)}` }) : null,
+          l.head && l.head !== ME.handle ? h("span", { class: "desk-time", text: `Owned by ${nm(l.head)}` }) : null));
     }));
   };
   q.addEventListener("input", paint); paintTabs(); paint();
   q.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); closeSheets(); } });
-  return sheet({ title: "Notebooks", wide: true, yes: null, no: "Close", body: [
+  return sheet({ title: "Notebooks", wide: true, pinned: true, yes: null, no: "Close", body: [
     h("div", { class: "desk-tools" }, h("div", { class: "grow" }, q), tabs), list,
-    h("div", { class: "row" }, isPerson() ? h("button", { class: "btn primary", type: "button", onclick: () => { closeSheets(); go("new"); } }, "New notebook") : null,
+    h("div", { class: "row desk-acts" }, isPerson() ? h("button", { class: "btn primary", type: "button", onclick: () => { closeSheets(); go("new"); } }, "New notebook") : null,
       isPerson() ? h("button", { class: "btn", type: "button", "data-k": "open-import", onclick: () => { closeSheets(); importSheet(null); } }, "Import…") : null,
       h("button", { class: "btn", type: "button", "data-k": "open-reports", onclick: () => { closeSheets(); reportsSheet(null); } }, "Reports"))] });
 }
