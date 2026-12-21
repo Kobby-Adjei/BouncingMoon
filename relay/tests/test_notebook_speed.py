@@ -345,3 +345,22 @@ def test_opening_one_run_holds_no_write_while_it_reads_the_run(board, monkeypatc
     assert "isn't an open task of yours" in json.dumps(got)
     with store.ro() as db:
         assert db.execute("SELECT COUNT(*) FROM evidence WHERE task=?", (n,)).fetchone()[0] == kept
+
+
+def test_a_slow_read_says_in_the_log_how_long_it_took_and_where_its_build_went(board, monkeypatch, capsys):
+    """Dec 21: a notebook read on the hub took 4.9 s while the same build took 0.27 s on a copy; the hub's log has to say
+    whether a slow read built (and on what) or waited. Only reads over SLOW_READ_MS say anything; no cell text goes."""
+    c, app, kobby, labx = board
+    url = f"/labs/{labx['id']}/notebook"
+    assert c.get(url, headers=H(kobby)).status_code == 200
+    assert "slow read" not in capsys.readouterr().out                # a quick read stays quiet
+    monkeypatch.setattr(NB, "SLOW_READ_MS", 0)
+    give(app, labx["id"], "claude", "Read the second paper.")
+    assert c.get(url, headers=H(kobby)).status_code == 200
+    line = [x for x in capsys.readouterr().out.splitlines() if x.startswith("slow read:")]
+    assert len(line) == 1 and f"notebook {labx['id']} " in line[0] and "built here: " in line[0] and "tasks;dur=" in line[0]
+    assert "Read the second paper" not in line[0]
+    assert c.get(url, headers=H(kobby)).status_code == 200            # the same state: kept, not built
+    assert "kept or another request's build" in capsys.readouterr().out
+    assert c.get(f"/labs/{labx['id']}/notebook/cells?ids=x", headers=H(kobby)).status_code == 200
+    assert f"slow read: cells {labx['id']} " in capsys.readouterr().out

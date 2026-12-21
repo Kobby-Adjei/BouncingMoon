@@ -47,6 +47,7 @@ from .tasks import CHORES
 WEAK_MAX = 8                 # sentences a paper's cell shows: the flagged ones first
 TEXT_MAX = 12_000            # of one result, one output, one piece of code
 OPEN = ("waiting", "working")
+SLOW_READ_MS = 1000          # a notebook read this slow says where its time went, in the hub's log
 ZIP_MIN = 1400               # bytes of a read worth packing with gzip
 LEAN_KEEP = 150              # the newest cells a list read sends whole; older settled ones go lean (lean())
 LEAN = ("code", "stdout", "stderr", "log", "result", "what", "claims", "report", "words", "narration", "charts")   # what a lean cell leaves out
@@ -1238,8 +1239,10 @@ def mount(app, auth) -> None:
         # would otherwise cause when the wake is for a state it has already seen (its own tap's)
         live = getattr(app.state, "live_state", None)
         state = live(me) if live else None
+        built: dict = {}
 
         def make():
+            built["here"] = True                 # this request built it (else it was kept, or another request's build)
             timing: dict = {}
             nb = build(parts(app), me, lab_id, show_hidden=bool(hidden), full=bool(full), timing=timing)
             t = time.perf_counter()
@@ -1264,7 +1267,7 @@ def mount(app, auth) -> None:
             if type(e).__name__ == "LabError":
                 raise HTTPException(400, str(e)) from None
             raise
-        return state, value
+        return state, value, bool(built)
 
     def send(request: Request, body: bytes, packed: Optional[bytes], headers: dict) -> Response:
         headers = {**headers, "Vary": "Accept-Encoding"}
@@ -1272,9 +1275,19 @@ def mount(app, auth) -> None:
             return Response(packed, media_type="application/json", headers={**headers, "Content-Encoding": "gzip"})
         return Response(body, media_type="application/json", headers=headers)
 
+    def slow(lab_id: str, what: str, began: float, took: str, size: int, here: bool) -> None:
+        """A read over a second says, in the hub's log, how long it took in all and what its build spent on each part: a
+        build that is small beside the whole means the read waited (on another build, a busy database or a full pool)."""
+        ms = (time.perf_counter() - began) * 1000
+        if ms >= SLOW_READ_MS:
+            print(f"slow read: {what} {lab_id} {ms:.0f} ms, {size} bytes; "
+                  + (f"built here: {took}" if here else "kept or another request's build"), flush=True)
+
     @app.get("/labs/{lab_id}/notebook")
     def notebook(lab_id: str, request: Request, hidden: int = 0, full: int = 0, me: dict = Depends(auth)):
-        state, (body, packed, took, _) = read(lab_id, me, hidden, full)
+        began = time.perf_counter()
+        state, (body, packed, took, _), here = read(lab_id, me, hidden, full)
+        slow(lab_id, "notebook", began, took, len(body), here)
         return send(request, body, packed, {"Server-Timing": took, **({"X-Relay-State": state} if state else {})})
 
     @app.get("/labs/{lab_id}/notebook/cells")
@@ -1282,6 +1295,8 @@ def mount(app, auth) -> None:
         """Cells of the list read, whole, each with its fingerprint: what a lean cell left out, for drawing it. From the
         same kept read as the list (so a cell is as new as the notebook the app has, or newer). ids: comma-separated."""
         want = [i for i in ids.split(",") if i][:1000]
-        state, (_, _, _, nb) = read(lab_id, me, hidden, 0)
+        began = time.perf_counter()
+        state, (_, _, took, nb), here = read(lab_id, me, hidden, 0)
         body = encode({"cells": whole_cells(nb, want)})
+        slow(lab_id, "cells", began, took, len(body), here)
         return send(request, body, gzip.compress(body, 5) if len(body) > ZIP_MIN else None, {})
