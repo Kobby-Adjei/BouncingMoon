@@ -84,6 +84,9 @@ def _open(b, port, kob, lab, width):
     pg.evaluate("k => localStorage.setItem('relay_key', k)", kob)
     pg.goto(f"http://127.0.0.1:{port}/app#n/{lab}")
     pg.reload(wait_until="load")
+    # the notebook itself, not the "Opening notebook…" screen: that draws the same menu bar, and a menu opened from it
+    # closes when the notebook comes in and draws the bar again
+    pg.wait_for_selector("#nb section.cell[data-cell]")
     return pg, errors
 
 

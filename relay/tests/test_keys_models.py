@@ -240,6 +240,7 @@ def test_mid_task_a_switch_applies_from_the_next_turn_and_is_recorded(lab):
 
 def test_an_agents_switch_request_over_the_ok_price_asks_and_keep_keeps(lab):
     c, app, kobby = lab
+    app.state.hosted.start_workers = False        # the test plays the agent: no hosted run proposes its own model meanwhile
     x = auto_lab(c, kobby)
     c.put("/me/keys/ok-under", headers=H(kobby), json={"under": 0.5})                  # Haiku goes ahead; Opus would ask
     n = c.post(f"/labs/{x['id']}/tasks", headers=H(kobby), json={"to": "claude", "what": "Find papers."}).json()["task"]["id"]

@@ -151,6 +151,10 @@ def test_a_blind_vote_plays_sealed_reveals_names_after_the_vote_and_ranks(tmp_pa
             assert "1 of 3 · your vote counts once per pair" in box.text_content()
             pg.wait_for_timeout(2500)                                             # a live redraw leaves it as it is
             assert box.locator(".vt-side.picked").count() == 1 and frame_of(pg, "a").evaluate("window.__still") == 1
+            # the cell itself is drawn again (its agent says a line on the task): the vote's games still keep running
+            app.state.narration.narrate("claudebob", n, "Three games are up: vote on each pair.")
+            pg.locator(f"#c-t{n}", has_text="Three games are up").wait_for()
+            assert box.locator(".vt-side.picked").count() == 1 and frame_of(pg, "a").evaluate("window.__still") == 1
             # the next two, then the ranking
             for pick in ("tie", "b"):
                 box.locator("[data-k^='vote-next-']").click()

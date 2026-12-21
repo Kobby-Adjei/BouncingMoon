@@ -2973,6 +2973,7 @@ function patch(parent, kids, apply, doomed) {
       if (apply) { for (const a of [...o.attributes]) if (!nw.hasAttribute(a.name)) o.removeAttribute(a.name); for (const a of [...nw.attributes]) if (o.getAttribute(a.name) !== a.value) o.setAttribute(a.name, a.value); }
       return o;
     }
+    if (apply && voteCell(o, nw)) { keepVotes(o, nw); return o; }     // its blind vote's games keep running (the dry run still counts it, for inUse)
     doomed.push(o);
     return nw;
   });
@@ -7495,6 +7496,23 @@ function voteMorph(o, n) {
   if (frame) return;
   const ok = [...o.childNodes], nk = [...n.childNodes];
   nk.forEach((k, i) => { if (i < ok.length) voteMorph(ok[i], k); else o.append(k); });
+  for (const k of ok.slice(nk.length)) k.remove();
+}
+// a cell drawn again with a blind vote in it (its fingerprint changed: a comment, a note or its task moved on) keeps the
+// path down to each vote and morphs the vote in place, so the games keep running. Everything else in the cell becomes the
+// new drawing. The path (the cell, its body, the shows) carries no handlers, so keeping those elements keeps nothing stale
+function voteCell(o, n) {
+  return o.nodeType === 1 && n.nodeType === 1 && o.tagName === "SECTION" && n.tagName === "SECTION" && o.classList.contains("cell")
+    && !!o.querySelector(".sb-vote iframe.vt-page") && !!n.querySelector(".sb-vote");
+}
+function keepVotes(o, n) {
+  if (o.isEqualNode(n)) return;
+  if (o.nodeType !== 1 || n.nodeType !== 1 || o.tagName !== n.tagName || o.classList[0] !== n.classList[0] || !o.querySelector("iframe.vt-page")) { o.replaceWith(n); return; }
+  if (o.classList.contains("sb-vote")) { if (o.dataset.k === n.dataset.k) voteMorph(o, n); else o.replaceWith(n); return; }
+  for (const a of [...o.attributes]) if (!n.hasAttribute(a.name)) o.removeAttribute(a.name);
+  for (const a of [...n.attributes]) if (o.getAttribute(a.name) !== a.value) o.setAttribute(a.name, a.value);
+  const ok = [...o.childNodes], nk = [...n.childNodes];
+  nk.forEach((k, i) => { if (i < ok.length) keepVotes(ok[i], k); else o.append(k); });
   for (const k of ok.slice(nk.length)) k.remove();
 }
 async function voteCast(id, pick) {
