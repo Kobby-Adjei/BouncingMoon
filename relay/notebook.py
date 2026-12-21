@@ -680,6 +680,17 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                 charts = run_charts(measured[v["ref"]], tests.get(v.get("idea")))
                 if charts:
                     v["charts"] = charts
+    one_chart_per_metric(shown)
+    from .chartform import attach as chart_forms, wire     # an agent's charts get their form as the hub's own do
+    for x in shown:
+        for sh in x.get("shows") or []:
+            chart_forms(sh.get("blocks"))
+            for b in sh.get("blocks") or []:
+                if b.get("type") == "chart":
+                    b["form"] = wire(dict(b["form"]))
+        for v in [x, *(x.get("versions") or [])]:
+            for b in v.get("charts") or []:
+                b["form"] = wire(dict(b["form"]))
     tick("charts")
     for x in shown:                                  # a run on a question of the chain is exploring: it counts toward no verdict
         if x["kind"] in ("run", "experiment") and x.get("task") in exploring and not x.get("counts"):
@@ -832,6 +843,28 @@ def _metric(rows: list, test: Optional[dict]) -> Optional[str]:
     name = rows[0]["name"]
     m = mean(name)
     return f"{name} {num(m)}" if m is not None else None
+
+
+def one_chart_per_metric(cells: list) -> None:
+    """One chart per metric: an experiment cell whose task also has a run cell charting the same metric leaves that chart
+    to the run cell and says where it is (chart_in: [{metric, cell, ref}]), so the notebook never draws one metric twice.
+    The experiment's table still has its numbers."""
+    runs = {}
+    for x in cells:
+        for v in [x, *(x.get("versions") or [])] if x["kind"] == "run" else []:
+            for b in v.get("charts") or []:
+                runs.setdefault((v.get("task"), b.get("metric")), {"id": x["id"], "ref": v["ref"]})
+    for x in cells:
+        for v in [x, *(x.get("versions") or [])] if x["kind"] == "experiment" else []:
+            keep, moved = [], []
+            for b in v.get("charts") or []:
+                r = runs.get((v.get("task"), b.get("metric"))) if v.get("task") is not None else None
+                (moved if r else keep).append((b, r))
+            if moved:
+                v["charts"] = [b for b, _ in keep]
+                v["chart_in"] = [{"metric": b.get("title"), "cell": r["id"], "ref": r["ref"]} for b, r in moved]
+                if not v["charts"]:
+                    v.pop("charts")
 
 
 def lineage_view(shown: list, ideas: list, labels: dict, tasks: dict, seeds: dict, measured: dict) -> dict:

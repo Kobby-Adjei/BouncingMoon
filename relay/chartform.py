@@ -1,0 +1,145 @@
+"""A chart's form, picked from the shape of its numbers before anything is drawn (app.js showChart and readonly.show_chart
+both draw what this says). The rules, in order:
+
+  flat     every value the same at print precision (4 significant digits): no chart, one line with the number
+  many     past CATS_MAX names: the table is the form, so no name is cut or dropped
+  arms     names with several values each (arms x seeds): a dot per seed and a mean tick per arm; with exactly two arms
+           the difference of the means is said above the chart and marked on it
+  named    one value per name: horizontal bars from 0, largest first, the names in their own column
+  groups   several series over the same names: dots, each series its own mark
+  ordered  numbers along x, in order: a line
+
+What a person may switch to (the chart's ⋯) is only what fits: Table always; Line only over an ordered x; Bars only when
+bars from 0 show the difference (the spread is at least a quarter of the largest value, and not under 1% of the values).
+An agent's own kind is the first pick when it fits; when it doesn't (bars over numbers that differ by under 1%), the rules
+pick and the ⓘ says why."""
+from __future__ import annotations
+
+CATS_MAX = 24                 # names a chart shows whole; past this the table is the form
+TINY = 0.01                   # a spread under 1% of the values: bars from 0 would all look the same
+QUARTER = 0.25                # bars only when the spread is at least a quarter of the largest value
+KIND_FORM = {"strip": "dots", "bar": "bars", "line": "line"}
+NAME = {"dots": "Dots", "bars": "Bars", "line": "A line", "table": "A table", "number": "One number"}
+
+
+def sig4(v: float) -> float:
+    """A value at print precision: 4 significant digits, as the app shows it (shownum)."""
+    return float(f"{v:.4g}")
+
+
+def tiny(vals: list) -> bool:
+    """The spread is under 1% of the values' middle: an axis from 0 would draw them all alike."""
+    lo, hi = min(vals), max(vals)
+    mid = abs(lo + hi) / 2
+    return mid > 0 and (hi - lo) / mid < TINY
+
+
+def _mean(xs: list) -> float:
+    return sum(xs) / len(xs)
+
+
+def _num(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def pick(b: dict) -> dict:
+    """The form of one chart block (show.block's shape): {rule, pick, forms, why, ...} plus what the rule needs drawn
+    (flat: value, n, lo, hi; arms: diff). Pure: the same block always gets the same answer."""
+    ser = b.get("series") or []
+    pts = [(k, p[0], p[1]) for k, s in enumerate(ser) for p in s.get("points") or []]
+    vals = [v for _, _, v in pts]
+    asked = KIND_FORM.get(b.get("kind"))
+    if not vals:
+        return {"rule": "many", "pick": "table", "forms": ["table"], "why": "A table: there are no numbers to draw.", "keep": True}
+    n = len(vals)
+    if n >= 2 and len({sig4(v) for v in vals}) == 1:
+        lo, hi = min(vals), max(vals)
+        return {"rule": "flat", "pick": "number", "forms": ["number", "table"], "value": sig4(vals[0]), "n": n, "lo": lo, "hi": hi,
+                "why": f"One number, because all {n} values are the same at 4 significant digits."}
+    numx = all(_num(x) for _, x, _ in pts)
+    by_series = [[x for kk, x, _ in pts if kk == k] for k in range(len(ser))]
+    distinct_x = numx and all(len(xs) == len(set(xs)) for xs in by_series) and len({x for _, x, _ in pts}) >= 2
+    line_ok = distinct_x                                    # an ordered x: numbers along it, each once per series
+    cats = list(dict.fromkeys(str(x) for _, x, _ in pts))
+    groups = {}
+    for k, x, v in pts:
+        groups.setdefault((k, str(x)), []).append(v)
+    seeds = any(len(vs) > 1 for vs in groups.values())
+    multi = len(ser) > 1
+    off = tiny(vals)
+    if b.get("kind") == "line" and line_ok:
+        rule = "ordered"
+    elif len(cats) > CATS_MAX:
+        rule = "many"
+    elif not multi and seeds:
+        rule = "arms"
+    elif not multi:
+        rule = "named"
+    else:
+        rule = "groups"
+    centre = [_mean(groups[(0, c)]) for c in cats] if rule == "arms" else vals
+    spread, top = max(vals) - min(vals), max(abs(v) for v in centre)
+    bars_ok = not off and (min(centre) <= 0 or spread >= QUARTER * top)
+    forms = {"ordered": ["line", "dots"], "many": [], "arms": ["dots", "bars"], "named": ["bars", "dots"], "groups": ["dots", "bars"]}[rule]
+    forms = [f for f in forms if f != "bars" or bars_ok]
+    if line_ok and "line" not in forms and rule != "many":
+        forms.append("line")
+    if rule == "many" and line_ok:
+        forms.append("line")
+    forms.append("table")
+    first = forms[0]
+    chose = asked if asked in forms and rule != "many" else first
+    out = {"rule": rule, "pick": chose, "forms": forms, "offset": off and chose in ("dots", "line")}
+    arms = [{"name": c, "n": len(groups[(0, c)]), "mean": _mean(groups[(0, c)])} for c in cats] if rule == "arms" else []
+    if rule == "arms" and len(arms) == 2 and all(a["n"] >= 2 for a in arms):
+        lo, hi = sorted(arms, key=lambda a: a["mean"])
+        out["diff"] = {"lower": lo["name"], "higher": hi["name"], "by": hi["mean"] - lo["mean"], "seeds": [a["n"] for a in arms]}
+    out["why"] = _why(rule, chose, asked, out, cats, arms, len(ser), off, bars_ok)
+    return out
+
+
+def _why(rule, chose, asked, out, cats, arms, nser, off, bars_ok) -> str:
+    """Which rule picked the form, short: what the ⓘ beside the chart says."""
+    each = {a["n"] for a in arms}
+    seeds = "" if not each else f"{next(iter(each))} seeds each" if len(each) == 1 else f"{min(each)} to {max(each)} seeds"
+    say = {
+        "ordered": "A line, because x is in order.",
+        "many": f"A table, because {len(cats)} names are more than the {CATS_MAX} a chart shows whole.",
+        "arms": f"Dots, because it's {len(arms)} {'arm' if len(arms) == 1 else 'arms'} with {seeds}. Each dot is a seed and the line across is the mean.",
+        "named": "Bars, because it's one value per name, measured from 0.",
+        "groups": f"Dots, because it's {nser} series over the same names, each its own mark.",
+    }[rule]
+    if rule == "named" and chose == "dots":
+        say = "Dots, because it's one value per name" + (" and bars from 0 would hide the differences." if not bars_ok and asked != "bars" else ".")
+    elif rule == "arms" and chose == "bars":
+        say = f"Bars of the means, because it's {len(arms)} arms with {seeds}."
+    elif rule == "groups" and chose == "bars":
+        say = f"Bars, because it's {nser} series over the same names."
+    elif chose == "line" and rule != "ordered":
+        say = "A line, because x is in order."
+    if asked and asked not in out["forms"] and rule != "many":
+        say += {"bars": " The agent asked for bars, but from 0 they would hide the differences.",
+                "line": " The agent asked for a line, but x repeats, so it has no order to follow."}.get(asked, "")
+    if off and chose in ("dots", "line"):
+        say += " The spread is under 1% of the values, so the axis counts up from a printed base."
+    return say
+
+
+def attach(blocks) -> None:
+    """Each chart block among these gets its form (in place): what the app and the shared page draw from."""
+    for b in blocks or []:
+        if isinstance(b, dict) and b.get("type") == "chart":
+            try:
+                b["form"] = pick(b)
+            except (ValueError, TypeError, ArithmeticError, KeyError):     # a chart that can't be read is a table
+                b["form"] = {"rule": "many", "pick": "table", "forms": ["table"], "why": "A table: these numbers couldn't be drawn.", "keep": True}
+
+
+def wire(form: dict) -> dict:
+    """A form as the notebook read sends it: without its words, which the app says from the same fields (cfWhy in
+    app.js), so a big notebook's read stays small. A form whose words aren't one of the rules' keeps them."""
+    if not form.get("keep"):
+        form.pop("why", None)
+    if not form.get("offset"):
+        form.pop("offset", None)
+    return form

@@ -33,8 +33,8 @@ def test_declared_metric_first_and_at_most_four_charts():
 
 
 def test_one_arm_by_seed_a_seedless_series_as_a_line_and_a_lone_number_no_chart():
-    by_seed, = SHOW.run_charts(rows("acc", "new", [0.8, 0.9, 0.85]))
-    assert by_seed["kind"] == "strip" and [p[0] for p in by_seed["series"][0]["points"]] == ["0", "1", "2"] and "seed" in by_seed["x_label"]
+    by_seed, = SHOW.run_charts(rows("acc", "new", [0.8, 0.9, 0.85]))         # one arm with its seeds: one column, a mean
+    assert by_seed["kind"] == "strip" and [p[0] for p in by_seed["series"][0]["points"]] == ["new"] * 3 and by_seed["form"]["rule"] == "arms"
     steps, = SHOW.run_charts([{"name": "loss", "value": v, "seed": None, "arm": None} for v in (3.0, 2.1, 1.7, 1.6)])
     assert steps["kind"] == "line" and steps["series"][0]["points"] == [[1, 3.0], [2, 2.1], [3, 1.7], [4, 1.6]]
     assert SHOW.run_charts([{"name": "n", "value": 7, "seed": None, "arm": None}]) == []
@@ -44,12 +44,15 @@ def test_one_arm_by_seed_a_seedless_series_as_a_line_and_a_lone_number_no_chart(
 def test_charts_hold_to_the_show_shape_and_a_name_that_reads_as_markup_is_left_to_the_table():
     many = rows("acc", "a" * 40, list(range(150))) + rows("acc", "b", list(range(150)))
     [b] = SHOW.run_charts(many)
-    assert SHOW.validate([b]) == [b]                                           # an ordinary chart block, as an agent's is
-    assert len(b["series"][0]["points"]) <= SHOW.POINTS_MAX and all(len(p[0]) <= 24 for p in b["series"][0]["points"])
+    plain = {k: v for k, v in b.items() if k not in ("metric", "form")}
+    assert SHOW.validate([plain]) == [plain]                                   # an ordinary chart block, as an agent's is
+    assert len(b["series"][0]["points"]) <= SHOW.POINTS_MAX and all(len(p[0]) <= SHOW.LABEL_MAX for p in b["series"][0]["points"])
     assert SHOW.run_charts(rows("<script>", "a", [1, 2]) + rows("<script>", "b", [3, 4])) == []
     arms = [m for k in range(12) for m in rows("acc", f"arm{k}", [k, k + 1])]
     [b] = SHOW.run_charts(arms)
-    assert len({p[0] for p in b["series"][0]["points"]}) == SHOW.RUN_ARMS and b["x_label"] == "version · 8 of 12 versions"
+    assert len({p[0] for p in b["series"][0]["points"]}) == 12 and b["x_label"] == "version"      # every version: none dropped
+    many = [m for k in range(SHOW.RUN_ARMS + 1) for m in rows("acc", f"arm{k}", [k, k + 1])]
+    assert SHOW.run_charts(many) == []                                          # past what a chart shows whole: the run's table
 
 
 def test_seeds_and_arms_are_read_as_the_gate_reads_them_and_groups_each_count():
@@ -71,7 +74,7 @@ def test_every_arm_keeps_its_share_of_points_and_like_names_stay_apart():
     long = "a-very-long-arm-name-that-goes-on"
     [b] = SHOW.run_charts(rows("m", long + "-1", [1, 2]) + rows("m", long + "-2", [3, 4]) + rows("m", None, [5, 6]) + rows("m", "no arm", [7, 8]))
     cols = list(dict.fromkeys(p[0] for p in b["series"][0]["points"]))
-    assert len(cols) == 4 and len(set(cols)) == 4 and all(len(x) <= 24 for x in cols)
+    assert len(cols) == 4 and len(set(cols)) == 4 and all(len(x) <= SHOW.LABEL_MAX for x in cols)
 
 
 def test_the_axis_says_version_and_arm_names_read_as_words():
@@ -83,7 +86,7 @@ def test_the_axis_says_version_and_arm_names_read_as_words():
     [b] = SHOW.run_charts(rows("m", "own_full", [1, 2]) + rows("m", "own full", [3, 4]))
     assert list(dict.fromkeys(p[0] for p in b["series"][0]["points"])) == ["own full", "own full 2"]    # still two columns
     one, = SHOW.run_charts(rows("acc", "own_full", [0.8, 0.9, 0.85]))
-    assert one["x_label"] == "seed · own full"
+    assert one["x_label"] == "version" and one["series"][0]["points"][0][0] == "own full"
 
 
 def test_numbers_too_close_to_step_through_still_draw():

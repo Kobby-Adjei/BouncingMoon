@@ -43,7 +43,7 @@ def test_a_runs_metric_lines_are_charted_on_its_cell(board):
             box = pg.locator(f"[data-k='rcharts-r{cr.split(':')[1]}']")
             box.wait_for(state="visible", timeout=60000)
             assert box.locator("svg.sb-chart").count() == 2
-            assert box.locator("svg.sb-chart circle").count() == 20                # a dot per arm and seed, two metrics
+            assert box.locator("svg.sb-chart circle.cf-dot").count() == 20         # a dot per arm and seed, two metrics
             labels = [x.get_attribute("aria-label") for x in box.locator("svg.sb-chart").all()]
             assert labels[0].startswith("ece. ") and labels[1].startswith("acc. ")
             r = [x.bounding_box() for x in box.locator("svg.sb-chart").all()]
