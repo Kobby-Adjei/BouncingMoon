@@ -3893,7 +3893,10 @@ async function openReport(f, print, opts = {}) {
   const secAt = (el) => { let k = -1; secs.forEach((x, i) => { if (x.el === el || x.el.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) k = i; }); return k; };
   let secNow = -2;
   const markSec = (k) => { if (k === secNow) return; secNow = k; secs.forEach((x, i) => { x.a.classList.toggle("cur", i === k); if (i === k) x.a.setAttribute("aria-current", "true"); else x.a.removeAttribute("aria-current"); }); };
-  const bySight = () => { if (voice.playing()) return; const top = box.querySelector(".rdbar").getBoundingClientRect().bottom + 90;
+  // near the end the line slides down to the bottom edge, so short last sections whose headings can't reach it still get their turn
+  const bySight = () => { if (voice.playing()) return; const line = box.querySelector(".rdbar").getBoundingClientRect().bottom + 90;
+    const max = box.scrollHeight - box.clientHeight, room = Math.min(box.clientHeight / 2, max), rest = max - box.scrollTop;
+    const top = room > 0 && rest < room ? line + (box.getBoundingClientRect().bottom - 1 - line) * (1 - rest / room) : line;
     let k = secs.length ? 0 : -1; secs.forEach((x, i) => { if (x.el.getBoundingClientRect().top < top) k = i; }); markSec(k); };
   const off = [];
   box.addEventListener("scroll", () => { bySight(); sel.place(); }, { passive: true });     // the bar stays over its words

@@ -288,7 +288,11 @@ def test_version_2_shows_what_changed_with_version_1_a_press_away_and_listen_pla
         box = pg.locator('[data-k="reader-wave"]').bounding_box()
         pg.mouse.click(box["x"] + box["width"] * 0.9, box["y"] + box["height"] / 2)
         until(pg, "document.querySelectorAll('[data-k=\"reader-wave\"] i.done').length >= 100")
-        assert pg.text_content('[data-k="reader-toc-3"]') == "What's next" and "cur" in pg.get_attribute('[data-k="reader-toc-3"]', "class")
+        # it scrolls to the end there; once it settles, the contents still marks the last section (paused: by sight)
+        assert pg.text_content('[data-k="reader-toc-3"]') == "What's next"
+        until(pg, "(r => r.scrollTop >= r.scrollHeight - r.clientHeight - 1)(document.querySelector('.reader'))")
+        pg.evaluate("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))")    # its last scroll event is handled
+        assert "cur" in pg.get_attribute('[data-k="reader-toc-3"]', "class")
         pg.click('[data-k="reader-speed"]')
         assert pg.text_content('[data-k="reader-speed"]') == "1.25×"
         select_text(pg, "The rotation result held, but only for layers up to 8.")           # Read from here: it goes to those words
