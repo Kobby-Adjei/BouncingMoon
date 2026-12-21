@@ -23,6 +23,7 @@ jobs:
         with:
           python-version: "3.12"        # same as relay/Dockerfile
           cache: pip
+          cache-dependency-path: relay/Dockerfile   # the packages are pinned there; no requirements.txt
 
       # The same system tools the Dockerfile installs: ffmpeg (media) and poppler (PDFs).
       - name: System tools
