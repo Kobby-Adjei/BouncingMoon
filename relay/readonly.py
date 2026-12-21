@@ -1188,6 +1188,10 @@ details.more .outp { padding-left: 0; }
 .activity .talk > *, .activity .said, .activity .said > div { min-width: 0; }
 .activity .when { font-family: var(--mono); font-size: 13.5px; color: var(--ink2); }
 .foot { margin: 40px 0 0 64px; font-size: 13.5px; color: var(--ink2); }
+/* a chart is drawn CF_W wide and never scaled down, so its text stays 13.5px on a phone: a narrow screen scrolls the
+   chart sideways inside its own box, never the page */
+.cf-fig { overflow-x: auto; }
+.cf-fig svg.plot { max-width: none; }
 details.chorefold > summary { cursor: pointer; list-style: none; }
 details.chorefold > summary::-webkit-details-marker { display: none; }
 details.chorefold .folded { margin-top: 6px; border-left: 2px solid var(--line2); }
@@ -1295,75 +1299,305 @@ def _numtxt(v) -> str:
 
 SERIES_INK = ["fill:var(--ink)", "fill:var(--bg)", "fill:var(--ink);fill-opacity:.4", "fill:var(--bg);stroke-dasharray:3 2"]
 SERIES_DASH = ["", "6 4", "2 3", "9 3 2 3"]
+CF_W, CF_PLOT = 560, 210                     # the shared page draws a chart this wide (on a phone it scrolls in its box)
+
+
+def _tw(text, bold: bool = False) -> float:
+    """A label's width at 13.5px, near enough to leave it room (the app measures it in the page's own font)."""
+    return len(str(text)) * (7.9 if bold else 7.4)
+
+
+def _wrap(text, room: float) -> list:
+    """Wrapped at spaces, hyphens and underscores; a word wider than the room breaks inside it. Never cut."""
+    t = str(text)
+    if _tw(t) <= room:
+        return [t]
+    out, cur = [], ""
+    for part in re.split(r"(?<=[\s_\-/.])", t):
+        if cur and _tw(cur + part) > room:
+            out.append(cur.rstrip())
+            cur = ""
+        if _tw(part) > room:
+            for ch in part:
+                if cur and _tw(cur + ch) > room:
+                    out.append(cur)
+                    cur = ""
+                cur += ch
+        else:
+            cur += part
+    if cur.strip():
+        out.append(cur.rstrip())
+    return out
+
+
+def _fix(v: float, ref: float) -> str:
+    """4 significant digits of the largest value, the same decimals for all (app.js cfFix)."""
+    return f"{v:.{min(8, max(0, 3 - math.floor(math.log10(abs(ref) or 1))))}f}"
+
+
+def _mean(xs) -> float:
+    return sum(xs) / len(xs)
+
+
+def _cf_data(b: dict) -> dict:
+    ser = [{"name": x.get("name") or "", "k": k, "points": x["points"]} for k, x in enumerate(b["series"])]
+    cats = list(dict.fromkeys(str(p[0]) for x in ser for p in x["points"]))
+    sd = lambda x, i: (x.get("seeds") or [None] * len(x["points"]))[i]       # each point's own seed, when the hub knows it
+    cols = [{"name": c, "pts": [(p[1], x["k"], sd(b["series"][x["k"]], i)) for x in ser for i, p in enumerate(x["points"]) if str(p[0]) == c]} for c in cats]
+    return {"ser": ser, "cols": cols, "all": [p[1] for x in ser for p in x["points"]], "multi": len(ser) > 1}
+
+
+def _cf_axis(vals, from0: bool, offset: bool) -> dict:
+    lo, hi = min(vals), max(vals)
+    if from0:
+        lo, hi = min(lo, 0), max(hi, 0)
+    ax = ticks(lo, hi, 5)
+    if lo >= 0 and ax["min"] < 0 and (from0 or not offset):
+        ax["list"] = [v for v in ax["list"] if v >= 0]
+        ax["min"] = 0
+    step = ax["list"][1] - ax["list"][0] if len(ax["list"]) > 1 else 0
+    dec = len((ax["fmt"](step).split(".") + [""])[1])
+    ax["offset"] = bool(offset) and not from0
+    ax["label"] = lambda v, i: ("+" + f"{v - ax['list'][0]:.{dec}f}") if ax["offset"] and i > 0 else ax["fmt"](v)
+    return ax
+
+
+def _cf_frame(ax, L: float, right: float, top: float):
+    y = lambda v: top + CF_PLOT - (v - ax["min"]) / (ax["max"] - ax["min"]) * CF_PLOT
+    out = ("<g class=cf-grid>" + "".join(f"<line x1='{L:.0f}' x2='{right:.0f}' y1='{y(v):.1f}' y2='{y(v):.1f}' />" for v in ax["list"]) + "</g>"
+           + "<g class=cf-tick text-anchor=end>" + "".join(
+               f"<text x='{L - 8:.0f}' y='{y(v) + 4.5:.1f}'{' class=cf-base' if ax['offset'] and i == 0 else ''}>{esc(ax['label'](v, i))}</text>"
+               for i, v in enumerate(ax["list"])) + "</g>"
+           + f"<line class=cf-axis x1='{L:.0f}' x2='{right:.0f}' y1='{top + CF_PLOT}' y2='{top + CF_PLOT}' />")
+    return out, y
+
+
+def _svg(W, H, label, body) -> str:
+    return f"<svg class='plot sb-chart' width={W:.0f} height={H:.0f} viewBox='0 0 {W:.0f} {H:.0f}' role=img aria-label='{esc(label)}'>{body}</svg>"
+
+
+def _cf_dots(b, d, f, W=CF_W):
+    ax = _cf_axis(d["all"], False, f.get("offset"))
+    L = math.ceil(max(_tw(ax["label"](v, i)) for i, v in enumerate(ax["list"]))) + 16
+    R, top, n, arms = 18, 12, len(d["cols"]), f["rule"] == "arms"
+    band = (W - L - R) / n
+    cx = lambda i: L + band * (i + 0.5)
+    names = [_wrap(c["name"], max(24, band - 10)) for c in d["cols"]]
+    nl = max(len(x) for x in names)
+    xl = _wrap(b["x_label"], W - L) if b.get("x_label") else []
+    H = top + CF_PLOT + 12 + nl * 18 + (8 + len(xl) * 18 if xl else 0) + 4
+    frame, y = _cf_frame(ax, L, W - R, top)
+    means = [_mean([p[0] for p in c["pts"]]) for c in d["cols"]]
+    ref, ns = max(abs(m) for m in means), len(d["ser"])
+    two = arms and n == 2 and f.get("diff")
+    body = [frame]
+    for i, c in enumerate(d["cols"]):
+        per = {}
+        for _, k, _s in c["pts"]:
+            per[k] = per.get(k, 0) + 1
+        seen = {}
+        for v, k, _s in c["pts"]:
+            seen[k] = j = seen.get(k, 0) + 1
+            m = per[k]
+            step = min(7, band * 0.45 / max(1, m))
+            x = cx(i) + ((k - (ns - 1) / 2) * min(12, band / (ns + 1)) if ns > 1 else 0) + (j - 1 - (m - 1) / 2) * step
+            who = f"{d['ser'][k]['name'] or 'series ' + str(k + 1)}, {c['name']}" if ns > 1 else c["name"]
+            st = f" style='{SERIES_INK[k % 4]}'" if ns > 1 else ""
+            body.append(f"<circle class=cf-dot cx='{x:.1f}' cy='{y(v):.1f}' r=4.5{st}><title>{esc(who)}: {_numtxt(v)}</title></circle>")
+        if arms and len(c["pts"]) > 1:
+            half, left = min(24, band * 0.3), two and i == 0
+            body.append(f"<line class=cf-mean x1='{cx(i) - half:.1f}' x2='{cx(i) + half:.1f}' y1='{y(means[i]):.1f}' y2='{y(means[i]):.1f}'>"
+                        f"<title>{esc(c['name'])}: mean {_fix(means[i], ref)} of {len(c['pts'])}</title></line>")
+            if band >= 110:
+                body.append(f"<text class=cf-v x='{(cx(i) - half - 6) if left else (cx(i) + half + 6):.1f}' y='{y(means[i]) + 4.5:.1f}' "
+                            f"text-anchor={'end' if left else 'start'}>{_fix(means[i], ref)}</text>")
+        body += [f"<text class=cf-name x='{cx(i):.1f}' y='{top + CF_PLOT + 20 + k * 18}' text-anchor=middle>{esc(ln)}</text>" for k, ln in enumerate(names[i])]
+    if two:
+        mx, y0, y1 = L + band, y(means[0]), y(means[1])
+        half, dv = min(24, band * 0.3), means[1] - means[0]
+        lab = ("−" if dv < 0 else "+") + _fix(abs(dv), ref)
+        body.append(f"<path class=cf-ref d='M{cx(0) + half + 2:.1f} {y0:.1f}H{mx:.1f}M{cx(1) - half - 2:.1f} {y1:.1f}H{mx:.1f}' />"
+                    f"<path class=cf-diff d='M{mx - 5:.1f} {y0:.1f}H{mx + 5:.1f}M{mx:.1f} {y0:.1f}V{y1:.1f}M{mx - 5:.1f} {y1:.1f}H{mx + 5:.1f}'><title>Difference of the means: {lab}</title></path>"
+                    f"<text class=cf-v x='{mx + 8:.1f}' y='{(y0 + y1) / 2 + 4.5:.1f}'>{lab}</text>")
+    body += [f"<text class=cf-tick x='{L + (W - R - L) / 2:.1f}' y='{top + CF_PLOT + 20 + nl * 18 + 8 + k * 18}' text-anchor=middle>{esc(ln)}</text>" for k, ln in enumerate(xl)]
+    say = ". ".join(f"{c['name']}: " + (f"mean {_numtxt(means[i])} of {len(c['pts'])}" if arms else ", ".join(_numtxt(p[0]) for p in c["pts"])) for i, c in enumerate(d["cols"]))
+    return _svg(W, H, f"{(b.get('title') or '') + '. ' if b.get('title') else ''}{say}.", "".join(body)), (ax["fmt"](ax["list"][0]) if ax["offset"] else None)
+
+
+def _cf_rows(b, d, f, kind, W=CF_W):
+    ns, unit = len(d["ser"]), (" " + b["y_label"]) if b.get("y_label") else ""
+    rows = []
+    for c in d["cols"]:
+        vals = []
+        for x in d["ser"]:
+            vs = [v for v, k, _s in c["pts"] if k == x["k"]]
+            vals.append(_mean(vs) if vs else None)
+        rows.append({"name": c["name"], "n": len(c["pts"]), "vals": vals})
+    rows.sort(key=lambda r: -(r["vals"][0] if r["vals"][0] is not None else -math.inf))
+    vals = [v for r in rows for v in r["vals"] if v is not None]
+    maxn = min(max(_tw(r["name"]) for r in rows), W * 0.38)
+    names = [_wrap(r["name"], maxn) for r in rows]
+    L, R = math.ceil(maxn) + 16, math.ceil(max(_tw(_numtxt(v), True) for v in vals)) + 16
+    bars = kind == "bars"                      # bars from 0; dots on the form's own axis, each on a guide across its row
+    ax = _cf_axis(vals, bars, not bars and f.get("offset"))
+    x = lambda v: L + (v - ax["min"]) / (ax["max"] - ax["min"]) * (W - L - R)
+    zero = ax["min"] <= 0 <= ax["max"]
+    x0, sub = x(0) if bars or zero else L, 20 if ns == 1 else 12
+    heights = [max(36, ns * (sub + 3) + 14, len(names[k]) * 18 + 14) for k in range(len(rows))]
+    ys, yy = [], 4
+    for hgt in heights:
+        ys.append(yy + hgt / 2)
+        yy += hgt
+    Hp = yy + 4
+    body = ["<g class=cf-grid>" + "".join(f"<line x1='{x(v):.1f}' x2='{x(v):.1f}' y1=0 y2='{Hp}' />" for v in ax["list"]) + "</g>",
+            "<g class=cf-tick text-anchor=middle>" + "".join(f"<text x='{x(v):.1f}' y='{Hp + 18}'{' class=cf-base' if ax['offset'] and i == 0 else ''}>{esc(ax['label'](v, i))}</text>"
+                                                             for i, v in enumerate(ax["list"])) + "</g>",
+            f"<line class=cf-axis x1='{x0:.1f}' x2='{x0:.1f}' y1=0 y2='{Hp}' />" if bars or zero else ""]
+    for k, r in enumerate(rows):
+        cy = ys[k]
+        body += [f"<text class=cf-name x='{L - 10}' y='{cy + 4.5 + (j - (len(names[k]) - 1) / 2) * 18:.1f}' text-anchor=end>{esc(ln)}</text>" for j, ln in enumerate(names[k])]
+        for si, v in enumerate(r["vals"]):
+            if v is None:
+                continue
+            yc, xe = cy + (si - (ns - 1) / 2) * (sub + 3), x(v)
+            who = f"{d['ser'][si]['name'] or 'series ' + str(si + 1)}, {r['name']}" if ns > 1 else r["name"]
+            tip = f"<title>{esc(who)}: {_numtxt(v)}{esc(unit)}{', the mean of ' + str(r['n']) if f['rule'] == 'arms' else ''}</title>"
+            st = f" style='{SERIES_INK[si % 4]}'" if ns > 1 else ""
+            if kind == "bars":
+                w, sg = abs(xe - x0), 1 if xe >= x0 else -1
+                rr, t0, b0 = min(4, w / 2), yc - sub / 2, yc + sub / 2
+                dd = (f"M{x0:.1f} {t0:.1f}h0.5V{b0:.1f}h-0.5Z" if w < 0.5 else
+                      f"M{x0:.1f} {t0:.1f}H{xe - sg * rr:.1f}a{rr:.1f} {rr:.1f} 0 0 {1 if sg > 0 else 0} {sg * rr:.1f} {rr:.1f}V{b0 - rr:.1f}"
+                      f"a{rr:.1f} {rr:.1f} 0 0 {1 if sg > 0 else 0} {-sg * rr:.1f} {rr:.1f}H{x0:.1f}Z")
+                body.append(f"<path class=cf-bar d='{dd}'{st}>{tip}</path>")
+            else:
+                body.append(f"<line class=cf-stem x1='{L:.1f}' x2='{W - R:.1f}' y1='{yc:.1f}' y2='{yc:.1f}' /><circle class=cf-dot cx='{xe:.1f}' cy='{yc:.1f}' r=5{st}>{tip}</circle>")
+            gap = 7 if kind == "bars" else 11
+            body.append(f"<text class=cf-v x='{(xe + gap) if xe >= x0 else (xe - gap):.1f}' y='{yc + 4.5:.1f}' text-anchor={'start' if xe >= x0 else 'end'}>{_numtxt(v)}</text>")
+    say = ", ".join(f"{r['name']} " + " and ".join("none" if v is None else _numtxt(v) for v in r["vals"]) for r in rows)
+    if b.get("y_label"):
+        body.append(f"<text class=cf-tick x='{L + (W - L - R) / 2:.1f}' y='{Hp + 38}' text-anchor=middle>{esc(b['y_label'])}</text>")
+    return (_svg(W, Hp + 26 + (20 if b.get("y_label") else 0), f"{(b.get('title') or '') + '. ' if b.get('title') else ''}{say}.", "".join(body)),
+            ax["fmt"](ax["list"][0]) if ax["offset"] else None)
+
+
+def _cf_line(b, d, f, dots_only: bool, W=CF_W):
+    d = {**d, "ser": [{**x, "points": sorted(x["points"], key=lambda p: p[0])} for x in d["ser"]]}     # drawn in x order
+    ax = _cf_axis(d["all"], False, f.get("offset"))
+    L = math.ceil(max(_tw(ax["label"](v, i)) for i, v in enumerate(ax["list"]))) + 16
+    top, ns = 12, len(d["ser"])
+    ends = [(x["points"][-1], ((x["name"] + " ") if ns > 1 and x["name"] else "") + _numtxt(x["points"][-1][1])) for x in d["ser"]]
+    R = min(W * 0.3, math.ceil(max(_tw(t, True) for _, t in ends)) + 20)
+    xs = sorted({p[0] for x in d["ser"] for p in x["points"]})
+    x0, x1 = xs[0], xs[-1]
+    px = lambda v: L + 8 + ((W - L - R - 8) / 2 if x1 == x0 else (v - x0) / (x1 - x0) * (W - L - R - 8))
+    xt = ticks(x0, x1 if x1 > x0 else x0 + 1, 6)
+    xl = _wrap(b["x_label"], W - L) if b.get("x_label") else []
+    H = top + CF_PLOT + 28 + (len(xl) * 18 + 4 if xl else 0)
+    frame, y = _cf_frame(ax, L, W - R + 8, top)
+    body = [frame, "<g class=cf-tick text-anchor=middle>" + "".join(f"<text x='{px(v):.1f}' y='{top + CF_PLOT + 20}'>{esc(xt['fmt'](v))}</text>" for v in xt["list"] if x0 <= v <= x1) + "</g>"]
+    body += [f"<text class=cf-tick x='{L + (W - R - L) / 2:.1f}' y='{top + CF_PLOT + 40 + k * 18}' text-anchor=middle>{esc(ln)}</text>" for k, ln in enumerate(xl)]
+    for k, x in enumerate(d["ser"]):
+        if not dots_only:
+            dash = f" stroke-dasharray='{SERIES_DASH[k % 4]}'" if SERIES_DASH[k % 4] else ""
+            body.append(f"<polyline class=cf-line points='{' '.join(f'{px(p[0]):.1f},{y(p[1]):.1f}' for p in x['points'])}'{dash} />")
+        st = f" style='{SERIES_INK[k % 4]}'" if ns > 1 else ""
+        for i, p in enumerate(x["points"]):
+            if dots_only or i == len(x["points"]) - 1 or (ns > 1 and len(x["points"]) <= 40):
+                body.append(f"<circle class=cf-dot cx='{px(p[0]):.1f}' cy='{y(p[1]):.1f}' r={'4' if dots_only else '3.5'}{st}><title>{esc(x['name'] or 'at')} {esc(p[0])}: {_numtxt(p[1])}</title></circle>")
+    placed = []
+    for p, t in sorted(ends, key=lambda e: y(e[0][1])):
+        at = y(p[1])
+        for q in placed:
+            if abs(q - at) < 17:
+                at = q + 17
+        placed.append(at)
+        body.append(f"<text class=cf-v x='{px(p[0]) + 9:.1f}' y='{at + 4.5:.1f}'>{esc(t)}</text>")
+    say = ". ".join(f"{x['name'] or 'values'}: from {_numtxt(x['points'][0][1])} at {esc(x['points'][0][0])} to {_numtxt(x['points'][-1][1])} at {esc(x['points'][-1][0])}" for x in d["ser"])
+    return _svg(W, H, f"{(b.get('title') or '') + '. ' if b.get('title') else ''}{say}.", "".join(body)), (ax["fmt"](ax["list"][0]) if ax["offset"] else None)
+
+
+def _cf_table(b, d, f) -> str:
+    """Every number, nothing cut (app.js cfTable). Arms with seeds the hub knows: a row per seed, each arm's value for that
+    seed. Arms whose seeds it doesn't know: a row per arm with all its values, so nothing reads as paired."""
+    th = lambda t, n=False: f"<th{' class=n' if n else ''}>{esc(t)}</th>"
+    td = lambda t, n=False: f"<td{' class=n' if n else ''}>{esc(t) if not isinstance(t, (int, float)) else _numtxt(t)}</td>"
+    many = max(len(c["pts"]) for c in d["cols"])
+    known = all(all(p[2] is not None for p in c["pts"]) and len({p[2] for p in c["pts"]}) == len(c["pts"]) for c in d["cols"])
+    if f["rule"] == "arms" and len(d["cols"]) <= 8 and known:
+        seeds = list(dict.fromkeys(p[2] for c in d["cols"] for p in c["pts"]))
+        if all(re.fullmatch(r"-?\d+", x) for x in seeds):
+            seeds.sort(key=int)
+        of = [{p[2]: p[0] for p in c["pts"]} for c in d["cols"]]
+        rows = "".join("<tr>" + td(sd) + "".join(td(o.get(sd, "–"), True) for o in of) + "</tr>" for sd in seeds)
+        rows += "<tr class=cf-means>" + td("Mean") + "".join(td(_mean([p[0] for p in c["pts"]]), True) for c in d["cols"]) + "</tr>"
+        head = th("Seed") + "".join(th(c["name"], True) for c in d["cols"])
+    elif f["rule"] == "arms" or (f["rule"] == "many" and many > 1 and not d["multi"]):
+        head = th(b["x_label"][:1].upper() + b["x_label"][1:] if b.get("x_label") else "Name") + th("Mean", True) + th("Values")
+        rows = "".join("<tr>" + td(c["name"]) + td(_mean([p[0] for p in c["pts"]]), True) + f"<td>{', '.join(_numtxt(p[0]) for p in c['pts'])}</td></tr>" for c in d["cols"])
+    else:
+        ordered = f["rule"] == "ordered" or ("line" in f["forms"] and all(not isinstance(p[0], str) for x in d["ser"] for p in x["points"]))
+        keys = sorted({p[0] for x in d["ser"] for p in x["points"]}) if ordered else [c["name"] for c in d["cols"]]
+        at = lambda x, key: ", ".join(_numtxt(p[1]) for p in x["points"] if (p[0] if ordered else str(p[0])) == key) or "–"
+        head = th(b["x_label"][:1].upper() + b["x_label"][1:] if b.get("x_label") else "x" if ordered else "Name") + "".join(
+            th(x["name"] or (f"Series {k + 1}" if d["multi"] else b.get("y_label") or "Value"), True) for k, x in enumerate(d["ser"]))
+        rows = "".join("<tr>" + td(str(key)) + "".join(f"<td class=n>{at(x, key)}</td>" for x in d["ser"]) + "</tr>" for key in keys)
+    return f"<div class=sb-scroll><table class='t cf-table'><thead><tr>{head}</tr></thead><tbody>{rows}</tbody></table></div>"
+
+
+def cf_flat_row(b: dict, own: bool = False) -> str:
+    """A metric that never changed: its name, its number and how often, no chart (app.js cfFlatRow)."""
+    f = b["form"]
+    more = f" · {esc(f['lo'])} to {esc(f['hi'])} before rounding" if f["lo"] != f["hi"] else ""
+    return (f"<div class=cf-frow><div class=cf-fname>{esc(b.get('title') or 'Every value')}</div><div class=cf-fnum>{_numtxt(f['value'])}</div>"
+            f"<div class=cf-fsay>same in all {f['n']} {'runs' if own else 'values'}<span class=dim>{more}</span></div><div class=cf-ftools></div></div>")
+
+
+INFO_SVG = ("<svg class=i viewBox='0 0 16 16' width=15 height=15 aria-hidden=true fill=none stroke=currentColor stroke-width=1.5>"
+            "<circle cx=8 cy=8 r=6 /><path d='M8 7.2v4' /><circle cx=8 cy=4.9 r=.5 fill=currentColor /></svg>")
 
 
 def show_chart(b: dict, own: bool = False) -> str:
-    """An agent's chart as the app draws it (showChart in app.js): strip, bar or line, from numbers only. own: the hub's own
-    chart of a run's numbers, in ink with its text at 13.5."""
-    fs, ft, cw = "13.5", "13.5", 8.5                 # nothing readable under 13.5, an agent's chart as the hub's own
-    ser = b["series"]
-    vals = [p[1] for x in ser for p in x["points"]]
-    lo, hi = min(vals + ([0] if b["kind"] == "bar" else [])), max(vals + ([0] if b["kind"] == "bar" else []))
-    ax = ticks(lo, hi if hi > lo else lo + 1)
-    if lo >= 0 and ax["min"] < 0:                       # counts start at zero
-        ax["list"] = [v for v in ax["list"] if v >= 0]
-        ax["min"] = 0
-    X0, Y0, W, H = 68, 28, 358, 200
-    y = lambda v: Y0 + H - (v - ax["min"]) / (ax["max"] - ax["min"]) * H
-    # ink on paper (app.js SERIES_INK): colour is for state only, so series differ by shape, and lines by their dashes
-    cols = ["fill:var(--ink)"] * 4 if own else SERIES_INK
-    dash = lambda k: "" if own or not SERIES_DASH[k % 4] else f" stroke-dasharray='{SERIES_DASH[k % 4]}'"
-    marks, xl = [], []
-    if b["kind"] == "line":
-        xs = [p[0] for x in ser for p in x["points"]]
-        x0, x1 = min(xs), max(xs)
-        px = lambda v: X0 + (W / 2 if x1 == x0 else (v - x0) / (x1 - x0) * W)
-        for k, x in enumerate(ser):
-            pts = " ".join(f"{px(p[0]):.1f},{y(p[1]):.1f}" for p in x["points"])
-            marks.append(f"<g style='stroke:var(--ink);{cols[k % 4]}'><polyline points='{pts}' style='fill:none' stroke-width=1.8{dash(k)} />"
-                         + "".join(f"<circle cx='{px(p[0]):.1f}' cy='{y(p[1]):.1f}' r=3 />" for p in x["points"][:40]) + "</g>")
-        xt = ticks(x0, x1 if x1 > x0 else x0 + 1, 5)
-        xl = [f"<text x='{px(v):.1f}' y='{Y0 + H + 16}'>{esc(xt['fmt'](v))}</text>" for v in xt["list"] if x0 <= v <= x1]
+    """A chart in the form its numbers pick (chartform.pick), as the app draws it (showChart in app.js): the same rules,
+    the first pick only (nothing here opens; the app's ⋯ switches forms). The ⓘ says which rule picked it."""
+    from .chartform import pick
+    kept = b.get("form") or {}                 # the notebook's read sends a form without its words: said again from the same rules,
+    f = kept if kept.get("why") else pick(b, flat=kept.get("rule") in (None, "flat"))     # never one number when it wasn't
+    if f["rule"] == "flat":
+        return f"<div class=cf-flat>{cf_flat_row({**b, 'form': f}, own)}</div>"
+    d, cur = _cf_data(b), f["pick"]
+    if cur == "table":
+        fig, base = _cf_table(b, d, f), None
+    elif cur == "line":
+        fig, base = _cf_line(b, d, f, False)
+    elif cur == "bars":
+        fig, base = _cf_rows(b, d, f, "bars")
+    elif f["rule"] == "named" or (f["rule"] == "many" and not d["multi"]):
+        fig, base = _cf_rows(b, d, f, "dots")
+    elif f["rule"] == "ordered":
+        fig, base = _cf_line(b, d, f, True)
     else:
-        cats = list(dict.fromkeys(str(p[0]) for x in ser for p in x["points"]))[:24]
-        bw = W / len(cats)
-        cx = lambda i: X0 + bw * (i + 0.5)
-        for k, x in enumerate(ser):
-            g = []
-            for j, p in enumerate(x["points"]):
-                if str(p[0]) not in cats:
-                    continue
-                i = cats.index(str(p[0]))
-                if b["kind"] == "bar":
-                    one = max(2, bw * 0.72 / len(ser))
-                    top, bot = y(max(p[1], 0)), y(min(p[1], 0))
-                    g.append(f"<rect x='{cx(i) - one * len(ser) / 2 + one * k:.1f}' y='{top:.1f}' width='{one - 1:.1f}' height='{max(0.5, bot - top):.1f}' />")
-                else:
-                    jit = [-6, 5, -2, 3, 8, -8, 0, 4, -4, 7][j % 10]
-                    off = (k - (len(ser) - 1) / 2) * 10 if len(ser) > 1 else 0
-                    g.append(f"<circle cx='{cx(i) + off + jit:.1f}' cy='{y(p[1]):.1f}' r=4 />")
-            marks.append(f"<g style='stroke:var(--ink);{cols[k % 4]}' stroke-width=1.2>" + "".join(g) + "</g>")
-        xl = [f"<text x='{cx(i):.1f}' y='{Y0 + H + 16}'>{esc(short(t, max(4, int(bw // cw))))}</text>" for i, t in enumerate(cats)]
-    named = len(ser) > 1 and any(x["name"] for x in ser)
-    legend, lx = "", X0
-    for k, x in enumerate(ser if named else []):
-        t = short(x["name"] or "", 18)
-        key = 30 if b["kind"] == "line" else 14          # a line's key is its own dash and dot, a bar's or a dot's its fill
-        legend += ((f"<line x1='{lx:.0f}' x2='{lx + 24:.0f}' y1=13 y2=13 style='stroke:var(--ink)' stroke-width=1.8{dash(k)} />"
-                    f"<circle cx='{lx + 12:.0f}' cy=13 r=3 style='stroke:var(--ink);{cols[k % 4]}' stroke-width=1.2 />") if b["kind"] == "line"
-                   else f"<rect x='{lx:.0f}' y=8 width=10 height=10 style='stroke:var(--ink);{cols[k % 4]}' stroke-width=1.2 />")
-        legend += f"<text x='{lx + key:.0f}' y=17 font-size=13.5 style='{FILL_INK}'>{esc(t)}</text>"
-        lx += key + 16 + len(t) * 7.8
-    say = ". ".join(f"{x['name'] or 'values'}: {len(x['points'])} points" for x in ser)
-    return (f"<svg class='plot sb-chart' viewBox='0 0 440 268' role=img aria-label='{esc((b['title'] + '. ') if b['title'] else '')}{esc(say)}.'>"
-            + (f"<text x='{X0 + W / 2}' y=18 font-size={ft} text-anchor=middle style='{FILL_INK}'>{esc(short(b['title'], 60))}</text>" if b["title"] and not named else "")
-            + legend + f"<rect x='{X0}' y='{Y0}' width='{W}' height='{H}' style='fill:var(--bg);{INK}' stroke-width=0.9 />"
-            + f"<g style='{INK}' stroke-width=0.9>" + "".join(f"<line x1='{X0 - 4}' x2='{X0}' y1='{y(v):.1f}' y2='{y(v):.1f}' />" for v in ax["list"]) + "</g>"
-            + f"<g font-size={fs} style='{FILL_INK}' text-anchor=end>" + "".join(f"<text x='{X0 - 8}' y='{y(v) + 4:.1f}'>{esc(ax['fmt'](v))}</text>" for v in ax["list"]) + "</g>"
-            + f"<g font-size={fs} style='{FILL_INK}' text-anchor=middle>" + "".join(xl)
-            + (f"<text x='{X0 + W / 2}' y='{Y0 + H + 34}'>{esc(short(b['x_label'], 60 if own else 50))}</text>" if b.get("x_label") else "") + "</g>"
-            + (f"<text x=14 y='{Y0 + H / 2}' font-size={fs} style='{FILL_INK}' text-anchor=middle transform='rotate(-90 14 {Y0 + H / 2})'>{esc(short(b['y_label'], 28))}</text>" if b.get("y_label") else "")
-            + "".join(marks) + "</svg>")
+        fig, base = _cf_dots(b, d, f)
+    say = ""
+    if f.get("diff"):
+        up = "higher is better" in (b.get("title") or "")
+        n1, n2 = f["diff"]["seeds"]
+        ref = max(abs(_mean([p[0] for p in c["pts"]])) for c in d["cols"])
+        say = (f"<p class=cf-say><b>{esc(f['diff']['higher'] if up else f['diff']['lower'])}</b> is {'higher' if up else 'lower'} by "
+               f"<b>{_fix(f['diff']['by'], ref)}</b>{(' ' + esc(b['y_label'])) if b.get('y_label') else ''}"
+               f"<span class=dim> · {'mean of ' + str(n1) + ' seeds each' if n1 == n2 else 'means of ' + str(n1) + ' and ' + str(n2) + ' seeds'}</span></p>")
+    legend = ""
+    if d["multi"] and any(x["name"] for x in d["ser"]) and cur != "table":
+        legend = "<span class='sb-legend cf-legend'>" + "".join(
+            (f"<span><svg viewBox='0 0 26 10' width=26 height=10 aria-hidden=true><line x1=1 x2=25 y1=5 y2=5 style='stroke:var(--ink)' stroke-width=2"
+             + (f" stroke-dasharray='{SERIES_DASH[k % 4]}'" if SERIES_DASH[k % 4] else "") + " /></svg>" if cur == "line" else
+             f"<span><svg viewBox='0 0 12 12' width=12 height=12 aria-hidden=true><circle cx=6 cy=6 r=4.5 style='stroke:var(--ink);{SERIES_INK[k % 4]}' stroke-width=1.4 /></svg>")
+            + f"{esc(x['name'] or 'series ' + str(k + 1))}</span>" for k, x in enumerate(d["ser"])) + "</span>"
+    cap = " ".join(w for w in [f"The axis counts up from {base}." if base else "",
+                               "Each bar is the mean of its seeds." if cur == "bars" and f["rule"] == "arms" else "", b.get("cut") or ""] if w)
+    return (f"<div class='sb sb-chartbox cf' data-form={cur} style='max-width:{CF_W + 40}px'><div class=cf-head><p class=cf-title>{esc(b.get('title') or '')}</p>{legend}"
+            f"<div class=cf-tools><span class='ib cf-info' role=img title='{esc(f['why'])}' aria-label='{esc(f['why'])}'>{INFO_SVG}</span></div></div>"
+            f"{say}<div class=cf-fig>{fig}</div>" + (f"<p class='sb-cap cf-cap'>{esc(cap)}</p>" if cap else "") + "</div>")
 
 
 # pictures an agent showed (show.py: picture, heatmap, scatter), as the app draws them (showPicture, showHeatmap, showScatter
@@ -1525,14 +1759,22 @@ def show_scatter(b: dict) -> str:
 
 
 def run_charts_html(c: dict) -> str:
-    """The hub's own charts of a run's METRIC lines (show.run_charts), as the app draws them, all of them: nothing here opens."""
-    out = []
+    """The hub's own charts of a run's METRIC lines (show.run_charts), as the app draws them, all of them: nothing here
+    opens. Metrics that never changed are one line each, first; a chart the run cell of its task draws is linked to."""
+    flat, out = [], []
     for b in c.get("charts") or []:
         try:
-            out.append(f"<div class='sb sb-chartbox'>{show_chart(b, own=True)}</div>")
+            if (b.get("form") or {}).get("rule") == "flat":
+                flat.append(cf_flat_row(b, own=True))
+            else:
+                out.append(show_chart(b, own=True))
         except (ValueError, ArithmeticError, KeyError, TypeError):    # one chart that can't be drawn never takes the page down
             continue
-    return "<div class=runcharts>" + "".join(out) + "</div>" if out else ""
+    moved = "".join(f"<p class='rcap cf-elsewhere'>The chart of {esc(x.get('metric') or 'this metric')} is in the run "
+                    f"<a href='#c-{esc(x['cell'])}'>{esc(x['ref'])}</a> ↓</p>" for x in c.get("chart_in") or [])
+    if flat:
+        out.insert(0, "<div class=cf-flat>" + "".join(flat) + "</div>")
+    return moved + ("<div class=runcharts>" + "".join(out) + "</div>" if out else "")
 
 
 def show_block(b: dict, page=None) -> str:
@@ -1561,7 +1803,7 @@ def show_block(b: dict, page=None) -> str:
         return (f"<div class='sb sb-metric'><span class=sb-mlabel>{esc(b['label'])}</span><span class=sb-mvalue><b>{_numtxt(b['value'])}</b>"
                 + (f"<span class=sb-unit>{esc(b['unit'])}</span>" if b.get("unit") else "") + f"</span>{delta}</div>")
     if t == "chart":
-        return f"<div class='sb sb-chartbox'>{show_chart(b)}</div>"
+        return show_chart(b)
     if t == "picture":
         return show_picture(b, page)
     if t == "drawing":
