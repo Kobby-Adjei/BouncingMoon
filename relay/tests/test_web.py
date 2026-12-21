@@ -161,7 +161,8 @@ def test_the_app_is_one_screen_a_notebook():
     # small button under the question (it opens the plan), never a control in the toolbar
     assert '"+ Ask"' not in js and "ask(d, preset)" not in js and '"data-k": "steps"' not in js and 'class: "stepbtn", type: "button", "data-k": "plan"' in js
     assert 'const ASK_REST = "Ask or tell the team… · @name picks who";' in js and "placeholder: ASK_REST," in js and 'stand(drawn("ask", askBar))' in js and ".askbar { position: sticky; bottom: 0;" in html
-    assert 'h("div", { class: "rail" }, tab("toc", "Table of contents", ICON.toc), tab("files", "Files", ICON.files), tab("find", "Search", ICON.find));' in js
+    assert 'h("div", { class: "rail" }, tab("toc", "Table of contents", ICON.toc), tab("files", "Files", ICON.files), tab("find", "Search", ICON.find),' in js
+    assert 'cmOn() ? tab("comments", ' in js            # comments (relay/comments.py): a fourth tab, for the notebook's people
     assert 'api("GET", `/labs/${enc(id)}/notebook` + (ui.showHidden ? "?hidden=1" : ""))' in js and "function runtimeButton()" in js
     # it opens on the notebook last open, else the newest, else a blank one with a question box
     assert 'go(pick ? `n/${pick.id}` : "new", true);' in js and '"aria-label": "Your question"' in js and "Papers to start from: arXiv ids or links" in js
@@ -1591,7 +1592,7 @@ def test_pr3_cells_hover_tools_and_cuts():
     assert ".sheet .shead h2 { font: 400 24px/1.25 var(--serif); }" in html
     assert 'yes ? h("div", { class: "sacts" }' in js
     # hover tools: icons only (Reply, Show work, Edit, Run again), rarer behind ⋯, never repeating the gutter
-    assert 'const FRONT_TOOLS = { edit: "edit", again: "play" };' in js
+    assert 'const FRONT_TOOLS = { edit: "edit", again: "play", comment: "comment" };' in js     # a comment, as Colab's cell toolbar has
     assert 'reply: p16("M6.5 3.8L2.8 7.5l3.7 3.7"' in js and '"data-k": "reply-" + c.id, title: "Reply", "aria-label": "Reply"' in js
     assert "visibility: hidden;" in html[html.index(".ctools {"):html.index(".ctools.byside")]
     assert "class: \"askwho\"" in js and ".askwho {" in html

@@ -2728,6 +2728,12 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     cells_mod.mount(app, auth, cells)
     from . import cellnotes as cellnotes_mod          # a person's private note on a cell: theirs alone (cellnotes.py)
     cellnotes_mod.mount(app, auth, cellnotes_mod.CellNotes(SimpleNamespace(store=store, now=_now, labs=labs)))
+    from . import comments as comments_mod            # comments on cells, as in Colab; an @agent is work for it (comments.py)
+    comments = comments_mod.Comments(SimpleNamespace(store=store, now=_now, labs=labs, tasks=tasks, talk=talk, person_of=person_of,
+                                                     lab_changed=lab_changed))
+    app.state.comments = comments
+    tasks.hub.comments = comments                    # a task a thread waits on ends: its result lands in the thread
+    comments_mod.mount(app, auth, comments)
 
     @app.get("/labs/{lab_id}/search")
     def search_lab(lab_id: str, q: str = Query(..., min_length=1, max_length=300),

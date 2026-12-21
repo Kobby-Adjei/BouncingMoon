@@ -91,6 +91,8 @@ const IC = {
   // the report's reader: listen (headphones), a note (a speech bubble with +), versions (a clock turning back), back, send, a link
   listen: () => i16(s("path", { d: "M2.8 10V8a5.2 5.2 0 0 1 10.4 0v2" }), s("rect", { x: "2.2", y: "9.4", width: "2.8", height: "4.4", rx: "1" }), s("rect", { x: "11", y: "9.4", width: "2.8", height: "4.4", rx: "1" })),
   note: p16("M2.5 3h11v7.6H7l-3 2.6v-2.6H2.5z", "M8 4.9v3.8M6.1 6.8h3.8"),
+  comment: p16("M2.5 3h11v7.6H7l-3 2.6v-2.6H2.5z"),                                  // a comment thread (relay/comments.py)
+  undo: p16("M5.2 3.6L2.4 6.4l2.8 2.8", "M2.4 6.4h7a3.6 3.6 0 0 1 0 7.2H7.2"),
   history: p16("M2.8 8a5.2 5.2 0 1 0 1.5-3.7", "M2.5 2.6v2.6h2.6M8 5.2V8l2 1.4"),
   chevL: p16("M10 3.5L5.5 8l4.5 4.5"),
   send: p16("M2.5 8h9M8 4.2L11.8 8 8 11.8"),
@@ -1477,6 +1479,7 @@ async function refresh(force, woke) {
       if (ui.side === "files" || atLastStep()) loadFiles(id); if (ui.side === "activity" && ui.acts) { ui.acts.lab = null; } }      // something changed: Files and Activity again
     else if (pendingDraw) draw({ live: true });
     loadPnotes(id);                            // your private notes on its cells: one read, yours alone (it tries again on the next read if it failed)
+    loadComments(id);                          // the comments: read again only when the notebook says they changed
   } catch (x) {
     if (id !== LAB || seq !== nbSeq || x.status === 401) return;
     if (!NB) {                                // it never opened: say so, and offer the others
@@ -1627,7 +1630,8 @@ function mobileDock() {
     h("nav", { class: "phdock", "aria-label": "Notebook navigation", "data-k": "phone-dock" },
       btn("toc", "Steps", ICON.toc, steps ? `${(lab.step || 0) + 1}/${steps}` : ""),
       btn("files", "Files", ICON.files, files ? String(files) : ""),
-      btn("find", "Search", ICON.find, ""))];
+      btn("find", "Search", ICON.find, ""),
+      cmOn() ? btn("comments", "Comments", IC.comment, NB.comments.open ? String(NB.comments.open) : "") : null)];
 }
 function shell(main, viewer) {
   const lab = NB && NB.lab;
@@ -2360,12 +2364,13 @@ function showSide(id) {
 }
 function sidebar() {
   const tab = (id, label, icon) => h("button", { type: "button", "data-k": "side-" + id, "aria-label": label, title: label, "aria-pressed": String(ui.side === id), onclick: () => showSide(id) }, icon());
-  const rail = h("div", { class: "rail" }, tab("toc", "Table of contents", ICON.toc), tab("files", "Files", ICON.files), tab("find", "Search", ICON.find));
+  const rail = h("div", { class: "rail" }, tab("toc", "Table of contents", ICON.toc), tab("files", "Files", ICON.files), tab("find", "Search", ICON.find),
+    cmOn() ? tab("comments", NB.comments.open ? `Comments, ${NB.comments.open} open` : "Comments", IC.comment) : null);
   const off = ["runs", "activity"].includes(ui.side);        // no tab of its own: a ✕ closes it
   const panel = !ui.side ? null : h("div", { class: "panel" + (off ? " closes" : "") },
     off ? h("button", { class: "x pclose", type: "button", "data-k": "side-close", title: "Close", "aria-label": "Close this panel", onclick: () => showSide(ui.side) }, IC.x()) : null,
-    ui.side === "toc" ? tocPanel() : ui.side === "runs" ? runsPanel() : ui.side === "files" ? filesPanel() : ui.side === "activity" ? activityPanel() : findPanel());
-  return h("nav", { class: "side" + (ui.side ? "" : " shut") + (ui.side === "runs" ? " wide" : ""), "aria-label": "Contents, files and search" }, rail, panel);
+    ui.side === "toc" ? tocPanel() : ui.side === "runs" ? runsPanel() : ui.side === "files" ? filesPanel() : ui.side === "activity" ? activityPanel() : ui.side === "comments" ? commentsPanel() : findPanel());
+  return h("nav", { class: "side" + (ui.side ? "" : " shut") + (["runs", "comments"].includes(ui.side) ? " wide" : ""), "aria-label": "Contents, files and search" }, rail, panel);
 }
 // a state as a mark from the one set, its word in a title and a label: ✓ done (green), ✕ failed or stuck (red), a dot
 // needs you (blue), a dashed ring working (amber), an open ring waits (grey)
@@ -2694,7 +2699,7 @@ function draw(opts) {
   const pick = barPick();
   ui.pick = pick;                               // the need line above the Ask box shows its first decision
   ui.held = barHolds(pick);                     // what the Needs you bar holds: its cells say so in one line, without the controls
-  const look = JSON.stringify([[...ui.held], [...ui.open], ui.said.key || null, ui.confirm, ui.editNote ? ui.editNote.id : null, ui.ver, ui.reply ? [ui.reply.id, ui.reply.ask] : null, askState.pin ? askState.pin.cid : null, ui.change ? ui.change.id : null, PN.rev]);   // what a cell's look depends on, besides its data
+  const look = JSON.stringify([[...ui.held], [...ui.open], ui.said.key || null, ui.confirm, ui.editNote ? ui.editNote.id : null, ui.ver, ui.reply ? [ui.reply.id, ui.reply.ask] : null, askState.pin ? askState.pin.cid : null, ui.change ? ui.change.id : null, PN.rev, CM.lab === LAB ? CM.rev : null]);   // what a cell's look depends on, besides its data
   const cells = [], placed = new Set(), chores = choresBy(), lined = new Set(), lead = leadOf();
   const judgedIdeas = new Set(NB.cells.filter((k) => k.kind === "verdict").map((k) => k.idea));     // an idea cell reads differently once its result is in
   const groups = new Map();
@@ -2704,7 +2709,7 @@ function draw(opts) {
     const v = inView(c), x = c.idea && idea(c.idea);
     let el;
     if (c.lean) { lean.push(c.id); el = mark(leanCell(c, num), traced && traced.has(c.id)); cells.push(el); return el; }       // its text is on its way
-    try { el = decorate(v, (RENDER[v.kind] || (() => null))(v, num), c); if (el && !raw && narrates(v)) el = narrated(v, el, v.by !== lead); try { pnoteLine(v, el); } catch (e) { console.error(e); } }
+    try { el = decorate(v, (RENDER[v.kind] || (() => null))(v, num), c); if (el && !raw && narrates(v)) el = narrated(v, el, v.by !== lead); try { pnoteLine(v, el); cmMark(v, el); } catch (e) { console.error(e); } }
     catch (e) { el = brokenCell(v.id, num, e); }
     if (!el) return null;
     mark(el, traced && traced.has(c.id));
@@ -2820,11 +2825,12 @@ function draw(opts) {
   holdAnchor(anchor);
   keepSeen();
   pressing();
-  requestAnimationFrame(() => { if (follow) toEnd(); countNew(); ui.spot = workSpot(); placeNow(); needInSight(); measureAsk(); markQuotes(); moments(); });
+  requestAnimationFrame(() => { if (follow) toEnd(); countNew(); ui.spot = workSpot(); placeNow(); needInSight(); measureAsk(); markQuotes(); cmQuotes(); moments(); });
   for (const fn of liveSheets) try { fn(); } catch {}
   if (document.activeElement === act && act !== document.body) return;          // the focus never left: nothing to give back
   if (keepFind) { const f = $("find"); if (f) { f.focus(); f.setSelectionRange(...keepFind); } }
-  else if (k) { const el = app.querySelector(`[data-k="${CSS.escape(k)}"]`); if (el && !el.disabled) el.focus({ preventScroll: true }); }
+  else if (k) { const el = app.querySelector(`[data-k="${CSS.escape(k)}"]`); if (el && !el.disabled) { el.focus({ preventScroll: true });
+    if (el !== act && el.tagName === "TEXTAREA" && act.tagName === "TEXTAREA" && el.value === act.value) el.setSelectionRange(act.selectionStart, act.selectionEnd); } }    // a comment being typed keeps its caret
 }
 // what you are reading: the first part of the notebook below the top bar, and how far down the screen it sits. A live
 // redraw puts it back there, whatever grew, shrank or was drawn anew above it (Chrome's own anchoring loses a node that
@@ -2999,23 +3005,34 @@ function cell(id, { cls = "", run = null, n = null, mark = null }, ...body) {
 }
 // what you selected inside a cell, for a note that points at it (kept as you select: a menu press clears the selection)
 const selIn = (id) => ui.textSel && ui.textSel.cell === id ? ui.textSel.text : "";
-// select words in a cell and a small "Note for…" sits under them: the way to point someone in it at exactly that
+// select words in a cell and a small Comment sits under them: a thread on exactly those words (relay/comments.py)
 const noteFab = h("button", { class: "btn small notefab", type: "button", "data-k": "note-fab", hidden: true,
   onmousedown: (e) => e.preventDefault(),                         // keeps the selection while it's pressed
-  onclick: () => { const t = ui.textSel, c = t && NB && NB.cells.find((k) => k.id === t.cell); noteFab.hidden = true; if (c) noteSheet(c, t.text); } }, "Note for…");
+  onclick: () => { const t = ui.textSel, c = t && NB && NB.cells.find((k) => k.id === t.cell); noteFab.hidden = true; if (c) commentOn(c); } }, IC.comment(), "Comment");
 document.body.append(noteFab);
 document.addEventListener("selectionchange", () => {
   const s = document.getSelection(), n = s && s.rangeCount ? s.getRangeAt(0).commonAncestorContainer : null;
   const at = n && (n.nodeType === 1 ? n : n.parentElement), c = at && at.closest && at.closest("section.cell[data-cell]");
   const text = s ? String(s).trim() : "";
   const rng = s && s.rangeCount ? s.getRangeAt(0) : null;
-  const can = !!(c && text && NB && isPerson() && NB.me.member && othersIn().length && !at.closest("textarea, input, [contenteditable], .pnote")
+  const can = !!(c && text && cmOn() && !at.closest("textarea, input, [contenteditable], .pnote")
     && ![...c.querySelectorAll(".pnote")].some((p) => rng.intersectsNode(p)));       // your private words never go into a note others read
-  if (can) { ui.textSel = { cell: c.dataset.cell, text: text.replace(/\s+/g, " ").slice(0, 600) };
+  if (can) { ui.textSel = { cell: c.dataset.cell, text: text.replace(/\s+/g, " ").slice(0, 600), ...sides(c, rng) };
     const r = s.getRangeAt(0).getBoundingClientRect();
     Object.assign(noteFab.style, { left: `${Math.max(8, Math.min(innerWidth - 120, r.left))}px`, top: `${Math.min(innerHeight - 44, r.bottom + 6)}px` }); }
   noteFab.hidden = !can;
 });
+// a little of the text before and after the selected words (W3C TextQuoteSelector's prefix and suffix): when the same words
+// come twice in a cell, these say which
+function sides(cellEl, rng) {
+  try {
+    const body = cellEl.querySelector(":scope > .cbody") || cellEl, a = document.createRange(), b = document.createRange();
+    a.selectNodeContents(body); a.setEnd(rng.startContainer, rng.startOffset);
+    b.selectNodeContents(body); b.setStart(rng.endContainer, rng.endOffset);
+    const sq = (x) => x.toString().replace(/\s+/g, " ");
+    return { prefix: sq(a).slice(-32) || null, suffix: sq(b).slice(0, 32) || null };
+  } catch { return {}; }
+}
 // the words a note points at, highlighted where they are in its cell (a note for you that you haven't seen: in blue)
 function markQuotes() {
   if (!NB) return;
@@ -3039,17 +3056,6 @@ function markQuotes() {
 const cellName = (c) => { const x = c.idea && idea(c.idea);
   return short(c.kind === "task" || c.kind === "check" ? `“${c.what}”` : c.kind === "experiment" ? `“${c.title}”` : c.kind === "run" ? runLabel(c.ref)
     : c.kind === "idea" && x ? `“${iname(x)}”` : c.kind === "paper" ? `arXiv ${c.arxiv}` : c.kind === "note" ? "a text cell" : c.title || "a cell", 60); };
-// a note for a person in the notebook, on a cell, pointing at the words you selected: it waits in their Needs you
-function noteSheet(c, quote) {
-  const folk = othersIn();
-  const to = select([...folk.map((p) => [p.handle, nm(p.handle)]), ["", "Everyone in it"]], folk[0] ? folk[0].handle : "", { "aria-label": "For", "data-k": "note-to" });
-  const q = h("textarea", { class: "plain", rows: "2", maxlength: "600", style: "width:100%", "data-k": "note-quote", placeholder: "Paste or select the words it points at (optional)", "aria-label": "The words it points at" }); q.value = quote || "";
-  const text = h("textarea", { class: "plain prose", rows: "4", maxlength: "20000", style: "width:100%", "data-k": "note-text", placeholder: "What you want them to see", "aria-label": "Your note" });
-  return sheet({ title: c ? `A note on ${cellName(c)}` : "A note", body: [field("For", to), field("Pointing at", q), field("Note", text)], yes: "Leave the note",
-    run: async () => { if (!text.value.trim()) { text.focus(); throw new Error("Write the note first."); }
-      const x = await api("POST", `/labs/${enc(LAB)}/notes`, { text: text.value.trim(), to: to.value || null, about: c ? c.id : null, quote: q.value.trim() || null });
-      await refresh(true); done(x.id, to.value ? `Left for ${nm(to.value)}` : "Left in the notebook"); return x; } });
-}
 const runBtn = (label, fn, kind, k) => h("button", { class: "runbtn" + (kind ? " " + kind : ""), type: "button", "aria-label": label, title: label, "data-k": k, onclick: fn },
   kind === "stop" ? IC.stop() : IC.play());
 // a cell's mark in the gutter, from the one icon set, its word in a title and for a screen reader: ✓ done (with how long
@@ -5531,6 +5537,181 @@ function pnoteLine(c, el) {
   return el;
 }
 
+// ---- comments on cells, as in Colab (relay/comments.py): a thread on a cell, or on words selected in it, with replies;
+// resolved and reopened; your own edited or deleted. An @agent is work for it, and its answer lands in the thread. The
+// threads are one read, made again when the notebook says they changed (NB.comments.rev). The gutter shows each cell's
+// count; the Comments panel lists them.
+const CM = { lab: null, rev: null, threads: [], gen: 0 };
+const cmOn = () => !!(NB && isPerson() && NB.me && NB.me.member && NB.comments);
+async function loadComments(id, force) {
+  if (!cmOn() || (!force && CM.lab === id && CM.rev === NB.comments.rev)) return;
+  const gen = ++CM.gen, rev = NB.comments.rev;
+  try {
+    const r = await api("GET", `/labs/${enc(id)}/comments`);
+    if (LAB !== id || gen !== CM.gen) return;
+    CM.lab = id; CM.rev = rev; CM.threads = r.threads || []; draw({ live: true });
+  } catch { if (LAB === id && gen === CM.gen) CM.rev = null; }      // the next read of the notebook tries again
+}
+const cmThreads = () => CM.lab === LAB ? CM.threads : [];
+const cmLive = (t) => t.comments.filter((x) => !x.deleted);
+// the words an open thread points at, marked in its cell (CSS highlights: the cell's DOM is untouched). The same words twice
+// in a cell: the text around them (prefix, suffix) says which, as the W3C TextQuoteSelector does
+function cmFind(body, t) {
+  const map = textMap(body), norm = [], at = [];
+  for (let i = 0, sp = true; i < map.all.length; i++) { const ch = map.all[i], w = /\s/.test(ch);
+    if (w && sp) continue; norm.push(w ? " " : ch); at.push(i); sp = w; }
+  const all = norm.join(""), q = t.quote;
+  let best = -1, score = -1;
+  for (let i = all.indexOf(q); i >= 0; i = all.indexOf(q, i + 1)) {
+    const sc = (t.prefix && all.slice(0, i).endsWith(t.prefix.trimStart()) ? 1 : 0) + (t.suffix && all.slice(i + q.length).startsWith(t.suffix.trimEnd()) ? 1 : 0);
+    if (sc > score) { best = i; score = sc; }
+  }
+  return best < 0 ? null : rangeIn(map, at[best], at[best + q.length - 1] + 1);
+}
+function cmQuotes() {
+  if (!marks() || !cmOn()) return;
+  const hl = new Highlight();
+  for (const t of cmThreads()) {
+    if (t.resolved || !t.quote) continue;
+    const body = document.querySelector(`#c-${CSS.escape(t.cell)} > .cbody`);
+    const r = body && cmFind(body, t);
+    if (r) hl.add(r);
+  }
+  CSS.highlights.set("cmquoted", hl);
+}
+// a thread needs you: an agent's question in it waits, or the last word in it mentions you and isn't yours
+const cmNeeds = (t) => !t.resolved && (t.agents.some((a) => a.asks.length) || (() => { const l = cmLive(t).slice(-1)[0];
+  return !!(l && l.by !== ME.handle && new RegExp(`(^|[^\\w.@])@${ME.handle.replace(/[.-]/g, "\\$&")}\\b`, "i").test(l.text)); })());
+const cmWorking = (t) => !t.resolved && t.agents.some((a) => a.waiting && ["waiting", "working"].includes(a.status));
+// the gutter mark: a bubble and the count of open threads (✓ when all are resolved), blue with "needs you" when one does
+function cmMark(c, el) {
+  const g = el && el.querySelector(":scope > .gut");
+  if (!g || !cmOn()) return el;
+  const ts = cmThreads().filter((t) => t.cell === c.id);
+  if (!ts.length) return el;
+  const open = ts.filter((t) => !t.resolved), need = open.some(cmNeeds);
+  const word = open.length ? `${plural(open.length, "open comment thread")}${need ? ", one needs you" : ""}` : `${plural(ts.length, "comment thread")}, resolved`;
+  g.append(h("button", { class: "cmmark" + (need ? " need" : open.length ? "" : " done"), type: "button", "data-k": "cm-mark-" + c.id, title: word, "aria-label": word,
+    onclick: () => openComments(c.id) }, IC.comment(), h("span", { text: open.length ? String(open.length) : "" }), !open.length ? IC.check() : null));
+  return el;
+}
+// open the panel on a cell's threads; with `draft`, a new comment on it (the words selected in it, and what it says first)
+function openComments(cell, draft) {
+  ui.cm = { cell: cell || null, filter: ui.cm && ui.cm.filter || "open" };
+  if (draft) ui.cmDraft = { cell, ...draft };
+  ui.side = "comments"; draw();
+  requestAnimationFrame(() => { const t = app.querySelector(draft ? '[data-k="cm-new-text"]' : ".cmpanel"); if (t) { if (!draft) t.setAttribute("tabindex", "-1"); t.focus({ preventScroll: true }); if (draft && t.value) t.setSelectionRange(t.value.length, t.value.length); } });
+}
+const commentOn = (c, text) => { const q = selIn(c.id), s = ui.textSel && ui.textSel.cell === c.id ? ui.textSel : {};
+  openComments(c.id, { quote: q || null, prefix: s.prefix || null, suffix: s.suffix || null, text: text || "" }); };
+// @ in a comment: the notebook's people and agents to pick from, narrowed by what follows the @
+function mentionBox(ta, onPick) {
+  const list = h("div", { class: "cmmention", role: "listbox", "aria-label": "Mention", hidden: true });
+  const at = () => { const m = /(^|[^\w.@])@([\w.-]*)$/.exec(ta.value.slice(0, ta.selectionStart)); return m ? m[2] : null; };
+  const paint = () => {
+    const q = at();
+    if (q == null) { list.hidden = true; return; }
+    const all = Object.values(NB.people).filter((p) => p.handle !== ME.handle && (p.handle.toLowerCase().startsWith(q.toLowerCase()) || nm(p.handle).toLowerCase().startsWith(q.toLowerCase())));
+    if (!all.length) { list.hidden = true; return; }
+    fill(list, ...all.map((p, i) => h("button", { type: "button", role: "option", "data-k": "cm-at-" + p.handle, "aria-selected": String(i === 0),
+      onmousedown: (e) => e.preventDefault(), onclick: () => pick(p.handle) }, avatar(p.handle, "sm"), h("span", { text: nm(p.handle) }), h("span", { class: "grow" }),
+      h("span", { class: "dim", text: p.person ? "person" : (p.role || "agent") }))));
+    list.hidden = false;
+  };
+  const pick = (handle) => { const end = ta.selectionStart, q = at() || "", start = end - q.length;
+    ta.value = ta.value.slice(0, start) + handle + " " + ta.value.slice(end); ta.setSelectionRange(start + handle.length + 1, start + handle.length + 1);
+    list.hidden = true; ta.focus(); if (onPick) onPick(); };
+  ta.addEventListener("input", paint);
+  ta.addEventListener("keydown", (e) => { if (!list.hidden && (e.key === "Tab" || e.key === "Enter") && !e.shiftKey && !e.metaKey && !e.ctrlKey) { const b = list.querySelector("button"); if (b) { e.preventDefault(); b.click(); } }
+    if (!list.hidden && e.key === "Escape") { e.stopPropagation(); list.hidden = true; } });
+  ta.addEventListener("blur", () => { list.hidden = true; });
+  return list;
+}
+// a box to write in: its words kept while the panel redraws; Ctrl or ⌘ Enter sends
+function cmBox(key, placeholder, send, onCancel) {
+  ui.cmText = ui.cmText || {};
+  const ta = area({ rows: "1", maxlength: "2000", class: "field cmta", "data-k": key, "aria-label": placeholder, placeholder });
+  ta.value = ui.cmText[key] || ""; grow(ta);
+  ta.addEventListener("input", () => { ui.cmText[key] = ta.value; });
+  const err = h("p", { class: "err", role: "alert" });
+  const go = async () => {
+    const text = ta.value.trim();
+    if (!text) { ta.focus(); return; }
+    b.disabled = true; err.textContent = "";
+    try { const r = await send(text); delete ui.cmText[key]; ta.value = ""; if (r && r.said && r.said !== "Comment added.") done(b, r.said, true); await refresh(true); loadComments(LAB, true); }     // done: where it went, in the hub's words
+    catch (x) { err.textContent = x.message || "That didn't work."; }
+    finally { b.disabled = false; }
+  };
+  ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); go(); } if (e.key === "Escape" && onCancel) { e.preventDefault(); e.stopPropagation(); onCancel(); } });
+  const b = ib(IC.send, "Send (Ctrl Enter)", { "data-k": key + "-send", onclick: go });
+  return h("div", { class: "cmbox" }, h("div", { class: "cmrow" }, ta, b, onCancel ? ib(IC.x, "Cancel", { "data-k": key + "-cancel", onclick: onCancel }) : null), mentionBox(ta), err);
+}
+const cmCell = (id) => NB.cells.find((k) => k.id === id);
+const cmWhere = (id) => { const c = cmCell(id), n = (ui.nums || ui.lastNums || new Map()).get(id);
+  return [n != null ? `[${n}]` : null, c ? (c.kind === "signoff" ? `Plan, ${c.step_name}` : cellName(c)) : id].filter(Boolean).join(" "); };
+// a comment's words, with each @name marked
+const cmWords = (text) => String(text).split(/((?:^|[^\w.@])@[\w.-]+)/).map((p) => { const m = /^(.?)@([\w.-]+)$/.exec(p);
+  return m && NB.people[m[2].toLowerCase()] ? [m[1], h("b", { class: "cmat", text: "@" + m[2] })] : p; }).flat();
+function cmComment(t, x) {
+  const mine = x.by === ME.handle, editing = ui.cmEdit === x.id;
+  const sent = x.sent && x.sent.length ? h("span", { class: "dim", title: `Went to ${x.sent.map(nm).join(", ")} as work` }, " · ", IC.send(), h("span", { class: "vh", text: "sent" })) : null;
+  const more = mine && !x.deleted && !editing ? ib(IC.more, "More", { "data-k": "cm-more-" + x.id, onclick: (e) => menu(e.currentTarget, [
+    { label: "Edit", icon: "edit", run: () => { ui.cmEdit = x.id; ui.cmText = ui.cmText || {}; ui.cmText["cm-edit-" + x.id] = x.text; draw(); const ta = app.querySelector(`[data-k="cm-edit-${x.id}"]`); if (ta) ta.focus(); } },
+    { label: "Delete", icon: "trash", danger: true, run: press(async () => { await api("DELETE", `/comments/${x.id}`); loadComments(LAB, true); return "Deleted"; }) }]) }) : null;
+  return h("li", { class: "cm" + (who(x.by).person ? "" : " ai"), "data-k": "cm-" + x.id }, avatar(x.by, "sm"),
+    h("div", { class: "cmhead" }, h("b", { text: nmYou(x.by) }), h("span", { class: "dim", text: ` ${ago(x.at)}` }), x.edited && !x.deleted ? h("span", { class: "dim", title: `Edited ${stamp(x.edited)}` }, " · ", IC.edit(), h("span", { class: "vh", text: "edited" })) : null, sent,
+      h("span", { class: "grow" }), more),
+    x.deleted ? h("p", { class: "cmtext dim", text: "Deleted." })
+      : editing ? cmBox("cm-edit-" + x.id, "Your comment", async (text) => { const r = await api("PUT", `/comments/${x.id}`, { text }); ui.cmEdit = null; return r; }, () => { ui.cmEdit = null; draw(); })
+      : h("p", { class: "cmtext" }, ...cmWords(x.text)),
+    x.task && !who(x.by).person ? h("a", { class: "dim cmtask", href: "#c-t" + x.task, onclick: (e) => { e.preventDefault(); jump("t" + x.task); }, text: `task ${x.task}` }) : null);
+}
+function cmThread(t) {
+  const live = cmLive(t), open = ui.cmOpen && ui.cmOpen.has(t.id), need = cmNeeds(t), work = cmWorking(t);
+  const shown = open || t.comments.length <= 4 ? t.comments : [t.comments[0], null, ...t.comments.slice(-2)];
+  const folks = [...new Set([t.by, ...live.map((x) => x.by), ...t.agents.map((a) => a.agent)])];
+  const state = t.resolved ? h("span", { class: "cmstate ok" }, IC.check(), h("span", { text: `resolved by ${who(t.resolved_by).you ? "you" : nm(t.resolved_by)}` }))
+    : need ? h("span", { class: "cmstate need" }, IC.need(), h("span", { text: "needs you" }))
+    : work ? h("span", { class: "cmstate wk" }, IC.work(), h("span", { text: "working" })) : null;
+  const res = t.resolved ? ib(IC.undo, "Reopen", { "data-k": "cm-reopen-" + t.id, onclick: press(async () => { await api("POST", `/comment-threads/${t.id}/reopen`); loadComments(LAB, true); return "Reopened"; }) })
+    : ib(IC.check, "Resolve", { "data-k": "cm-resolve-" + t.id, onclick: press(async () => { const r = await api("POST", `/comment-threads/${t.id}/resolve`); loadComments(LAB, true); return r.said; }) });
+  const asks = t.resolved ? [] : t.agents.flatMap((a) => a.asks.map((q) => h("div", { class: "cmask", "data-k": "cm-ask-" + q.id },
+    h("p", null, h("b", { text: `${nm(a.agent)} asks` }), " ", q.text),
+    q.options.length ? h("div", { class: "row" }, ...q.options.map((o) => h("button", { class: "btn small", type: "button", onclick: press(async () => {
+      const r = await api("POST", `/comment-threads/${t.id}/replies`, { text: o }); loadComments(LAB, true); return r.said; }) }, o))) : null)));
+  return h("article", { class: "cmthread" + (t.resolved ? " resolved" : "") + (ui.cm && ui.cm.cell === t.cell ? " here" : ""), "data-k": "cm-thread-" + t.id },
+    h("div", { class: "cmtop" }, h("a", { class: "cmwhere", href: "#c-" + t.cell, onclick: (e) => { e.preventDefault(); jump(t.cell); }, text: cmWhere(t.cell) }),
+      h("span", { class: "grow" }), folks.length > 2 ? h("span", { class: "cmfaces", title: folks.map(nm).join(", ") }, ...folks.slice(0, 3).map((f) => avatar(f, "xs")), folks.length > 3 ? h("span", { class: "dim", text: `+${folks.length - 3}` }) : null) : null,
+      state, res),
+    t.quote ? h("blockquote", { class: "cmquote", text: t.quote }) : null,
+    h("ol", { class: "cmlist" }, ...shown.map((x) => x ? cmComment(t, x) : h("li", { class: "cmfold" }, h("button", { class: "link quiet", type: "button", "data-k": "cm-unfold-" + t.id,
+      onclick: () => { ui.cmOpen = ui.cmOpen || new Set(); ui.cmOpen.add(t.id); draw(); } }, plural(t.comments.length - 3, "more reply", "more replies"))))),
+    ...asks,
+    t.resolved ? null : cmBox("cm-reply-" + t.id, "Reply", (text) => api("POST", `/comment-threads/${t.id}/replies`, { text })));
+}
+function commentsPanel() {
+  if (!cmOn()) return h("div", { class: "cmpanel" }, h("h2", { text: "Comments" }), h("p", { class: "hint", text: "Only members of the notebook see its comments." }));
+  if (CM.lab !== LAB) loadComments(LAB);
+  const f = (ui.cm && ui.cm.filter) || "open", cell = ui.cm && ui.cm.cell;
+  const all = cmThreads().filter((t) => !cell || t.cell === cell);
+  const sets = { open: all.filter((t) => !t.resolved), mine: all.filter(cmNeeds), resolved: all.filter((t) => t.resolved) };
+  const pick = select([["open", `Open (${sets.open.length})`], ["mine", `For you (${sets.mine.length})`], ["resolved", `Resolved (${sets.resolved.length})`]], f,
+    { "aria-label": "Which threads", "data-k": "cm-filter" });
+  pick.addEventListener("change", () => { ui.cm = { ...(ui.cm || {}), filter: pick.value }; draw(); });
+  // on one cell: every thread on it, the open ones first; else the ones the filter picks, what needs you first
+  const list = (cell ? all : [...sets[f]]).sort((a, b) => (!!a.resolved - !!b.resolved) || (cmNeeds(b) - cmNeeds(a)) || (b.touched - a.touched));
+  const d = ui.cmDraft && ui.cmDraft.cell && (!cell || ui.cmDraft.cell === cell) ? ui.cmDraft : null;
+  if (d && d.text && !(ui.cmText && "cm-new-text" in ui.cmText)) { ui.cmText = ui.cmText || {}; ui.cmText["cm-new-text"] = d.text; }
+  const draft = d ? h("div", { class: "cmthread draft", "data-k": "cm-draft" }, h("div", { class: "cmtop" }, h("span", { class: "cmwhere", text: cmWhere(d.cell) })),
+    d.quote ? h("blockquote", { class: "cmquote", text: d.quote }) : null,
+    cmBox("cm-new-text", "Comment, @ to ask an agent", (text) => api("POST", `/labs/${enc(LAB)}/comments`, { cell: d.cell, text, quote: d.quote, prefix: d.prefix, suffix: d.suffix })
+      .then((r) => { ui.cmDraft = null; return r; }), () => { ui.cmDraft = null; if (ui.cmText) delete ui.cmText["cm-new-text"]; draw(); })) : null;
+  return h("div", { class: "cmpanel" }, h("div", { class: "cmhead2" }, h("h2", { text: "Comments" }), h("span", { class: "grow" }), cell ? null : pick),
+    cell ? h("p", { class: "cmon" }, h("span", { text: cmWhere(cell) }), h("span", { class: "grow" }),
+      !d ? ib(IC.plus, "New comment on this cell", { "data-k": "cm-add", onclick: () => openComments(cell, { text: "" }) }) : null,
+      ib(IC.x, "Every cell", { "data-k": "cm-all", onclick: () => { ui.cm = { ...ui.cm, cell: null }; draw(); } })) : null,
+    draft, list.length ? list.map(cmThread) : !draft ? h("p", { class: "hint", text: f === "resolved" ? "None resolved." : f === "mine" ? "Nothing waits for you." : "No open comments." }) : null);
+}
 // ---- what each cell lets you do: only what the hub allows this person, on that cell (the referee principle: change what
 // isn't evidence yet, never rewrite evidence; evidence can only be hidden from the view)
 // ---- trace: an idea's work, lit up. Asked for (Trace its work, in an idea's or verdict's ⋯), never on hover: its idea,
@@ -5657,7 +5838,7 @@ function cellActs(c) {
     if (head || c.giver === ME.handle) add("drop", "Drop it", null, dropTask(c), { rule: true });
   }
   if (pnotable(c)) acts.push({ key: "pnote", label: PN.map[pkey(c)] ? "Edit note" : "Add a note", icon: null, run: () => editPnote(c), about: "private" });
-  if (othersIn().length && c.kind !== "note") add("note-for", "Note for someone…", null, () => noteSheet(c, selIn(c.id)));
+  if (cmOn() && c.kind !== "draft") add("comment", "Comment", null, () => commentOn(c));      // a thread on it, as in Colab (relay/comments.py)
   return acts;
 }
 async function copyText(text, what) {
@@ -5680,7 +5861,7 @@ const compareAct = (c) => { const all = NB.cells.flatMap((k) => k.kind === "run"
 const compareRuns = (a, b) => go(`n/${enc(LAB)}/compare/${enc(a)}/${enc(b)}`);
 // the toolbar at a cell's top right, shown on hover and on focus; a delete asks here, inline, first
 // Edit and Run again are icons (a pen, ▷); everything rarer is behind ⋯, by name. Nothing here repeats the gutter's button.
-const FRONT_TOOLS = { edit: "edit", again: "play" };
+const FRONT_TOOLS = { edit: "edit", again: "play", comment: "comment" };
 function ctools(c, acts) {
   if (!acts.length) return null;
   const ask = (a, e) => { if (a.ask) { ui.confirm = { id: c.id, key: a.key }; draw(); const y = app.querySelector(`[data-k="yes-${CSS.escape(c.id)}"]`); if (y) y.focus(); } else a.run(e); };
@@ -6190,7 +6371,7 @@ function signoffCell(c) {
       return plan ? [planBlock(plan, c.id)] : foldProse(text, c.id);
     })()),
     ...relock.map(relockLine),
-    h("div", { class: "acts" }, go, NB.me.head ? h("button", { class: "btn", type: "button", "data-k": "change-" + c.id, onclick: () => askAgent({ to: c.by, what: "Change the plan: " }) }, "Change the plan") : null));
+    h("div", { class: "acts" }, go, NB.me.head ? h("button", { class: "btn", type: "button", "data-k": "change-" + c.id, onclick: () => commentOn(c, `@${c.by} `) }, "Change the plan") : null));
 }
 Object.assign(RENDER, { verdict: verdictCell, novelty: noveltyCell, paper: paperCell, night: nightCell, signoff: signoffCell });
 
