@@ -642,7 +642,7 @@ def test_agents_are_told_apart_by_name_kind_and_colour():
 def test_a_new_notebook_asks_its_question_plainly_and_names_pick_roles():
     js, html = app_files()
     assert 'placeholder: "e.g. Can frontier models tell which of two sounds came first?"' in js and '"Start notebook"' in js
-    assert 'opt("What would change your mind", wc), h("div", null, opt("Papers to start from", paper), onlyRow, paperErr)' in js and ".newq .qfield {" in html
+    assert 'opt("What would change your mind", wc), opt("How the agents work", how)),\n    h("div", { class: "nwgrid" }, h("div", null, opt("Papers to start from", paper), onlyRow, paperErr)' in js and ".newq .qfield {" in html
     assert 'const ROLE_WORDS = [["lead", "lead"], ["skeptic", "skeptic"], ["checker", "fact-checker"], ["fact", "fact-checker"], ["researcher", "researcher"]];' in js
     assert "function starterRoles(" not in js and "const team = picker = mine.length ? teamPicker(mine) : null;" in js     # nobody is in until added
 
@@ -778,7 +778,7 @@ def test_the_app_marks_names_the_same_way():
 def test_a_new_notebook_measures_early_and_can_be_a_reading_only_review():
     """The default method is Experiment first; Standard review stays a choice for a question only sources can settle."""
     js, _ = app_files()
-    assert 'opt("What would change your mind", wc), h("div", null, opt("Papers to start from", paper), onlyRow, paperErr), opt("How the agents work", how)' in js
+    assert 'opt("What would change your mind", wc), opt("How the agents work", how)),\n    h("div", { class: "nwgrid" }, h("div", null, opt("Papers to start from", paper), onlyRow, paperErr)' in js     # papers beside your work, to start from
     assert '["", "Experiment first", "a short plan, a quick prior-work check, a pilot run, then the full test"]' in js
     assert '["ready_standard", "Standard review", "reading only: for a question only sources can settle"]' in js
     assert "...(how.value ? { method: how.value } : {})" in js

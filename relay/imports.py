@@ -6,6 +6,8 @@ Two steps, and nothing is made before the person has seen what will be:
     POST /imports/read          {url} (JSON), or a ZIP as the raw body (?name=work.zip)   ->  the reading; nothing made yet
     GET  /imports/{id}                                                                 ->  the reading again
     POST /imports/{id}/make     {into: "new" | lab_…, rerun: "claim" | "all" | "none"}  ->  the notebook and its imported cells
+                                (a new one may carry the New screen's name, question, method, members and start: false;
+                                its agents start only once every file is in)
     POST /imports/{id}/lock                                     lock the README's drafted test, then rerun the runs it rests on
     POST /imports/{id}/rerun    {script, row}                                          run imported code again here
     PUT  /imports/{id}/licence  {licence}
@@ -57,6 +59,7 @@ from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from .datasources import size_words
+from .labs import MemberIn
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS imports(
@@ -137,16 +140,23 @@ class Private(ImportFailed):
 # ---------------------------------------------------------------- where it comes from
 def parse_url(url: str) -> dict:
     """A Hugging Face repo (a Space, a dataset or a model) or a GitHub repo, from the address someone pasted, with the
-    branch, tag or commit it names (else its default)."""
+    branch, tag or commit it names (else its default). A Colab notebook opened from GitHub is that GitHub repo."""
     s = str(url or "").strip()
     if not re.match(r"^https?://", s, re.I):
         s = "https://" + s
     try:
         u = urlsplit(s)
     except ValueError:
-        raise ImportFailed("Paste a Hugging Face or GitHub address, or drop a ZIP.") from None
+        raise ImportFailed("Paste a GitHub, Hugging Face or Colab address, or drop a ZIP.") from None
     host = (u.hostname or "").lower()
     parts = [p for p in u.path.split("/") if p]
+    if host == "colab.research.google.com" and parts[:1] == ["github"]:
+        # a Colab notebook opened from GitHub: colab.research.google.com/github/<owner>/<repo>/blob/<branch>/<path> is
+        # that file on GitHub, so it reads as github.com/<owner>/<repo>/blob/<branch>/<path> does
+        host, parts = "github.com", parts[1:]
+    elif host == "colab.research.google.com":
+        raise ImportFailed("The hub can't open a Colab notebook kept in Google Drive. In Colab, choose File › Download › "
+                           "Download .ipynb, then drop the file here.")
     if host in ("huggingface.co", "www.huggingface.co", "hf.co"):
         kind = "models"
         if parts and parts[0] in ("spaces", "datasets"):
@@ -163,11 +173,12 @@ def parse_url(url: str) -> dict:
         if len(parts) < 2 or not (NAME_RE.match(parts[0]) and NAME_RE.match(parts[1].removesuffix(".git"))):
             raise ImportFailed("That GitHub address doesn't name a repo: paste one like github.com/owner/name.")
         name = parts[1].removesuffix(".git")
-        rev = parts[3] if len(parts) > 3 and parts[2] == "tree" else None
+        # a folder (/tree/<branch>/…) or one file (/blob/<branch>/…): the repo at that branch, tag or commit
+        rev = parts[3] if len(parts) > 3 and parts[2] in ("tree", "blob") else None
         if rev and (not REV_RE.match(rev) or ".." in rev):
             rev = None
         return {"kind": "github", "repo": f"{parts[0]}/{name}", "rev": rev, "owner": parts[0], "label": f"github.com/{parts[0]}/{name}"}
-    raise ImportFailed("Paste a Hugging Face or GitHub address, or drop a ZIP.")
+    raise ImportFailed("Paste a GitHub, Hugging Face or Colab address, or drop a ZIP.")
 
 
 def clean_rel(name: str, root: str = "") -> Optional[str]:
@@ -992,6 +1003,15 @@ class ReadIn(BaseModel):
 class MakeIn(BaseModel):
     into: str = Field(default="new", max_length=40)
     rerun: str = Field(default="none", pattern=r"^(claim|all|fit|none)$")
+    # a new notebook, as the New screen gives it: its name, question, method and team (else from the README), and whether
+    # its agents start once everything is in. Left out, they start when the README gave a question; the New screen sends
+    # false, adds the person's other files, then starts it (POST /labs/{id}/begin)
+    name: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    question: Optional[str] = Field(default=None, max_length=600)
+    method: Optional[str] = Field(default=None, max_length=60)
+    members: list[MemberIn] = Field(default_factory=list, max_length=30)
+    papers_only: bool = False
+    start: Optional[bool] = None
 
 
 class RerunIn(BaseModel):
@@ -1333,12 +1353,17 @@ class Imports:
         files = tree(dest)
         r_tree = read_tree(dest, files, None)
         claim = reading.get("claim") or {}
+        start = False
         if into is None:
-            name = claim.get("title") or reading["source"].get("repo") or "Imported work"
+            name = body.name or claim.get("title") or reading["source"].get("repo") or "Imported work"
             name = name if len(name) <= 80 else name[:79].rsplit(" ", 1)[0].rstrip(" ,:;(") + "…"     # cut at a word
-            q = (claim.get("text") or "")[:600]
-            lab = self.hub.labs.create(me, LabIn(name=name, question=q, start=bool(q)))
+            q = (body.question or "").strip() or (claim.get("text") or "")[:600]
+            # made waiting: its agents start only once every file, script and the drafted test is in (below), so the
+            # lead's first briefing lists them all
+            lab = self.hub.labs.create(me, LabIn(name=name, question=q, method=body.method, members=body.members,
+                                                 papers_only=body.papers_only, start=False))
             lab_id = lab["id"]
+            start = bool(q) and body.start is not False       # a notebook starts with a question
             cloud = getattr(self.hub, "cloud", None)
             if cloud and cloud.can_run(who, "modal"):
                 try:
@@ -1405,6 +1430,13 @@ class Imports:
                 out.update(self.lock(me, iid, every=body.rerun == "all"))
             except ImportFailed as e:
                 out["error"] = str(e)
+        if start:                                         # everything is in: now its agents start
+            try:
+                self.hub.labs.begin(me, lab_id)
+            except Exception as e:                        # made all the same: Start in it starts it
+                out.setdefault("error", str(e))
+                start = False
+        out["started"] = start
         return out
 
     def _draft(self, c, who: str, lab, claim: dict, fields: dict, guessed: list, src: dict) -> Optional[str]:
