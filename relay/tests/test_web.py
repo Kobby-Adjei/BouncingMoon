@@ -1847,3 +1847,26 @@ def test_color_hierarchy_keeps_content_above_attribution_and_structure():
     assert ".outcome:has(.heldup)" in html
     assert ".choreline { display: inline-flex; align-items: center; gap: 8px; padding: 2px 0 2px 12px; border: 0; background: none; color: var(--ink3);" in html
     assert ".askform:has(.askhead .lvneed):has(.askta:placeholder-shown) .askrow .btn.primary" in html
+
+
+def test_every_grey_text_reads_at_4_5_to_1_on_every_ground_in_both_themes():
+    """--ink, --ink2 and --ink3 are text: each reads at 4.5:1 or more on the page, a code cell and a hovered row."""
+    import re
+    _, html = app_files()
+
+    def lum(h):
+        v = [int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        v = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in v]
+        return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]
+
+    def ratio(a, b):
+        hi, lo = sorted((lum(a), lum(b)), reverse=True)
+        return (hi + 0.05) / (lo + 0.05)
+
+    light = html[html.index(":root {"):]
+    dark = html[html.index(':root[data-theme="dark"]'):]
+    for theme in (light, dark):
+        tok = lambda n: re.search(rf"--{n}: (#[0-9A-Fa-f]{{6}})", theme).group(1)
+        for ink in ("ink", "ink2", "ink3"):
+            for ground in ("bg", "code", "hover"):
+                assert ratio(tok(ink), tok(ground)) >= 4.5, (ink, tok(ink), ground, tok(ground), round(ratio(tok(ink), tok(ground)), 2))

@@ -28,7 +28,7 @@
 @font-face { font-family: "BM Serif"; src: url("/static/serif-400-latin-ext.woff2") format("woff2"); font-weight: 400; font-display: swap;
   unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
 :root {
-  --bg: #FFFFFF; --ink: #16191D; --ink2: #59636E; --ink3: #838C97; --line: #D8DCE1; --line2: #E3E6EA; --edge: #C9CDD3;
+  --bg: #FFFFFF; --ink: #16191D; --ink2: #59636E; --ink3: #697079; --line: #D8DCE1; --line2: #E3E6EA; --edge: #C9CDD3;
   --code: #F6F7F8; --hover: #F0F3F8; --blue: #2456C8; --blue-ink: #173C8F; --wash: #E8EDF7;
   --green: #1F7A4D; --red: #B3261E; --amber: #8A5800; --hl: #FFF1A8; --btn: #1F2328; --on-btn: #FFFFFF;
   --k: #9D2BA8; --s: #1F7A4D; --n: #8A5800; --c: #5F6772; --shadow: 0 6px 20px rgba(31, 35, 40, .16);
@@ -38,13 +38,13 @@
   --heat-lo: #F3F4F6; --heat-hi: #1F2328;          /* an amount, quiet to strong: one grey ramp toward the ink */
 }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) { --bg: #0F1114; --ink: #F2F4F7; --ink2: #929BA8; --ink3: #68717F; --line: #2A2F36; --line2: #23272D; --edge: #3A4048;
+  :root:not([data-theme="light"]) { --bg: #0F1114; --ink: #F2F4F7; --ink2: #929BA8; --ink3: #818994; --line: #2A2F36; --line2: #23272D; --edge: #3A4048;
     --code: #171A1F; --hover: #1C2027; --blue: #8FB1FA; --blue-ink: #B5CBFC; --wash: #1B2438;
     --green: #63C492; --red: #F28B82; --amber: #E0AC4A; --hl: #5A4A00; --btn: #E6E8EB; --on-btn: #0F1114;
     --k: #D8A0E6; --s: #7FD1A3; --n: #E0AC4A; --c: #98A1AD; --shadow: 0 6px 24px rgba(0, 0, 0, .6);
     --s1: #6FB1E4; --s2: #F59A4A; --bad: #F2726F; --mute: #9AA1AB; --heat-lo: #23272D; --heat-hi: #E6E8EB; }
 }
-:root[data-theme="dark"] { --bg: #0F1114; --ink: #F2F4F7; --ink2: #929BA8; --ink3: #68717F; --line: #2A2F36; --line2: #23272D; --edge: #3A4048;
+:root[data-theme="dark"] { --bg: #0F1114; --ink: #F2F4F7; --ink2: #929BA8; --ink3: #818994; --line: #2A2F36; --line2: #23272D; --edge: #3A4048;
     --code: #171A1F; --hover: #1C2027; --blue: #8FB1FA; --blue-ink: #B5CBFC; --wash: #1B2438;
     --green: #63C492; --red: #F28B82; --amber: #E0AC4A; --hl: #5A4A00; --btn: #E6E8EB; --on-btn: #0F1114;
     --k: #D8A0E6; --s: #7FD1A3; --n: #E0AC4A; --c: #98A1AD; --shadow: 0 6px 24px rgba(0, 0, 0, .6);
