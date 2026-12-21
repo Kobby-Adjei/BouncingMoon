@@ -164,3 +164,37 @@ def test_each_chart_is_drawn_in_the_form_its_numbers_pick():
             b.close()
     finally:
         server.should_exit = True
+
+
+def test_the_shared_pages_charts_keep_their_text_at_13_5px_on_a_phone():
+    """Codex on #311: the shared page drew each chart 560 wide and let the browser shrink it, so on a 320px phone its
+    text read near 7.7px while getComputedStyle still said 13.5px. The size that counts is the drawn one: the font size
+    times how much the SVG was scaled. A narrow screen scrolls the chart inside its own box, never the page."""
+    app, kobby, labx, at = scene(tempfile.mkdtemp())
+    c = TestClient(app)
+    url = c.post(f"/labs/{labx['id']}/share", headers=H(kobby)).json()["url"]
+    path = "/l/" + url.rsplit("/l/", 1)[1]
+    server, port = serve(app)
+    try:
+        with sync_api.sync_playwright() as p:
+            try:
+                b = p.chromium.launch(channel="chrome")
+            except Exception as e:
+                if "is not found" not in str(e):
+                    raise
+                pytest.skip(f"no Chrome: {e}")
+            for width in (320, 390):
+                pg = b.new_page(viewport={"width": width, "height": 800})
+                pg.goto(f"http://127.0.0.1:{port}{path}", wait_until="load")
+                n = pg.evaluate("document.querySelectorAll('.cf-fig svg.plot').length")
+                assert n >= 4, n                                       # the run's charts and the agent's bars and line
+                small = pg.evaluate("""[...document.querySelectorAll('.cf-fig svg.plot')].flatMap((svg) => {
+                    const scale = svg.getBoundingClientRect().width / svg.viewBox.baseVal.width;
+                    return [...svg.querySelectorAll('text')].map((t) => parseFloat(getComputedStyle(t).fontSize) * scale)
+                      .filter((px) => px < 13.5 - 0.01); })""")
+                assert small == [], (width, small[:5])
+                assert pg.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
+                pg.close()
+            b.close()
+    finally:
+        server.should_exit = True

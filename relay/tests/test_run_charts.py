@@ -44,8 +44,10 @@ def test_one_arm_by_seed_a_seedless_series_as_a_line_and_a_lone_number_no_chart(
 def test_charts_hold_to_the_show_shape_and_a_name_that_reads_as_markup_is_left_to_the_table():
     many = rows("acc", "a" * 40, list(range(150))) + rows("acc", "b", list(range(150)))
     [b] = SHOW.run_charts(many)
-    plain = {k: v for k, v in b.items() if k not in ("metric", "form")}
+    plain = {k: v for k, v in b.items() if k not in ("metric", "form", "cut")}                 # the hub's own extras aside,
+    plain["series"] = [{k: v for k, v in x.items() if k != "seeds"} for x in plain["series"]]   # each point's seed among them
     assert SHOW.validate([plain]) == [plain]                                   # an ordinary chart block, as an agent's is
+    assert b["cut"] == "Drawn from the first 100 values per version."
     assert len(b["series"][0]["points"]) <= SHOW.POINTS_MAX and all(len(p[0]) <= SHOW.LABEL_MAX for p in b["series"][0]["points"])
     assert SHOW.run_charts(rows("<script>", "a", [1, 2]) + rows("<script>", "b", [3, 4])) == []
     arms = [m for k in range(12) for m in rows("acc", f"arm{k}", [k, k + 1])]
@@ -70,7 +72,7 @@ def test_every_arm_keeps_its_share_of_points_and_like_names_stay_apart():
     [b] = SHOW.run_charts(rows("ece", "smooth", [0.1] * 200) + rows("ece", "anneal", [0.2] * 200), TEST)
     pts = b["series"][0]["points"]
     assert [p[0] for p in pts].count("smooth") == [p[0] for p in pts].count("anneal") == SHOW.POINTS_MAX // 2
-    assert b["x_label"] == "version · the first 100 values per version"
+    assert b["x_label"] == "version" and b["cut"] == "Drawn from the first 100 values per version."      # said under every form
     long = "a-very-long-arm-name-that-goes-on"
     [b] = SHOW.run_charts(rows("m", long + "-1", [1, 2]) + rows("m", long + "-2", [3, 4]) + rows("m", None, [5, 6]) + rows("m", "no arm", [7, 8]))
     cols = list(dict.fromkeys(p[0] for p in b["series"][0]["points"]))
@@ -119,7 +121,7 @@ def test_a_run_with_metric_lines_gets_charts_on_its_cell_and_one_without_gets_no
     from relay import notebook
     lean = notebook.lean(nb(c, kobby, labx["id"]), keep=0)
     leaned = {x["ref"]: x for x in lean["cells"] if x["kind"] in ("run", "experiment")}
-    assert leaned[measured["id"]]["charts"] == [] and leaned[measured["id"]]["lean"]          # a lean read leaves them out
+    assert "charts" not in leaned[measured["id"]] and leaned[measured["id"]]["lean"]          # a lean read leaves them out
 
 
 def test_agents_are_told_to_show_results_as_a_chart_table_or_metric(lab):

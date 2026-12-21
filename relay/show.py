@@ -536,7 +536,9 @@ def run_charts(rows: list, test: Optional[dict] = None, cap: int = RUN_CHARTS) -
     read it (hypotheses.seed_key, group_key). Arms with seeds: a strip, one column per arm and a dot per seed (the declared
     test's baseline, then its arm, first); one arm with its seeds is one column. Else a line in the order printed. One
     value alone is no chart, and neither are more arms than a chart shows whole: the run's table has them. Each block
-    carries its metric and its form (chartform.pick): a metric that printed the same number every time is one line."""
+    carries its metric and its form (chartform.pick): a metric that printed the same number every time is one line. A
+    strip's series carries each point's own seed (`seeds`, with its recording when it has one), so a table pairs real
+    seeds; past POINTS_MAX, `cut` says which values were drawn, and flatness is still judged on all of them."""
     from .chartform import pick
     from .hypotheses import group_key, seed_key
     arm_of = lambda m: " ".join(str(m.get("arm") or "").split()) or None
@@ -559,7 +561,8 @@ def run_charts(rows: list, test: Optional[dict] = None, cap: int = RUN_CHARTS) -
             if sk is not None and k in seen:
                 continue
             seen.add(k)
-            ms.append({**m, "arm": arm_of(m), "seed": sk})
+            g = group_key(m.get("group"))
+            ms.append({**m, "arm": arm_of(m), "seed": sk, "who": None if sk is None else sk + (f" · {g}" if g else "")})
         if len(ms) < 2:
             continue
         declared = bool(test and test.get("metric") == name)
@@ -568,38 +571,42 @@ def run_charts(rows: list, test: Optional[dict] = None, cap: int = RUN_CHARTS) -
             first = [a for a in (test.get("baseline"), test.get("arm")) if a in arms]
             arms = first + [a for a in arms if a not in first]
         seeds = [m["seed"] for m in ms]
-        cut = []
+        cut, who = [], None                    # who: each point's own seed (and recording), so a table pairs real seeds
         if len(arms) > RUN_ARMS:
             continue                           # more versions than a chart shows whole: the run's table is the form
         if len(arms) > 1:
             each, names_ = POINTS_MAX // len(arms), _labels(arms)
-            pts = []
+            pts, who = [], []
             for a in arms:
-                vs = [m["value"] for m in ms if m["arm"] == a]
-                if len(vs) > each and f"the first {each} values per version" not in cut:
+                mine = [m for m in ms if m["arm"] == a]
+                if len(mine) > each and f"the first {each} values per version" not in cut:
                     cut.append(f"the first {each} values per version")
-                pts += [[names_[a], v] for v in vs[:each]]
+                pts += [[names_[a], m["value"]] for m in mine[:each]]
+                who += [m["who"] for m in mine[:each]]
             b = {"type": "chart", "kind": "strip", "x_label": "version", "series": [{"points": pts}]}
         elif None not in seeds and len(set(seeds)) == len(seeds):
             col = _label(_readable(arms[0]), 30) if arms[0] else "every seed"
             b = {"type": "chart", "kind": "strip", "x_label": "version" if arms[0] else None,
                  "series": [{"points": [[col, m["value"]] for m in ms[:POINTS_MAX]]}]}
+            who = [m["who"] for m in ms[:POINTS_MAX]]
             if len(ms) > POINTS_MAX:
-                cut.append(f"the first {POINTS_MAX} seeds")
+                cut.append(f"the first {POINTS_MAX} of {len(ms)} seeds")
         else:
             if len(ms) > POINTS_MAX:
-                cut.append(f"the first {POINTS_MAX} values")
+                cut.append(f"the first {POINTS_MAX} of {len(ms)} values")
             b = {"type": "chart", "kind": "line", "x_label": "in the order printed" + (f" · {_label(_readable(arms[0]), 24)}" if arms[0] else ""),
                  "series": [{"points": [[i + 1, m["value"]] for i, m in enumerate(ms[:POINTS_MAX])]}]}
-        if cut:
-            b["x_label"] = _label((b["x_label"] or "") + " · " + ", ".join(cut), LABEL_MAX)
         b["title"] = _label(_readable(name), 80) + ((", higher is better" if test.get("higher", True) else ", lower is better") if declared else "")
         try:
             blk = block(b, 0)
         except ShowError:                      # a name or a number a chart can't carry: the table still has it
             continue
+        if who and None not in who:
+            blk["series"][0]["seeds"] = who
+        if cut:                                # said under every form, the one-number line too
+            blk["cut"] = "Drawn from " + ", ".join(cut) + "."
         blk["metric"] = name
-        blk["form"] = pick(blk)
+        blk["form"] = pick(blk, every=[m["value"] for m in ms])     # one number only when every value is the same, drawn or not
         one = blk["form"]["rule"] == "flat"
         if one and flat < RUN_FLAT:
             flat += 1

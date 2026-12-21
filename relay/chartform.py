@@ -42,20 +42,30 @@ def _num(v) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
-def pick(b: dict) -> dict:
+def pick(b: dict, every: list | None = None, flat: bool = True) -> dict:
     """The form of one chart block (show.block's shape): {rule, pick, forms, why, ...} plus what the rule needs drawn
-    (flat: value, n, lo, hi; arms: diff). Pure: the same block always gets the same answer."""
+    (flat: value, n, lo, hi; arms: diff). `every`: all the values, when the block draws only the first of them (a run's
+    chart past POINTS_MAX): one number only when every one of them is the same, and its count and table are of them all
+    (flat: counts). flat=False: the block is known not to be one number (a form picked from every value said so, and only
+    the first were sent). Pure: the same block always gets the same answer."""
     ser = b.get("series") or []
     pts = [(k, p[0], p[1]) for k, s in enumerate(ser) for p in s.get("points") or []]
     vals = [v for _, _, v in pts]
     asked = KIND_FORM.get(b.get("kind"))
     if not vals:
         return {"rule": "many", "pick": "table", "forms": ["table"], "why": "A table: there are no numbers to draw.", "keep": True}
-    n = len(vals)
-    if n >= 2 and len({sig4(v) for v in vals}) == 1:
-        lo, hi = min(vals), max(vals)
-        return {"rule": "flat", "pick": "number", "forms": ["number", "table"], "value": sig4(vals[0]), "n": n, "lo": lo, "hi": hi,
-                "why": f"One number, because all {n} values are the same at 4 significant digits."}
+    alls = list(every) if every else vals
+    n = len(alls)
+    if flat and n >= 2 and len({sig4(v) for v in alls}) == 1:
+        lo, hi = min(alls), max(alls)
+        out = {"rule": "flat", "pick": "number", "forms": ["number", "table"], "value": sig4(alls[0]), "n": n, "lo": lo, "hi": hi,
+               "why": f"One number, because all {n} values are the same at 4 significant digits."}
+        if n > len(vals):                                   # the table counts every value, not only the drawn ones
+            counts = {}
+            for v in alls:
+                counts[v] = counts.get(v, 0) + 1
+            out["counts"] = sorted([v, c] for v, c in counts.items())
+        return out
     numx = all(_num(x) for _, x, _ in pts)
     by_series = [[x for kk, x, _ in pts if kk == k] for k in range(len(ser))]
     distinct_x = numx and all(len(xs) == len(set(xs)) for xs in by_series) and len({x for _, x, _ in pts}) >= 2
@@ -143,3 +153,15 @@ def wire(form: dict) -> dict:
     if not form.get("offset"):
         form.pop("offset", None)
     return form
+
+
+
+def compact(b: dict) -> dict:
+    """A hub's run chart (show.run_charts) as the notebook read sends it, in place: no empty fields (the app and the
+    shared page read a missing title, label or series name as none)."""
+    for k in [k for k, v in b.items() if v is None]:
+        del b[k]
+    for x in b.get("series") or []:
+        if x.get("name") is None:
+            x.pop("name", None)
+    return b

@@ -7416,9 +7416,9 @@ const cfFix = (v, ref) => v.toFixed(Math.min(8, Math.max(0, 3 - Math.floor(Math.
 const cfSign = (v, ref) => (v < 0 ? "−" : "+") + cfFix(Math.abs(v), ref);
 const cfMean = (xs) => xs.reduce((t, x) => t + x, 0) / xs.length;
 function cfData(b) {
-  const ser = b.series.map((x, k) => ({ name: x.name || "", k, points: x.points }));
+  const ser = b.series.map((x, k) => ({ name: x.name || "", k, points: x.points, seeds: x.seeds || null }));     // seeds: each point's own, when the hub knows it
   const cats = [...new Set(ser.flatMap((x) => x.points.map((p) => String(p[0]))))];
-  const cols = cats.map((name) => ({ name, pts: ser.flatMap((x) => x.points.filter((p) => String(p[0]) === name).map((p) => ({ v: p[1], k: x.k }))) }));
+  const cols = cats.map((name) => ({ name, pts: ser.flatMap((x) => x.points.flatMap((p, i) => String(p[0]) === name ? [{ v: p[1], k: x.k, s: x.seeds ? x.seeds[i] : null }] : [])) }));
   return { ser, cols, all: ser.flatMap((x) => x.points.map((p) => p[1])), multi: ser.length > 1 };
 }
 function cfAxis(vals, from0, offset) {                 // y ticks; under a 1% spread they count up from a printed base
@@ -7488,7 +7488,8 @@ function cfDots(b, d, f, W) {
   xl.forEach((ln, k) => svg.append(s("text", { class: "cf-tick", x: (L + (W - R - L) / 2).toFixed(1), y: top + CF_PLOT + 20 + nl * 18 + 8 + k * 18, "text-anchor": "middle", text: ln })));
   return { svg, base: ax.offset ? ax.fmt(ax.list[0]) : null };
 }
-// rows: a name per row in its own column (whole, wrapped), bars from 0 or a dot on a stem, largest first
+// rows: a name per row in its own column (whole, wrapped), largest first. Bars from 0; dots on the form's own axis (from
+// a printed base under a 1% spread), each on a quiet guide across its row, so no length stands for the value
 function cfRows(b, d, f, W, kind) {
   const ns = d.ser.length, unit = b.y_label ? " " + b.y_label : "";
   const rows = d.cols.map((c) => ({ name: c.name, n: c.pts.length, vals: d.ser.map((x) => { const v = c.pts.filter((p) => p.k === x.k).map((p) => p.v); return v.length ? cfMean(v) : null; }) }))
@@ -7496,15 +7497,16 @@ function cfRows(b, d, f, W, kind) {
   const vals = rows.flatMap((r) => r.vals).filter((v) => v != null);
   const maxName = Math.min(Math.max(...rows.map((r) => cfW(r.name))), W * 0.38), names = rows.map((r) => cfWrap(r.name, maxName));
   const L = Math.ceil(maxName) + 16, R = Math.ceil(Math.max(...vals.map((v) => cfW(shownum(v), true)))) + 16;
-  const ax = cfAxis(vals, true, false), x = (v) => L + (v - ax.min) / (ax.max - ax.min) * (W - L - R), x0 = x(0);
+  const bars = kind === "bars", ax = cfAxis(vals, bars, !bars && f.offset), x = (v) => L + (v - ax.min) / (ax.max - ax.min) * (W - L - R);
+  const zero = ax.min <= 0 && ax.max >= 0, x0 = bars || zero ? x(0) : L;
   const sub = ns === 1 ? 20 : 12, rowH = (k) => Math.max(36, ns * (sub + 3) + 14, names[k].length * 18 + 14);
   let yy = 4; const ys = rows.map((r, k) => { const at = yy + rowH(k) / 2; yy += rowH(k); return at; });
   const Hp = yy + 4, H = Hp + 26 + (b.y_label ? 20 : 0);
   const svg = s("svg", { class: "plot sb-chart", width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: "img",
     "aria-label": `${b.title ? b.title + ". " : ""}${rows.map((r) => `${r.name} ${r.vals.map((v) => v == null ? "none" : shownum(v)).join(" and ")}`).join(", ")}.` },
     s("g", { class: "cf-grid" }, ...ax.list.map((v) => s("line", { x1: x(v).toFixed(1), x2: x(v).toFixed(1), y1: 0, y2: Hp }))),
-    s("g", { class: "cf-tick", "text-anchor": "middle" }, ...ax.list.map((v) => s("text", { x: x(v).toFixed(1), y: Hp + 18, text: ax.fmt(v) }))),
-    s("line", { class: "cf-axis", x1: x0.toFixed(1), x2: x0.toFixed(1), y1: 0, y2: Hp }),
+    s("g", { class: "cf-tick", "text-anchor": "middle" }, ...ax.list.map((v, i) => s("text", { x: x(v).toFixed(1), y: Hp + 18, class: ax.offset && i === 0 ? "cf-base" : null, text: ax.label(v, i) }))),
+    bars || zero ? s("line", { class: "cf-axis", x1: x0.toFixed(1), x2: x0.toFixed(1), y1: 0, y2: Hp }) : null,
     b.y_label ? s("text", { class: "cf-tick", x: (L + (W - L - R) / 2).toFixed(1), y: Hp + 38, "text-anchor": "middle", text: b.y_label }) : null);
   rows.forEach((r, k) => {
     const cy = ys[k];
@@ -7518,16 +7520,17 @@ function cfRows(b, d, f, W, kind) {
         const dd = w < 0.5 ? `M${x0} ${t0}h0.5V${b0}h-0.5Z` : `M${x0.toFixed(1)} ${t0.toFixed(1)}H${(xe - sg * rr).toFixed(1)}a${rr} ${rr} 0 0 ${sg > 0 ? 1 : 0} ${sg * rr} ${rr}V${(b0 - rr).toFixed(1)}a${rr} ${rr} 0 0 ${sg > 0 ? 1 : 0} ${-sg * rr} ${rr}H${x0.toFixed(1)}Z`;
         svg.append(s("path", { class: "cf-bar", d: dd, style: ns > 1 ? SERIES_INK[si % 4] : null, "data-tip": tip }));
       } else {
-        svg.append(s("line", { class: "cf-stem", x1: x0.toFixed(1), x2: xe.toFixed(1), y1: yc.toFixed(1), y2: yc.toFixed(1) }),
+        svg.append(s("line", { class: "cf-stem", x1: L, x2: (W - R).toFixed(1), y1: yc.toFixed(1), y2: yc.toFixed(1) }),
           s("g", null, s("circle", { class: "cf-dot", cx: xe.toFixed(1), cy: yc.toFixed(1), r: "5", style: ns > 1 ? SERIES_INK[si % 4] : null }), cfHit(xe, yc, tip, 11)));
       }
       svg.append(s("text", { class: "cf-v", x: (xe >= x0 ? xe + (kind === "bars" ? 7 : 11) : xe - (kind === "bars" ? 7 : 11)).toFixed(1), y: (yc + 4.5).toFixed(1), "text-anchor": xe >= x0 ? "start" : "end", text: shownum(v) }));
     });
   });
-  return { svg, base: null };
+  return { svg, base: ax.offset ? ax.fmt(ax.list[0]) : null };
 }
 // a line over an ordered x: a crosshair finds the nearest x and says every series' value there
 function cfLine(b, d, f, W, dotsOnly, tipAt) {
+  d = { ...d, ser: d.ser.map((x) => ({ ...x, points: [...x.points].sort((p, q) => p[0] - q[0]) })) };     // drawn in x order
   const ax = cfAxis(d.all, false, f.offset), L = cfLeft(ax), top = 12, ns = d.ser.length;
   const ends = d.ser.map((x) => { const p = x.points[x.points.length - 1]; return { p, t: (ns > 1 && x.name ? x.name + " " : "") + shownum(p[1]) }; });
   const R = Math.min(W * 0.3, Math.ceil(Math.max(...ends.map((e) => cfW(e.t, true)))) + 20);
@@ -7568,20 +7571,26 @@ function cfLine(b, d, f, W, dotsOnly, tipAt) {
   pad.addEventListener("pointerleave", () => { xh.setAttribute("visibility", "hidden"); hd.forEach((c) => c.setAttribute("visibility", "hidden")); tipAt(null); });
   return { svg, base: ax.offset ? ax.fmt(ax.list[0]) : null };
 }
-// the table: every number, nothing cut. Arms with seeds: a row per seed and the means under them
+// the table: every number, nothing cut. Arms with seeds the hub knows: a row per seed, each arm's value for that seed, the
+// means under them. Arms whose seeds it doesn't know: a row per arm with all its values, so nothing reads as paired
 function cfTable(b, d, f) {
   const th = (t, n) => h("th", { class: n ? "n" : null, text: t }), td = (t, n) => h("td", { class: n ? "n" : null, text: t });
   const many = Math.max(...d.cols.map((c) => c.pts.length));
-  if (f.rule === "arms" && d.cols.length <= 8) return h("table", { class: "t cf-table" },
-    h("thead", null, h("tr", null, th("Seed"), ...d.cols.map((c) => th(c.name, true)))),
-    h("tbody", null, ...Array.from({ length: many }, (_, j) => h("tr", null, td(String(j + 1)), ...d.cols.map((c) => td(c.pts[j] ? shownum(c.pts[j].v) : "–", true)))),
-      h("tr", { class: "cf-means" }, td("Mean"), ...d.cols.map((c) => td(shownum(cfMean(c.pts.map((p) => p.v))), true)))));
+  const known = d.cols.every((c) => c.pts.every((p) => p.s != null) && new Set(c.pts.map((p) => p.s)).size === c.pts.length);
+  if (f.rule === "arms" && d.cols.length <= 8 && known) {
+    const seeds = [...new Set(d.cols.flatMap((c) => c.pts.map((p) => p.s)))];
+    if (seeds.every((x) => /^-?\d+$/.test(x))) seeds.sort((a, c) => Number(a) - Number(c));
+    return h("table", { class: "t cf-table" },
+      h("thead", null, h("tr", null, th("Seed"), ...d.cols.map((c) => th(c.name, true)))),
+      h("tbody", null, ...seeds.map((sd) => h("tr", null, td(sd), ...d.cols.map((c) => { const p = c.pts.find((q) => q.s === sd); return td(p ? shownum(p.v) : "–", true); }))),
+        h("tr", { class: "cf-means" }, td("Mean"), ...d.cols.map((c) => td(shownum(cfMean(c.pts.map((p) => p.v))), true)))));
+  }
   if (f.rule === "arms" || (f.rule === "many" && many > 1 && !d.multi)) return h("table", { class: "t cf-table" },
     h("thead", null, h("tr", null, th(b.x_label ? upper(b.x_label) : "Name"), th("Mean", true), th("Values"))),
     h("tbody", null, ...d.cols.map((c) => h("tr", null, td(c.name), td(shownum(cfMean(c.pts.map((p) => p.v))), true), td(c.pts.map((p) => shownum(p.v)).join(", "))))));
   const ordered = f.rule === "ordered" || (f.forms.includes("line") && d.ser.every((x) => x.points.every((p) => typeof p[0] === "number")));
   const xs = ordered ? [...new Set(d.ser.flatMap((x) => x.points.map((p) => p[0])))].sort((a, c) => a - c) : d.cols.map((c) => c.name);
-  const at = (x, key) => { const p = x.points.find((q) => (ordered ? q[0] : String(q[0])) === key); return p ? shownum(p[1]) : "–"; };
+  const at = (x, key) => { const vs = x.points.filter((q) => (ordered ? q[0] : String(q[0])) === key).map((q) => shownum(q[1])); return vs.length ? vs.join(", ") : "–"; };
   return h("table", { class: "t cf-table" },
     h("thead", null, h("tr", null, th(b.x_label ? upper(b.x_label) : ordered ? "x" : "Name"), ...d.ser.map((x, k) => th(x.name || (d.multi ? `Series ${k + 1}` : b.y_label || "Value"), true)))),
     h("tbody", null, ...xs.map((key) => h("tr", null, td(String(key)), ...d.ser.map((x) => td(at(x, key), true))))));
@@ -7591,7 +7600,7 @@ function cfTable(b, d, f) {
 function cfFlatRow(b, o = {}) {
   const f = b.form, key = o.key || null, own = !!o.own;
   const cur = cfChosen(f, key);
-  const counts = new Map(); b.series.forEach((x) => x.points.forEach((p) => counts.set(p[1], (counts.get(p[1]) || 0) + 1)));
+  const counts = new Map(f.counts || []); if (!f.counts) b.series.forEach((x) => x.points.forEach((p) => counts.set(p[1], (counts.get(p[1]) || 0) + 1)));
   const tbl = h("table", { class: "t cf-table" }, h("thead", null, h("tr", null, h("th", { class: "n", text: "Value" }), h("th", { class: "n", text: own ? "Runs" : "Times" }))),
     h("tbody", null, ...[...counts].sort((a, c) => a[0] - c[0]).map(([v, n]) => h("tr", null, h("td", { class: "n", text: String(v) }), h("td", { class: "n", text: String(n) })))));
   const say = cur === "table" ? tbl : h("span", null, `same in all ${f.n} ${own ? "runs" : "values"}`,
@@ -7661,11 +7670,11 @@ function showChart(b, o = {}) {           // o.own: the hub's own chart of a run
   let drawnAt = 0;
   const paint = (W) => {
     drawnAt = W;
-    if (cur === "table") { fill(fig, h("div", { class: "sb-scroll" }, cfTable(b, d, f))); cap.hidden = true; return; }
+    if (cur === "table") { fill(fig, h("div", { class: "sb-scroll" }, cfTable(b, d, f))); cap.textContent = b.cut || ""; cap.hidden = !b.cut; return; }
     const r = cur === "line" ? cfLine(b, d, f, W, false, tipAt) : cur === "bars" ? cfRows(b, d, f, W, "bars")
       : f.rule === "named" || (f.rule === "many" && !d.multi) ? cfRows(b, d, f, W, "dots") : f.rule === "ordered" ? cfLine(b, d, f, W, true, tipAt) : cfDots(b, d, f, W);
     fill(fig, r.svg);
-    const words = [r.base ? `The axis counts up from ${r.base}.` : null, cur === "bars" && f.rule === "arms" ? `Each bar is the mean of its seeds.` : null].filter(Boolean).join(" ");
+    const words = [r.base ? `The axis counts up from ${r.base}.` : null, cur === "bars" && f.rule === "arms" ? `Each bar is the mean of its seeds.` : null, b.cut || null].filter(Boolean).join(" ");
     cap.textContent = words; cap.hidden = !words;
   };
   paint(Math.max(260, (key && cfSaved.get(key)) || 520));

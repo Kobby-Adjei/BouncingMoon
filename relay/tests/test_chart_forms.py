@@ -91,3 +91,121 @@ def test_the_shared_page_draws_the_picked_form_with_names_whole():
     tiny = readonly.show_chart(chart("strip", EQW))
     assert "class=cf-base" in tiny and "The axis counts up from 2.03" in tiny
     assert "cf-info" in tiny and "under 1%" in tiny                                        # the ⓘ says which rule
+
+
+# ---- review fixes (PR #311): each the same in the app (app.js, run in node) and on the shared page (readonly.py)
+import json
+import re
+
+from relay.chartform import wire
+from relay.tests.test_web import _node, app_files
+
+
+def _js(call: str):
+    """Run app.js's chart code in node on stand-ins for the DOM: -> what `call` returns, as JSON."""
+    js, _ = app_files()
+    a = js.index("const SERIES_INK = ")
+    chunk = js[a:js.index("// one number that never changed", a)]
+    tick = js[js.index("function ticks(lo, hi"):js.index("\n}\n", js.index("function ticks(lo, hi")) + 3]
+    return _node(r"""
+const mk = (tag, props, ...ch) => ({ tag, props: props || {}, ch: ch.flat(Infinity).filter((x) => x != null),
+  append(...c) { this.ch.push(...c.flat(Infinity).filter((x) => x != null)); }, addEventListener() {}, setAttribute() {} });
+const h = mk, s = mk, i16 = () => null, p16 = () => () => null, short = (t) => String(t), uniq = (xs) => [...new Set(xs)];
+const upper = (t) => String(t || "").replace(/^./, (m) => m.toUpperCase());
+const shownum = (v) => Number.isInteger(v) ? v.toLocaleString("en-US") : String(+Number(v).toPrecision(4));
+globalThis.document = { createElement: () => ({ getContext: () => ({ measureText: (t) => ({ width: String(t).length * 7.4 }) }) }), body: {} };
+globalThis.getComputedStyle = () => ({ fontFamily: "sans-serif" });
+const walk = (n, out = []) => { if (n && typeof n === "object") { out.push(n); (n.ch || []).forEach((c) => walk(c, out)); } return out; };
+const texts = (n) => walk(n).map((x) => x.props.text).filter((t) => t != null).map(String);
+""" + tick + chunk + f"\nconsole.log(JSON.stringify({call}));")
+
+
+def _blk(b, f=None):
+    return json.dumps({**b, "form": f or pick(b)})
+
+
+def test_an_experiment_keeps_its_own_chart_when_its_numbers_are_not_the_runs():
+    # Codex on #311: an exploratory run [3, 4] and the experiment's [1, 2] were folded into one, the experiment linking
+    # to the other run's numbers
+    explore = {"type": "chart", "metric": "loss", "title": "loss", "series": [{"points": [["a", 3], ["a", 4]]}]}
+    real = {**explore, "series": [{"points": [["a", 1], ["a", 2]]}]}
+    cells = [{"kind": "run", "id": "r1", "ref": "code_run:1", "task": 7, "charts": [explore]},
+             {"kind": "experiment", "id": "ex_1", "ref": "ex_1", "task": 7, "charts": [real]}]
+    one_chart_per_metric(cells)
+    assert cells[1]["charts"] == [real] and "chart_in" not in cells[1]
+    twins = [{"kind": "run", "id": "r1", "ref": "code_run:1", "task": 7, "charts": [dict(real)]},          # the same numbers
+             {"kind": "run", "id": "r2", "ref": "code_run:2", "task": 7, "charts": [dict(real)]},          # twice: the first holds
+             {"kind": "experiment", "id": "ex_1", "ref": "ex_1", "task": 7, "charts": [dict(real)]}]
+    one_chart_per_metric(twins)
+    assert "charts" not in twins[2] and twins[2]["chart_in"] == [{"metric": "loss", "cell": "r1", "ref": "code_run:1"}]
+
+
+def test_the_table_shows_every_value_even_when_a_name_repeats_in_a_series():
+    b = chart("strip", {"name": "A", "points": [["x", 1], ["x", 9]]}, {"name": "B", "points": [["x", 2], ["x", 8]]})
+    f = pick(b)
+    assert f["rule"] == "groups" and "table" in f["forms"]
+    html = readonly._cf_table(b, readonly._cf_data(b), f)
+    assert all(f">{v}" in html or f" {v}<" in html for v in (1, 9, 2, 8)) and "1, 9" in html and "2, 8" in html
+    got = _js(f"(() => {{ const b = {_blk(b)}; return texts(cfTable(b, cfData(b), b.form)); }})()")
+    assert "1, 9" in got and "2, 8" in got
+    many = chart("bar", {"name": "A", "points": [[f"n{i}", i] for i in range(CATS_MAX + 1)] + [["n0", 99]]},
+                 {"name": "B", "points": [[f"n{i}", i + 1] for i in range(CATS_MAX + 1)]})
+    assert pick(many)["pick"] == "table" and "0, 99" in readonly.show_chart(many)      # past 24 names the table is the form
+
+
+def test_a_metric_that_changes_after_the_drawn_points_is_never_one_number():
+    rows = [{"name": "m", "value": 1 if s < SHOW.POINTS_MAX else 2, "seed": str(s), "arm": "a"} for s in range(SHOW.POINTS_MAX + 1)]
+    [b] = SHOW.run_charts(rows)
+    assert b["form"]["rule"] != "flat" and b["cut"] == f"Drawn from the first {SHOW.POINTS_MAX} of {SHOW.POINTS_MAX + 1} seeds."
+    for blk in (b, {**b, "form": wire(dict(b["form"]))}):                                  # and after the read trims its words
+        html = readonly.run_charts_html({"charts": [blk]})
+        assert "same in all" not in html and f"Drawn from the first {SHOW.POINTS_MAX} of {SHOW.POINTS_MAX + 1} seeds." in html
+    flat = [{"name": "m", "value": 1, "seed": str(s), "arm": "a"} for s in range(250)]
+    [b] = SHOW.run_charts(flat)
+    assert b["form"]["rule"] == "flat" and b["form"]["n"] == 250 and b["form"]["counts"] == [[1, 250]]
+    assert "same in all 250 runs" in readonly.run_charts_html({"charts": [b]})
+
+
+def test_named_dots_count_up_from_a_printed_base_when_the_spread_is_tiny():
+    b = chart("bar", [["a", 2.040], ["b", 2.045]])
+    f = pick(b)
+    assert f["pick"] == "dots" and f["offset"]
+    html = readonly.show_chart(b)
+    assert "class=cf-base" in html and "The axis counts up from" in html
+    got = _js(f"(() => {{ const b = {_blk(b)}; const r = cfRows(b, cfData(b), b.form, 520, 'dots'); "
+              "return { base: r.base, ticks: texts(r.svg).filter((t) => t.startsWith('+')).length }; })()")
+    assert got["base"] and got["ticks"] >= 2
+    bars = chart("bar", [["Qwen", 0.058], ["Random", 0.226]])
+    assert "The axis counts up" not in readonly.show_chart(bars)                           # bars stay from 0
+
+
+def test_the_seed_table_pairs_real_seeds_and_never_invents_them():
+    rows = [{"name": "acc", "value": v, "seed": s, "arm": a} for a, pairs in (("x", [("0", 0.1), ("42", 0.2), ("7", 0.3)]),
+                                                                              ("y", [("42", 0.5), ("0", 0.6)])) for s, v in pairs]
+    [b] = SHOW.run_charts(rows)
+    assert b["series"][0]["seeds"] == ["0", "42", "7", "42", "0"]
+    html = readonly._cf_table(b, readonly._cf_data(b), b["form"])
+    body = re.findall(r"<tr>(.*?)</tr>", html.split("<tbody>")[1])
+    cells = [re.findall(r"<td[^>]*>(.*?)</td>", r) for r in body]
+    assert cells[:3] == [["0", "0.1", "0.6"], ["7", "0.3", "–"], ["42", "0.2", "0.5"]], cells
+    got = _js(f"(() => {{ const b = {_blk(b, b['form'])}; const t = cfTable(b, cfData(b), b.form); "
+              "return walk(t).filter((n) => n.tag === 'tr').map((r) => r.ch.map((c) => String(c.props.text))); })()")
+    assert got[1:4] == [["0", "0.1", "0.6"], ["7", "0.3", "–"], ["42", "0.2", "0.5"]], got
+    agent = chart("strip", PYB)                                                            # an agent's dots: no seeds known
+    html = readonly._cf_table(agent, readonly._cf_data(agent), pick(agent))
+    assert ">Seed<" not in html and ">Values<" in html
+    got = _js(f"(() => {{ const b = {_blk(agent)}; return texts(cfTable(b, cfData(b), b.form)); }})()")
+    assert "Seed" not in got and "Values" in got
+
+
+def test_a_line_runs_through_its_points_in_x_order():
+    b = chart("bar", [[3, 9], [1, 1], [2, 4]])
+    f = pick(b)
+    assert "line" in f["forms"]
+    svg, _ = readonly._cf_line(b, readonly._cf_data(b), f, False)
+    xs = [float(p.split(",")[0]) for p in re.search(r"<polyline class=cf-line points='([^']*)'", svg).group(1).split()]
+    assert xs == sorted(xs) and re.search(r"<text class=cf-v [^>]*>9</text>", svg)
+    got = _js(f"(() => {{ const b = {_blk(b)}; const r = cfLine(b, cfData(b), b.form, 520, false, () => {{}}); "
+              "const n = walk(r.svg); return { pts: n.find((x) => x.tag === 'polyline').props.points, end: n.filter((x) => x.props.class === 'cf-v').map((x) => x.props.text) }; })()")
+    xs = [float(p.split(",")[0]) for p in got["pts"].split()]
+    assert xs == sorted(xs) and got["end"] == ["9"]
