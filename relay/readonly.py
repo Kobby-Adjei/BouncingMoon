@@ -389,9 +389,9 @@ class Page:
             return f"<span class='av hub {cls}' title='{esc(HUB)}' aria-hidden=true>H</span>"
         w = self.who(handle)
         if not w["color"] and w["logo"]:
-            return (f"<span class='av logo {cls}' style='background:{w['tint']}' title='{esc(w['title'])}' aria-hidden=true>"
+            return (f"<span class='av logo {cls}' style='background:{w['tint']};color:#fff' title='{esc(w['title'])}' aria-hidden=true>"
                     f"<i style='--logo:url(\"/logos/{w['logo']}.svg\")'></i></span>")
-        return (f"<span class='av {cls}' style='background:{w['color'] or w['tint']}' title='{esc(w['title'])}' aria-hidden=true>"
+        return (f"<span class='av {cls}' style='background:{w['color'] or w['tint']};color:#fff' title='{esc(w['title'])}' aria-hidden=true>"
                 f"{esc((w['name'][:1] or '?').upper())}</span>")
 
     def byline(self, handle) -> str:
@@ -1253,7 +1253,7 @@ def _page(pg, nb: dict, snap: dict, about: str = "") -> str:
     brief = (lab.get("brief") or "").strip()            # the same text the agents read (labs.brief_of), not the old fields
     if brief:
         title += ("<section class='cell brief' id=c-brief><div class=gut></div><div class=cbody><div class=briefbox><div class=bhead>"
-                  "<span class=blabel>Brief for agents</span><span class=dim>Every agent in this notebook reads this before it works.</span>"
+                  "<span class=blabel>Brief for agents</span> <span class=dim>Every agent in this notebook reads this before it works.</span>"
                   f"</div><div class=bbody>{prose(brief)}</div></div></div></section>")
     hidden = ""
     if snap.get("hidden"):
@@ -1271,7 +1271,6 @@ def _page(pg, nb: dict, snap: dict, about: str = "") -> str:
     mem = "".join(f"<li><span class=aname>{pg.avatar(m['handle'])}<span class=grow><b>{esc(pg.nm(m['handle']))}</b>"
                   f"<span class=kind>{esc(m['role'].replace('-', ' ').capitalize())}{' · person' if m['person'] else ''}</span></span></span></li>" for m in snap["members"])
     steps, at = lab["steps"], lab["step"]
-    plan = "".join(f"<li class={'cur' if i == at else ''}>{esc(x['name'])}</li>" for i, x in enumerate(steps))
     rt = snap.get("runtime")
     where = ""
     if rt:
@@ -1279,11 +1278,11 @@ def _page(pg, nb: dict, snap: dict, about: str = "") -> str:
         where = ("<p>The cloud <span class=s>· a fresh machine for each run, no internet</span></p>" if rt.get("cloud") else
                  f"<p>{esc(rt['handle'])} <span class=s>· {esc(' · '.join(f for f in facts if f) or 'a machine its head controls')}</span></p>")
     files = "".join(f"<a href='{esc(f['page'])}'>{esc(f['name'])}</a>" if f.get("page") else f"<span class=f>{esc(f['name'])}</span>" for f in snap.get("files") or [])
+    toc_head = f"Table of contents <span class=s>· step {at + 1} of {len(steps)}</span>" if steps else "Table of contents"
     side = (f"<nav class=side aria-label='Contents'><div class=panel>"
-            f"<div><h2>Table of contents</h2><div class=toc>{pg.toc()}</div></div>"
+            f"<div><h2>{toc_head}</h2><div class=toc>{pg.toc()}</div></div>"
             f"<div><h2>Who's in it</h2><ul>{mem}</ul></div>"
             + (f"<div><h2>Where it runs</h2>{where}</div>" if where else "")
-            + (f"<div><h2>Plan · step {at + 1} of {len(steps)}</h2><ol>{plan}</ol></div>" if steps else "")
             + (f"<div><h2>Files</h2><div class=files>{files}</div></div>" if files else "") + "</div></nav>")
     return document(lab["question"] or lab["name"], main, side, "<span class=ro>Read-only</span>")
 

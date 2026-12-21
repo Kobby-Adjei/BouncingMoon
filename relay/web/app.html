@@ -726,6 +726,8 @@ table.t tr.pick:hover td { background: var(--hover); }
 .menu.slot .mhead { padding-left: 34px; }
 svg.i { display: block; width: 15px; height: 15px; flex: none; overflow: visible; }
 /* ⌘K: the commands, by name. A box to type in, the list under it */
+.cmdscrim { position: fixed; inset: 0; z-index: 39; background: rgba(31, 35, 40, .32); touch-action: none; overscroll-behavior: none; }
+html.cmd-open, html.cmd-open body { overflow: hidden; }
 .menu.cmdbar { position: fixed; left: 50%; top: 18vh; transform: translateX(-50%); z-index: 40; width: min(560px, calc(100vw - 24px)); max-width: none; max-height: none; overflow: visible; padding: 6px; }
 .cmdq { display: flex; align-items: center; gap: 8px; padding: 0 10px; border-bottom: 1px solid var(--line); color: var(--ink2); }
 .cmdq input { width: 100%; padding: 10px 0; border: 0; background: none; color: var(--ink); font: 16px var(--sans); outline: none; }
@@ -854,6 +856,7 @@ dialog.sheet.yq::backdrop { top: var(--top, 56px); background: rgba(31, 35, 40, 
 .nrow.sending { opacity: .75; } .sendingword { color: var(--ink2); font-size: 13.5px; white-space: nowrap; }
 .btn.pressing { cursor: progress; opacity: .8; }
 .rtcols { display: grid; grid-template-columns: minmax(300px, 1fr) minmax(340px, 1.2fr); gap: 24px; align-items: start; }
+.rtcols:not(:has(.rtdetail)) { grid-template-columns: 1fr; }
 @media (max-width: 760px) { .rtcols { grid-template-columns: 1fr; } }
 .rtgroup { display: flex; align-items: center; gap: 8px; color: var(--ink2); font-size: 13.5px; font-weight: 600; margin-top: 6px; }
 .rtic { display: inline-grid; place-items: center; flex: none; color: var(--ink2); }
@@ -1131,7 +1134,7 @@ time.since { font-size: 13.5px; color: var(--ink3); white-space: nowrap; font-va
 @media (prefers-reduced-motion: reduce) { .donemark { animation: none; } }
 .outcome.held, .outcome.held .sword { color: var(--ink2); }
 .fixline.holdacts { border-left: 3px solid var(--blue); }
-.seg { display: inline-flex; align-self: flex-start; border: 1px solid var(--edge); border-radius: 4px; overflow: hidden; }
+.seg { display: inline-flex; align-self: flex-start; justify-self: start; width: fit-content; border: 1px solid var(--edge); border-radius: 4px; overflow: hidden; }
 .seg button { display: inline-flex; min-height: 30px; padding: 0 18px; align-items: center; justify-content: center; border: 0; border-radius: 0; background: var(--bg); color: var(--ink); }
 .seg button + button { border-left: 1px solid var(--edge); }
 .seg button[aria-checked="true"] { background: var(--blue); color: var(--bg); font-weight: 500; }
@@ -1555,7 +1558,7 @@ button.lvgo:hover { background: var(--hover); color: var(--ink); }
 .askhead:has(> .asklive > .lv:not([hidden])) { margin: -6px -6px 4px -8px; padding: 10px 12px 10px 14px; border-bottom: 1px solid var(--line2); border-radius: 6px 6px 0 0; }
 .askhead:not(:has(> .asklive > .lv:not([hidden]), .askto:not(:empty), .jumpnow:not([hidden]))) { display: none; }
 .askhead > .asklive .lv.lvagent { padding-left: 2px; }
-@media (max-width: 760px) { .askhead { flex-wrap: wrap; } .askhead > .askfoot { flex: 1 1 100%; min-height: 0; margin-left: 0; } }
+@media (max-width: 760px) { .askhead { flex-wrap: wrap; } .askhead > .askfoot { flex: 1 1 100%; max-width: 100%; min-height: 0; margin-left: 0; } }
 .lvbrief .lvline { flex: 0 1 auto; gap: 6px; cursor: default; align-items: baseline; }
 .lvbrief .lvt { font-size: 15px; line-height: 1.4; white-space: nowrap; }
 .lvbrief .lvgoal { flex: none; font-size: 15px; }
@@ -1793,7 +1796,7 @@ table.t.newteam td { vertical-align: middle; }
      panel open (View has them), and the top steps aside while the keyboard is up */
   .toprow { flex-wrap: nowrap; padding: 6px 12px 0; gap: 0 8px; }
   .toprow .mebtn, .toolbar .cmdk, .fname { display: none; }
-  .fname-ph { display: inline-flex; align-items: flex-start; align-self: flex-start; }
+  .fname-ph { display: inline-flex; align-items: center; align-self: flex-start; }
   .toprow::-webkit-scrollbar, .toolbar::-webkit-scrollbar, .menubar::-webkit-scrollbar { display: none; }
   .toprow > * { flex: none; }
   .faces { padding: 4px 2px; }
