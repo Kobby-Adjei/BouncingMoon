@@ -203,7 +203,10 @@ PLAN_SHAPE = ("Write the summary of a step that needs the head's sign-off in the
               "Testing: <what we test, in one plain sentence>\n"
               "Pass if: <the pass rule, in one plain sentence>\n"
               "Steps:\n- <each step, a few words>\n"
-              "Open questions:\n- <each question only the head can answer, or none>")
+              "Open questions:\n- <each question only the head can answer, or none>\n"
+              "The head's sign-off is the step's one act of approval: until they sign off, end with \"Needs from you: sign off, "
+              "or say what to change.\" Never write that they approved the plan (a press on a run or an idea isn't the sign-off), "
+              "and never call the step signed off before it is.")
 
 
 class LabError(Exception):
@@ -1963,7 +1966,7 @@ class Labs:
                 from .hypotheses import relock
                 new = sorted(set(relock(c, r).values()) - set(seen))
                 if new:
-                    raise LabError(" ".join(new) + " Press OK, go again to sign off anyway.")
+                    raise LabError(" ".join(new) + " Press Sign off again to sign off anyway.")
             c.execute("UPDATE labs SET step=?, updated=? WHERE id=?", (to, hub.now(), r["id"]))
             if getattr(hub, "tasks", None):
                 hub.tasks.close_signoffs(c, r["id"])

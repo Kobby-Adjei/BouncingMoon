@@ -229,6 +229,12 @@ class _Refused(Exception):
         self.lab, self.problems, self.offered = lab, problems, offered
 
 
+class _Late:
+    """A finish that found notes its agent hasn't had, inside its own write: nothing of it was written."""
+    def __init__(self, rows):
+        self.rows = rows
+
+
 class TaskError(Exception):
     pass
 
@@ -1102,15 +1108,10 @@ class Tasks:
                 raise TaskError(STUCK_NEEDS)
         if len(then) > THEN_MAX:
             raise TaskError(f"Hand on at most {THEN_MAX} tasks at once.")
-        talk = getattr(self.hub, "talk", None)
-        if talk and not stuck:                        # a person said something it hasn't read: that comes before finishing
+        if not stuck:                                 # a person said something it hasn't read: that comes before finishing
             with self.hub.store.ro() as c:
-                agent = c.execute("SELECT 1 FROM agents WHERE handle=? AND role!='human'", (me,)).fetchone()
-                late = talk.pending(c, me, n) if agent else []
-            if late:
-                talk.deliver([x["id"] for x in late])
-                raise TaskError("Not finished yet: a person wrote to you while you worked.\n" + talk.words(late)
-                                + "\nTake it into account, then call finish_task again.")
+                late = self._late(c, me, n)
+            self._say_late(late)
         if wait_for not in (None, ""):
             if stuck:
                 raise TaskError("wait_for or stuck, not both: wait_for puts the task aside until a run ends; stuck asks the "
@@ -1123,7 +1124,23 @@ class Tasks:
         out = self._finish(me, n, result, media, verdict, stuck, then, claims, finding, typed, mode, mode_lab, need, raises, dead_end, lesson, strict)
         if isinstance(out, _Refused):                 # nothing of the finish was written; the refusal was, in the same transaction
             raise TaskError(out.problems)
+        if isinstance(out, _Late):                    # a note came in after the check above: nothing was written, it's read first
+            self._say_late(out.rows)
         return out
+
+    def _late(self, c, me: str, n: int) -> list:
+        """Notes and answers on task n its agent hasn't had yet (a person finishing their own task has none to wait for)."""
+        talk = getattr(self.hub, "talk", None)
+        if not talk or not c.execute("SELECT 1 FROM agents WHERE handle=? AND role!='human'", (me,)).fetchone():
+            return []
+        return talk.pending(c, me, n)
+
+    def _say_late(self, rows) -> None:
+        """They come before finishing: given to the agent now, and the finish waits for them."""
+        if rows:
+            self.hub.talk.deliver([x["id"] for x in rows])
+            raise TaskError("Not finished yet: a person wrote to you while you worked.\n" + self.hub.talk.words(rows)
+                            + "\nTake it into account, then call finish_task again.")
 
     def park(self, me: str, n: int, run_id: str) -> dict:
         """Open task n needs run `run_id`, which hasn't ended: the task goes back to waiting on it (task_waits), its agent
@@ -1197,6 +1214,11 @@ class Tasks:
                 raises=None, dead_end=False, lesson=None, strict=False) -> dict:
         with self.hub.store.tx() as c:
             r = self._mine(c, me, n)
+            # checked again in the write that closes the task: a note can land between finish()'s check and here (a run
+            # ending puts its result on its own open task, run_ended), and a note on a closed task is never delivered
+            late = [] if stuck else self._late(c, me, n)
+            if late:
+                return _Late(late)
             if "held" in r.keys() and r["held"] and not (r["held"] == "stopped" and r["started"]):
                 from .loop import waits                     # never started: it waits for the head's OK (loop.py); work
                 raise TaskError(waits(c, r))                # already done when everything was stopped can still be handed in
@@ -1807,8 +1829,27 @@ class Tasks:
             linked = c.execute("SELECT h.id FROM hypothesis_runs r JOIN hypotheses h ON h.id=r.hypothesis WHERE r.run=? AND r.task IS NULL AND h.status!='withdrawn' "
                                "ORDER BY r.created LIMIT 1", (x["id"],)).fetchone()     # locked with its idea: reading it tests that idea
             hid = linked["id"] if linked else None
+        stopped_all = "stop_requested" in x.keys() and x["stop_requested"] == 2     # ended by Stop everything (loop.py)
+        own = c.execute("SELECT * FROM lab_tasks WHERE id=?", (x["task"],)).fetchone() if "task" in x.keys() and x["task"] else None
+        parked = own and c.execute("SELECT 1 FROM task_waits WHERE task=? AND run=?", (own["id"], x["id"])).fetchone()
+        if (own and own["status"] in ("waiting", "working") and (own["finished"] or parked) and own["owner"] == x["proposed_by"]
+                and own["lab"] == lab["id"] and (not hid or own["hypothesis"] == hid)
+                and c.execute("SELECT 1 FROM sqlite_master WHERE name='task_notes'").fetchone()):
+            # the run's own task is still open: it finished, then went back to its agent (the person answered it: "Approve:
+            # run it now"), or it was put aside until this run ends (park). The result is read on that task, not a second
+            # one beside it, whether it waits, is being worked on again (the note reaches the agent before it can finish:
+            # finish), or is held by Stop everything (the note waits with it). Dec 20: the person's question stayed open
+            # after the run's answer came in on a new task
+            c.execute("INSERT INTO task_notes(task,lab,by,kind,text,at,effect) VALUES (?,?,?,?,?,?,?)",
+                      (own["id"], lab["id"], self.hub.SYSTEM, "note", what, self.hub.now(), f"run ended {x['id']}"))
+            if own["status"] == "waiting" and not self.run_going(c, own):      # its turn now, as release_readers does
+                c.execute("UPDATE lab_tasks SET turn=?, seen=NULL, unread_wakes=0, touched=? WHERE id=?", (self._turn(c), self.hub.now(), own["id"]))
+                if not own["held"]:                  # held (Stop everything, a hand-off's OK): it goes with its Go
+                    self._woke(own["owner"], own["id"])
+            else:
+                c.execute("UPDATE lab_tasks SET touched=? WHERE id=?", (self.hub.now(), own["id"]))
+            return
         try:
-            stopped_all = "stop_requested" in x.keys() and x["stop_requested"] == 2     # ended by Stop everything (loop.py)
             self.give(c, self.hub.SYSTEM, lab["id"], x["proposed_by"], what, run=x["id"], hypothesis=hid, hold="stopped" if stopped_all else None)
         except TaskError:
             pass

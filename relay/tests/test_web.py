@@ -755,7 +755,7 @@ def test_what_agents_write_is_tidied_for_the_person():
     for label in ('"What we test"', '"Pass rule"', 'row("Steps"', 'row("Open questions"'):
         assert label in js, label
     assert "const plan = planOf(text) || planGuess(text);" in js and "c.summary ||" in js
-    assert ".plan { display: grid;" in html and ".plist.ticks li::before" in html and ".fold:has(> details[open]) > .cut { display: none; }" in html
+    assert ".plan { display: grid;" in html and ".plist.ticks { list-style: decimal;" in html and ".plist.ticks li::before" not in html and ".fold:has(> details[open]) > .cut { display: none; }" in html
     from relay import readonly
     src = open(readonly.__file__).read()
     assert "def plan_of(text)" in src and "def plan_guess(text)" in src and "def fold_prose(text)" in src and "def tidy(self, text: str)" in src
@@ -1209,7 +1209,7 @@ def test_the_ask_box_is_plain_and_says_where_it_goes_in_one_line():
         assert gone not in box, gone
     assert 'ta.placeholder = w ? (matchMedia("(max-width: 760px), (max-height: 500px)").matches ? `Reply to ${nm(w.c.by)}…` : waits(w) ? "Your answer…" : "Your reply…") : ASK_REST;' in box
     assert 'if (!m.what) { ta.focus(); return; }' in box and "Write what to ask or tell." not in js        # nothing typed: no red, the cursor goes in
-    assert 'h("div", { class: "askhead" }, lines, h("div", { class: "askfoot" }, toLine)), ideaLine, h("div", { class: "askrow" }, whoSlot, at, ta, send)' in box          # the line sits above the box, face chip on the row's left
+    assert 'h("div", { class: "askhead" }, lines, h("div", { class: "askfoot" }, toLine)), ideaLine, h("div", { class: "askrow" }, meFace, at, ta, whoSlot, send)' in box          # the line sits above the box; your face on the row's left, who it goes to after the words
     foot = html[html.index("\n.askfoot {"):html.index("\n", html.index("\n.askfoot {") + 1)]
     assert "flex-wrap: nowrap" in foot and "white-space: nowrap" in foot and "overflow: hidden" in foot             # one line, never more
     assert ".asktxt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }" in html
@@ -1413,7 +1413,8 @@ def test_the_notebook_opens_where_the_work_is_and_one_button_goes_back_there():
     assert "ui.spot = workSpot(); placeNow();" in js                     # recomputed on every draw, not on every scroll
     now = js[js.index("function placeNow()"):js.index("function coversSomething(el)")]
     # off screen: scrolled away, or above the cells drawn (a big notebook draws its newest; the button widens to it)
-    assert "away = !incoming.unseen && !!ui.spot && (spotEl ? !onScreen(spotEl) : earlier(ui.spot.id));" in now and "(incoming.unseen > 0 || away)" in now
+    # (the newest cell alone gets no button: the new-below chip and the since line say it, Dec 20)
+    assert "away = !incoming.unseen && !!ui.spot && !!ui.spot.state && (spotEl ? !onScreen(spotEl) : earlier(ui.spot.id));" in now and "(incoming.unseen > 0 || away)" in now
     assert "nowBtn.dataset.state = incoming.unseen ? \"\" : ui.spot.state;" in now
     jump = js[js.index("function jumpNow()"):js.index("function showSent(cid)")]
     assert 'spot.scrollIntoView({ block: "center", behavior: smooth() })' in jump and "flashEl(spot)" in jump

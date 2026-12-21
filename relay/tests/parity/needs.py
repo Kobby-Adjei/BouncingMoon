@@ -399,7 +399,7 @@ def checks(x, only):
         def signoff(nb):
             nb["cells"].append({"kind": "signoff", "id": "so_0", "by": "claude-code-pc", "step": 0, "step_name": "Plan", "next": "Quick prior-work check", "yours": True, "what": "Sign off Plan.", "summary": "The plan is ready.", "time": now, "status": "waiting"})
         scene(pg, signoff); x.stub(pg, "POST", f"/labs/{L}/step", {"step": 1}); r0 = row(pg, "signoff")
-        assert "Plan is done and waits for your OK to move on." in r0.inner_text() and r0.locator(".nacts").count() == 0
+        assert "Plan is done and waits for your sign-off." in r0.inner_text() and r0.locator(".nacts").count() == 0
         r0.locator(".ntext").click(); x.until(pg, "document.activeElement.id === 'c-so_0'")
         with x.req(pg, "POST", f"/labs/{L}/step") as r: pg.click('[data-k="ok-so_0"]')
         assert sent(r) == {"to": 1}
