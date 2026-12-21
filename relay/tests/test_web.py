@@ -1837,6 +1837,74 @@ def test_a_quote_opens_where_it_says_it():
     assert ".excerpt mark" in html
 
 
+def css_rule(html, selector):
+    """The declarations of the rule whose selector list is exactly `selector`, as {property: value}."""
+    m = re.search(r"(?m)^" + re.escape(selector) + r" \{([^}]*)\}", html)
+    assert m, selector
+    return {k.strip(): v.strip() for k, v in (d.split(":", 1) for d in m.group(1).split(";") if ":" in d)}
+
+
+def test_color_hierarchy_keeps_content_above_attribution_and_structure():
+    """Another's words read in full ink, who said them a step back (--ink2), and the structure stays quiet (--ink3): cell
+    numbers, waiting times, the chore fold line and an empty box's placeholder. Your own face stays solid ink, a face's
+    ring stays the --ink2 line, and Send goes quiet only while the Waits on you line shows its own blue press."""
+    _, html = app_files()
+    color = lambda sel: css_rule(html, sel)["color"]
+    assert color(".say.other .intent") == "var(--ink)"
+    assert color(".say.handed > .sayline .intent") == "var(--ink)"                     # your words to an agent, in full ink
+    assert color(".sayline") == "var(--ink2)"                       # the lead's own line on what it did stays grey
+    assert color(".say.other .sayby") == "var(--ink2)"
+    assert css_rule(html, ".say.handed > .outcome > .sayby")["color"] == "var(--ink2)"
+    for sel in (".choreline", "time.since", ".askta::placeholder"):
+        assert color(sel) == "var(--ink3)", sel
+    gut = css_rule(html, ".gut")
+    assert gut["color"] == "var(--ink3)" and "13.5px" in gut["font"]
+    assert color(".askform.waiting .askta::placeholder") == "var(--ink2)"     # on the wash --ink3 falls under 4.5:1
+    # a face in a cell: only the letter steps back, never your own, and never the ring
+    face = css_rule(html, ".sayline .av:not(.me), .say.handed > .outcome > .av:not(.me)")
+    assert face == {"color": "var(--ink2)"}, face
+    assert css_rule(html, ".av")["box-shadow"] == "inset 0 0 0 1.5px var(--ink2)"
+    states = ".sayline .av.busy, .sayline .av.need, .sayline .av.stuck, .sayline .av.pause,\n.say.handed > .outcome > .av.busy, .say.handed > .outcome > .av.need, .say.handed > .outcome > .av.stuck, .say.handed > .outcome > .av.pause"
+    assert css_rule(html, states)["box-shadow"] == "none"
+    held = css_rule(html, ".outcome:has(.heldup)")
+    assert "15px" in held["font"] and "var(--sans)" in held["font"]
+    quiet = re.search(r"(?m)^(\.askform[^{]*\.askrow \.btn\.primary) \{", html).group(1)
+    assert ":not(.waiting)" in quiet and ":not(:has(.askhead .askreply, .askhead .askclosed))" in quiet
+    assert ".lvneed:not([hidden]) .lvacts .btn.primary:not([hidden]))" in quiet and ":has(.askta:placeholder-shown)" in quiet
+
+
+def test_every_grey_text_reads_at_4_5_to_1_on_every_ground_in_both_themes():
+    """--ink and --ink2 read at 4.5:1 or more on every ground text sits on (the page, a code cell, a hovered row, the blue
+    wash, a pressed --line2 button); --ink3 on the page, a code cell and a hovered row, never on the wash. Both dark
+    copies (the system's and the chosen theme) say the same."""
+    _, html = app_files()
+
+    def lum(h):
+        v = [int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        v = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in v]
+        return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]
+
+    def ratio(a, b):
+        hi, lo = sorted((lum(a), lum(b)), reverse=True)
+        return (hi + 0.05) / (lo + 0.05)
+
+    def block(start):
+        body = html[html.index(start) + len(start):]
+        return dict(re.findall(r"--([a-z0-9-]+): (#[0-9A-Fa-f]{6})", body[:body.index("}")]))
+
+    light, system_dark, dark = block(":root {"), block(':root:not([data-theme="light"]) {'), block(':root[data-theme="dark"] {')
+    assert system_dark == dark, {k: (system_dark.get(k), dark.get(k)) for k in set(system_dark) | set(dark) if system_dark.get(k) != dark.get(k)}
+    for theme in (light, system_dark, dark):
+        for ink, grounds in (("ink", ("bg", "code", "hover", "wash", "line2")), ("ink2", ("bg", "code", "hover", "wash", "line2")),
+                             ("ink3", ("bg", "code", "hover"))):
+            for ground in grounds:
+                r = ratio(theme[ink], theme[ground])
+                assert r >= 4.5, (ink, theme[ink], ground, theme[ground], round(r, 2))
+        assert ratio(theme["ink2"], theme["bg"]) >= 3, "a face's ring is a graphic: 3:1 at least"
+    # --ink3 is never put on the wash: the one wash box with a placeholder, the answer box, takes --ink2
+    assert "--ink3" not in "".join(re.findall(r"(?m)^\.askform\.waiting[^{]*\{[^}]*\}", html))
+
+
 def test_turning_the_read_only_link_on_or_off_shows_it_without_reading_the_notebook_again():
     """POST /labs/{id}/share answers with the link: the sheet shows it from that answer and sets the notebook's one flag,
     and reads neither the whole notebook nor the link again (Dec 21: on a big notebook each press waited 5 to 7 s on a

@@ -137,7 +137,7 @@ def test_a_drawing_is_kept_as_a_lab_file_and_served_sealed_by_a_signed_link(hub)
     assert csp.startswith("sandbox allow-scripts;") and "allow-same-origin" not in csp and "default-src 'none'" in csp
     assert "connect-src" not in csp and "script-src 'unsafe-inline'" in csp and "img-src data: blob:" in csp
     assert "frame-ancestors 'self'" in csp and "form-action 'none'" in csp and r.headers["referrer-policy"] == "no-referrer"
-    assert LINE_UP in r.text and "--ink:#1F2328" in r.text and "parent.postMessage(h,'*')" in r.text and "<html lang=en>" in r.text
+    assert LINE_UP in r.text and "--ink:#16191D" in r.text and "parent.postMessage(h,'*')" in r.text and "<html lang=en>" in r.text
     assert "<html lang=en class=dark>" in c.get(b["src"] + "?theme=dark").text
     assert "<html lang=en>" in c.get(b["src"] + "?theme=<script>").text          # anything else: the reader's own setting
     code = c.get(b["src"] + "?view=code")

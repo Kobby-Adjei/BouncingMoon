@@ -177,10 +177,10 @@ def test_contents_have_no_bare_numbers_charts_are_ink_and_text_is_readable(serve
     titles = pg.eval_on_selector_all(".toc a.l1", "as => as.map(a => [a.textContent, a.firstElementChild.getBoundingClientRect().width / a.getBoundingClientRect().width])")
     assert titles and all(r > 0.5 for _, r in titles), titles                  # a title has the row, a standing word wraps beside it
     assert not any(t.strip().endswith(("55.93", "74.40")) for t, _ in titles)
-    # an agent's bars: ink, never a series colour
-    bars = pg.locator("svg.sb-chart g rect")
-    bars.first.wait_for(state="attached")
-    fills = pg.eval_on_selector_all("svg.sb-chart g rect", "rs => rs.map(r => getComputedStyle(r).fill)")
+    # an agent's two series (bars it asked for; dots, as its numbers differ by under a quarter): ink, never a series colour
+    marks = pg.locator("svg.sb-chart .cf-dot")
+    marks.first.wait_for(state="attached")
+    fills = pg.eval_on_selector_all("svg.sb-chart .cf-dot", "rs => rs.map(r => getComputedStyle(r).fill)")
     ink, bg = pg.evaluate("[getComputedStyle(document.body).color, getComputedStyle(document.body).backgroundColor]")
     s1 = pg.evaluate("(() => { const d = document.createElement('div'); d.style.color = 'var(--s1)'; document.body.append(d); const c = getComputedStyle(d).color; d.remove(); return c; })()")
     assert fills and s1 not in fills, (fills, s1)
