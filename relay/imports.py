@@ -53,7 +53,7 @@ import time
 import uuid
 import zipfile
 from typing import Callable, Optional
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -94,7 +94,8 @@ TEXT_EXT = {".py", ".ipynb", ".sh", ".bash", ".zsh", ".txt", ".md", ".rst", ".lo
             ".tsv", ".yaml", ".yml", ".toml", ".cfg", ".ini", ".env", ".r", ".jl", ".js", ".ts", ".html", ".tex", ".bib", ""}
 LOG_EXT = {".log", ".out", ".err", ".txt"}
 HF_HOSTS = ("huggingface.co", ".huggingface.co", ".hf.co")
-GH_HOSTS = ("api.github.com", "codeload.github.com", "github.com")
+GH_HOSTS = ("api.github.com", "codeload.github.com", "github.com", "raw.githubusercontent.com")
+REV_TRIES = 4                     # a branch named with slashes (feature/x/y): the longest one GitHub is asked about
 NAME_RE = re.compile(r"^[A-Za-z0-9][\w.-]{0,95}$")
 REV_RE = re.compile(r"^[\w.\-/]{1,100}$")
 
@@ -140,7 +141,9 @@ class Private(ImportFailed):
 # ---------------------------------------------------------------- where it comes from
 def parse_url(url: str) -> dict:
     """A Hugging Face repo (a Space, a dataset or a model) or a GitHub repo, from the address someone pasted, with the
-    branch, tag or commit it names (else its default). A Colab notebook opened from GitHub is that GitHub repo."""
+    branch, tag or commit it names (else its default). A GitHub link to one Jupyter notebook (/blob/…/x.ipynb), and a
+    Colab notebook opened from GitHub, is that one notebook (`file`), not its whole repo. After /tree/ or /blob/, `tail`
+    keeps the rest of the path: a branch may have slashes in its name, and only GitHub knows where it ends (_fetch_github)."""
     s = str(url or "").strip()
     if not re.match(r"^https?://", s, re.I):
         s = "https://" + s
@@ -155,8 +158,10 @@ def parse_url(url: str) -> dict:
         # that file on GitHub, so it reads as github.com/<owner>/<repo>/blob/<branch>/<path> does
         host, parts = "github.com", parts[1:]
     elif host == "colab.research.google.com":
-        raise ImportFailed("The hub can't open a Colab notebook kept in Google Drive. In Colab, choose File › Download › "
-                           "Download .ipynb, then drop the file here.")
+        where = {"drive": "The hub can't open a Colab notebook kept in Google Drive.",
+                 "gist": "The hub can't open a Colab notebook kept in a gist."}.get(parts[0] if parts else "",
+                                                                                   "That Colab address doesn't name a notebook on GitHub.")
+        raise ImportFailed(where + " In Colab, choose File › Download › Download .ipynb, then drop the file here.")
     if host in ("huggingface.co", "www.huggingface.co", "hf.co"):
         kind = "models"
         if parts and parts[0] in ("spaces", "datasets"):
@@ -174,10 +179,11 @@ def parse_url(url: str) -> dict:
             raise ImportFailed("That GitHub address doesn't name a repo: paste one like github.com/owner/name.")
         name = parts[1].removesuffix(".git")
         # a folder (/tree/<branch>/…) or one file (/blob/<branch>/…): the repo at that branch, tag or commit
-        rev = parts[3] if len(parts) > 3 and parts[2] in ("tree", "blob") else None
-        if rev and (not REV_RE.match(rev) or ".." in rev):
-            rev = None
-        return {"kind": "github", "repo": f"{parts[0]}/{name}", "rev": rev, "owner": parts[0], "label": f"github.com/{parts[0]}/{name}"}
+        tail = [unquote(x) for x in parts[3:]] if len(parts) > 3 and parts[2] in ("tree", "blob") else []
+        rev = tail[0] if tail and REV_RE.match(tail[0]) and ".." not in tail[0] else None
+        one = bool(tail) and parts[2] == "blob" and len(tail) > 1 and tail[-1].lower().endswith(".ipynb")
+        return {"kind": "github", "repo": f"{parts[0]}/{name}", "rev": rev, "owner": parts[0], "label": f"github.com/{parts[0]}/{name}",
+                "tail": tail if rev else [], "file": one}
     raise ImportFailed("Paste a GitHub, Hugging Face or Colab address, or drop a ZIP.")
 
 
@@ -1161,26 +1167,57 @@ class Imports:
             raise ImportFailed(f"GitHub didn't answer: {e}") from None
         if info.get("private"):
             raise Private("This repo is private. Connecting GitHub comes later: drop a ZIP of it instead.")
-        rev = src["rev"] or info.get("default_branch") or "main"
-        try:
-            _, _, data = self.fetch(f"https://api.github.com/repos/{repo}/commits/{quote(rev, safe='')}",
-                                    accept="application/vnd.github+json", hosts=GH_HOSTS, max_bytes=8 * 2 ** 20)
-            sha = str(json.loads(data).get("sha") or "")
-        except (FetchError, ValueError):
-            raise ImportFailed(f"GitHub didn't say which commit {rev} is.") from None
-        if not re.fullmatch(r"[0-9a-f]{40}", sha):
-            raise ImportFailed(f"GitHub didn't say which commit {rev} is.")
+        # the branch, tag or commit: after /tree/ or /blob/ it may have slashes (feature/x), so the longer names are asked
+        # about in turn; what's left after it is the path in the repo
+        tail = src.get("tail") or []
+        tries = [("/".join(tail[:k]), "/".join(tail[k:])) for k in range(1, min(len(tail), REV_TRIES) + 1)] if tail else \
+            [(src["rev"] or info.get("default_branch") or "main", "")]
+        sha, rev, path = "", tries[0][0], ""
+        for name, rest in tries:
+            if not REV_RE.match(name) or ".." in name or (src.get("file") and not rest):
+                continue
+            try:
+                _, _, data = self.fetch(f"https://api.github.com/repos/{repo}/commits/{quote(name, safe='')}",
+                                        accept="application/vnd.github+json", hosts=GH_HOSTS, max_bytes=8 * 2 ** 20)
+                got = str(json.loads(data).get("sha") or "")
+            except (FetchError, ValueError):
+                continue
+            if re.fullmatch(r"[0-9a-f]{40}", got):
+                sha, rev, path = got, name, rest
+                break
+        if not sha:
+            raise ImportFailed(f"GitHub didn't say which commit {rev} is." + (
+                " A branch with a slash in its name works up to " + str(REV_TRIES) + " parts: drop a ZIP of it instead."
+                if len(tail) > 1 else ""))
+        if src.get("file"):                               # one Jupyter notebook: only that file, at that commit
+            rel = clean_rel(path)
+            if not rel or not rel.lower().endswith(".ipynb"):
+                raise ImportFailed("That link doesn't name a notebook in the repo. Drop the .ipynb instead.")
+            fpath = os.path.join(dest, *rel.split("/"))
+            os.makedirs(os.path.dirname(fpath), exist_ok=True)
+            try:
+                with open(fpath, "xb") as f:
+                    self.download(f"https://raw.githubusercontent.com/{repo}/{sha}/{quote(rel)}", f, FILE_MAX, hosts=GH_HOSTS)
+            except FetchError as e:
+                raise ImportFailed(f"GitHub didn't give that notebook: {e}. In Colab, choose File › Download › "
+                                   "Download .ipynb, then drop the file here.") from None
+            src["label"] = f"{src['label']}/{rel}"[:120]
+        else:
+            self._fetch_github_zip(repo, sha, dest, notes)
+        lic = (info.get("license") or {}).get("spdx_id") if isinstance(info.get("license"), dict) else None
+        return {"commit": sha, "licence": lic, "owner": (info.get("owner") or {}).get("login") or src["owner"], "when": info.get("pushed_at")}
+
+    def _fetch_github_zip(self, repo: str, sha: str, dest: str, notes: dict) -> None:
+        from .literature import FetchError
         fd, tmp = tempfile.mkstemp(suffix=".zip", dir=self.hub.store.tmp)
         try:
             with os.fdopen(fd, "wb") as f:
                 self.download(f"https://codeload.github.com/{repo}/zip/{sha}", f, UPLOAD_MAX, hosts=GH_HOSTS)
             extract_zip(tmp, dest, notes)
         except FetchError as e:
-            raise ImportFailed(f"GitHub's archive couldn't be fetched: {e}") from None
+            raise ImportFailed(f"GitHub's archive couldn't be fetched: {e}. Drop a ZIP of the folder that matters.") from None
         finally:
             os.unlink(tmp)
-        lic = (info.get("license") or {}).get("spdx_id") if isinstance(info.get("license"), dict) else None
-        return {"commit": sha, "licence": lic, "owner": (info.get("owner") or {}).get("login") or src["owner"], "when": info.get("pushed_at")}
 
     def _read(self, who: str, iid: str, dest: str, src: dict, got: dict, notes: dict, into: Optional[str]) -> dict:
         files = tree(dest)
@@ -1408,6 +1445,7 @@ class Imports:
                          "seconds": x.get("seconds"), "claim": i in claim_rows.get(path, []), "rests": i in rests.get(path, [])}
                         for i, x in enumerate(s["runs"])]
                 info = {"kind": s["kind"], "gpu": s["gpu"], "network": s["network"], "author": src.get("owner"), "file": mids.get(path),
+                        "saved": sum(1 for x in runs if x["log"]),        # what a briefing says, without reading the logs
                         "lines": s["code"].count("\n") + 1, "requirements": r_tree["requirements"]}
                 c.execute("INSERT INTO imported_scripts(id,import,lab,path,code,runs,info,at) VALUES (?,?,?,?,?,?,?,?)",
                           ("ix_" + uuid.uuid4().hex[:10], iid, lab_id, path, s["code"], json.dumps(runs), json.dumps(info), now + 0.001 * (k + 1)))

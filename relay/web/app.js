@@ -11049,9 +11049,12 @@ const size = (n) => n < 1024 ? `${n} bytes` : n < 1048576 ? `${(n / 1024).toFixe
 // on (its other files, then Start); the sheet's promise gives what was made, or null when it was closed without a tap.
 function readingSheet(o, lab) {
   const src = o.source || {}, rec = o.recommend || {}, into = o.into || "new";
-  let made = null;
+  // a make in flight when the sheet is closed (✕, Escape) still makes the notebook: the sheet's answer waits for it, so
+  // the New screen never stops while its notebook is being made (it would be left half done, and Start would make another)
+  let made = null, pending = null;
   const make = (rerun) => press(async () => {
-    const x = await api("POST", `/imports/${enc(o.id)}/make`, { rerun, into, ...(lab || {}) });
+    pending = api("POST", `/imports/${enc(o.id)}/make`, { rerun, into, ...(lab || {}) });
+    const x = await pending;
     made = x; closeSheets();
     if (!lab) { go(`n/${x.lab}`); if (x.error) toast(x.error); }
     return x.reruns && x.reruns.length ? `Imported. ${plural(x.reruns.length, "rerun")} started` : "Imported";
@@ -11059,12 +11062,14 @@ function readingSheet(o, lab) {
   const t = o.test, f = t && t.fields;
   const tests = f ? h("p", { class: "itest" }, h("span", { class: "dim", text: "The test it locks, drafted from the README: " }), t.sentence,
     t.guessed && t.guessed.length ? h("span", { class: "dim", text: ` The ${listWords(t.guessed)} ${t.guessed.length === 1 ? "is a guess" : "are guesses"}: change ${t.guessed.length === 1 ? "it" : "them"} in the drafted test before locking.` }) : null) : null;
+  // from the New screen the tap makes the notebook (its agents start once everything is in): its words say so
+  const word = (t) => !lab || !t ? t : t === "Import only" || t === "Import" ? "Make the notebook" : t.replace(/^Import and /, "Make it and ");
   const recBox = h("div", { class: "irec" + (rec.blue ? " blue" : ""), "data-k": "import-recommend" },
     h("p", { class: rec.blue ? "need ilab" : "ilab", text: rec.blue ? "Needs you" : "Recommended" }), h("h3", { class: "ih2", text: rec.title }),
     h("p", { text: rec.says }), rec.action === "claim" ? tests : null,
     h("div", { class: "row" }, h("button", { class: "btn primary", type: "button", "data-k": "import-yes", onclick: make(["claim", "fit"].includes(rec.action) ? rec.action : "none") },
-      rec.yes, rec.minutes ? h("span", { class: "bq", text: ` · ${rec.minutes} min` }) : null),
-      rec.alt ? h("button", { class: "btn", type: "button", "data-k": "import-only", onclick: make("none") }, rec.alt) : null,
+      word(rec.yes), rec.minutes ? h("span", { class: "bq", text: ` · ${rec.minutes} min` }) : null),
+      rec.alt ? h("button", { class: "btn", type: "button", "data-k": "import-only", onclick: make("none") }, word(rec.alt)) : null,
       rec.all ? h("button", { class: "btn", type: "button", "data-k": "import-all", onclick: make("all") }, `Rerun all ${rec.all.n}`, h("span", { class: "bq", text: ` · ${rec.all.minutes} min` })) : null));
   const found = h("div", { class: "tablewrap" }, h("table", { class: "t ifound" }, h("thead", null, h("tr", null, ...["Found", "Becomes", "Detail"].map((x) => h("th", { scope: "col", text: x })))),
     ...(o.found || []).map((g) => h("tbody", null, h("tr", { class: "igrp" }, h("th", { scope: "rowgroup", colspan: "3" }, g.group, h("span", { class: "dim", text: ` ${g.rows.length + (g.more || 0)}` }))),
@@ -11091,9 +11096,10 @@ function readingSheet(o, lab) {
       h("span", null, ICON.lock(), " Keys and tokens always taken out"), h("span", { class: "mono dim", style: "margin-left:auto", text: `${plural((o.found || []).reduce((n, g) => n + g.rows.length + (g.more || 0), 0), "file")} · ${size(o.bytes || 0)}` })));
   const claim = o.claim ? h("div", { class: "iside" }, h("h3", { class: "ih3", text: "The README's claim" }), h("blockquote", { class: "iquote", text: `“${o.claim.text}”` }),
     h("p", { class: "hint", text: `README.md, line ${o.claim.line}.${o.claim.word ? ` It calls it “${o.claim.word.word}”.` : ""} The hub hasn't checked it.` })) : null;
-  return sheet({ title: "Import work", full: true, pinned: true, yes: null, no: "Cancel",
+  return sheet({ title: lab ? "Your work" : "Import work", full: true, pinned: true, yes: null, no: "Cancel",
     body: [head, recBox, h("div", { class: "icols" }, h("div", null, h("h3", { class: "ih3", text: "What it found" }), found),
-      h("div", null, claim, side("Couldn't place", unplaced), side("Taken out", taken), time))] }).then(() => made);
+      h("div", null, claim, side("Couldn't place", unplaced), side("Taken out", taken), time))] })
+    .then(() => pending ? pending.then((x) => x, () => made) : made);
 }
 const LICENCE_NOTE = "Only you see this notebook: the imported work has no licence. Share stays off until it has one.";
 function licenceSheet(c) {
@@ -11733,7 +11739,9 @@ function blank() {
         lab = { id: made.lab };
         if (made.error) warn.push(made.error);
       } else {                                // with papers or files: they go in first; set up first: Start in it
-        lab = await api("POST", "/labs", { name: name || "Untitled", question, start: now && !pap && !plain.length, ...setup });
+        // with papers, files, what would change your mind or people to invite: all of it goes in first, then Start
+        const later = pap || plain.length || wc.value.trim() || emails.length;
+        lab = await api("POST", "/labs", { name: name || "Untitled", question, start: now && !later, ...setup });
       }
       if (pap) {
         const opened = [], bad = [];
@@ -11758,12 +11766,14 @@ function blank() {
         }
         if (failed.length) warn.push(`Couldn't add ${failed.join(", ")}. Add ${failed.length === 1 ? "it" : "them"} from Files.`);
       }
-      if (now && (pap || plain.length || imp)) { try { await api("POST", `/labs/${enc(lab.id)}/begin`); } catch (x) { warn.push(`${x.message} Then press Start in the notebook.`); } }
       if (wc.value.trim()) { try { await api("PUT", `/labs/${enc(lab.id)}`, { would_change: wc.value.trim().replace(/^would change my mind:\s*/i, "") }); } catch {} }
       const missed = [];
-      for (const em of emails) { try { await api("POST", `/labs/${enc(lab.id)}/invites`, { email: em }); } catch (x) { missed.push(em); } }
+      let why = "";                             // imported work with no licence: nobody can be invited until it has one
+      for (const em of emails) { try { await api("POST", `/labs/${enc(lab.id)}/invites`, { email: em }); } catch (x) { missed.push(em); if (/licen[cs]e/i.test(x.message || "")) why = x.message; } }
+      // everything is in (its lead's first briefing has it all): now its agents start
+      if (now && (imp || pap || plain.length || wc.value.trim() || emails.length)) { try { await api("POST", `/labs/${enc(lab.id)}/begin`); } catch (x) { warn.push(`${x.message} Then press Start in the notebook.`); } }
       go(`n/${lab.id}`);
-      if (missed.length) warn.push(`Couldn't invite ${missed.join(", ")}. Try again from Share.`);
+      if (missed.length) warn.push(`Couldn't invite ${missed.join(", ")}. ${why || "Try again from Share."}`);
       if (warn.length) toast(warn.join(" "));            // said after the move, so it isn't lost with the form
       else if (emails.length) done(null, `Invited ${emails.length}`, true);
     } catch (x) { err.textContent = x.message; undo(); }
@@ -11778,10 +11788,15 @@ function blank() {
     el.addEventListener("blur", () => validate(el));
   }
   validate(false);
-  const form = h("form", { class: "newq", onsubmit: (e) => { e.preventDefault(); submit(); },
-    ondragover: (e) => { if (!carriesFiles(e)) return; e.preventDefault(); workDrop.classList.add("over"); },
-    ondragleave: (e) => { if (!e.currentTarget.contains(e.relatedTarget)) workDrop.classList.remove("over"); },
-    ondrop: (e) => { workDrop.classList.remove("over"); if (!carriesFiles(e)) return; e.preventDefault(); addWork(Array.from(e.dataTransfer.files || [])); }, onkeydown: (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey || e.shiftKey)) { e.preventDefault(); submit(); } } },
+  // files dropped anywhere on the New screen are your work (never opened by the browser in place of the form); the
+  // listeners go with the screen
+  const onDrag = (e) => { if (!workDrop.isConnected) return offDrag(); if (!carriesFiles(e)) return; e.preventDefault();
+    if (e.type === "drop") { workDrop.classList.remove("over"); if (!submitting) addWork(Array.from(e.dataTransfer.files || [])); }
+    else if (e.type === "dragleave") { if (!e.relatedTarget) workDrop.classList.remove("over"); }
+    else workDrop.classList.add("over"); };
+  const offDrag = () => ["dragover", "dragleave", "drop"].forEach((t) => window.removeEventListener(t, onDrag));
+  ["dragover", "dragleave", "drop"].forEach((t) => window.addEventListener(t, onDrag));
+  const form = h("form", { class: "newq", onsubmit: (e) => { e.preventDefault(); submit(); }, onkeydown: (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey || e.shiftKey)) { e.preventDefault(); submit(); } } },
     h("label", { class: "lab qlab", for: q.id, text: "What do you want to find out?" }), q,
     h("div", { class: "agrid" }, opt("Name", naming), opt("What would change your mind", wc), opt("How the agents work", how)),
     h("div", { class: "nwgrid" }, h("div", null, opt("Papers to start from", paper), onlyRow, paperErr),

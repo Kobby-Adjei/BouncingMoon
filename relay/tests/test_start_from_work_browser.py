@@ -136,3 +136,33 @@ def run(b, port, kob, app, at_start):
     else:
         raise AssertionError("the lead was never given its first task")
     assert not errors, errors
+
+
+def test_closing_the_reading_sheet_while_it_makes_the_notebook_still_finishes_the_new_screen(served):
+    """The tap is in flight when the sheet is closed (✕ or Escape): the notebook is still made, and the New screen goes on
+    with it (the CSV in, then Start), never stopping half done for a second Start to make another."""
+    b, port, kob, app = served
+    with app.state.store.ro() as db:
+        before = db.execute("SELECT COUNT(*) FROM labs").fetchone()[0]
+    pg = b.new_page(viewport={"width": 1440, "height": 900})
+    pg.set_default_timeout(20000)
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.goto(f"http://127.0.0.1:{port}/app")
+    pg.evaluate("k => localStorage.setItem('relay_key', k)", kob)
+    pg.goto(f"http://127.0.0.1:{port}/app#new")
+    pg.reload(wait_until="load")
+    pg.fill("textarea.qfield", "Does the order of two sounds change what people hear?")
+    pg.evaluate(DROP, [base64.b64encode(zip_of(project())).decode(), base64.b64encode(CSV).decode()])
+    pg.route("**/imports/*/make", lambda r: (time.sleep(1.5), r.continue_()))      # a slow make: the sheet is closed meanwhile
+    pg.click('[data-k="start-btn"]')
+    pg.locator('dialog[open] [data-k="import-yes"]').click()
+    pg.keyboard.press("Escape")
+    pg.wait_for_url("**/app#n/lab_*")
+    lab_id = pg.url.split("#n/")[1].split("/")[0]
+    with app.state.store.ro() as db:
+        assert db.execute("SELECT COUNT(*) FROM labs").fetchone()[0] == before + 1          # one notebook, not two
+        assert db.execute("SELECT waiting FROM labs WHERE id=?", (lab_id,)).fetchone()["waiting"] == 0     # started
+        assert db.execute("SELECT COUNT(*) FROM lab_files f JOIN media m ON m.id=f.file WHERE f.lab=? AND m.name='listener-scores.csv'",
+                          (lab_id,)).fetchone()[0] == 1                                     # and the CSV went in
+    assert not errors, errors
