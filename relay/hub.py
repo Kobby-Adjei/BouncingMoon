@@ -812,6 +812,9 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                 res.headers["X-Relay-Session-Expires"] = str(int(r["expires"])) if r else "0"
             else:
                 res.headers["X-Relay-Session-Expires"] = str(int(_now() + 30 * 86400))
+        # which app this hub serves now: a page that is an older one (open across a deploy, or loaded from the kept copy)
+        # sees it on its next read and loads the new one once you're not in the middle of something (app.js)
+        res.headers["X-Relay-Shell"] = shell_version()
         return res
     app.middleware("http")(session_expiry)
 
@@ -998,7 +1001,10 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             return FileResponse(os.path.join(web_dir, name), media_type=mime,
                                 headers={**page_headers, "Cache-Control": "public, max-age=3600"})
         with open(os.path.join(web_dir, name), "rb") as f:
-            return Response(f.read(), media_type=mime, headers=page_headers)
+            body = f.read()
+        if name == "app.html":                       # the page says which version it is (the hub's answers say theirs)
+            body = body.replace(b"__SHELL_VERSION__", shell_version().encode())
+        return Response(body, media_type=mime, headers=page_headers)
 
     # BouncingMoon's icon where apps and browsers look for one: connector lists, tabs, home screens
     for path, name in (("/favicon.ico", "favicon.ico"), ("/favicon.svg", "icon.svg"), ("/icon.svg", "icon.svg"),

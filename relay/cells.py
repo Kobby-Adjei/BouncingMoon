@@ -40,6 +40,18 @@ NOTES_MAX = 500              # text cells in one notebook
 QUOTE_MAX = 600              # the words a note points at
 
 
+def seen_by(labd: dict, me: str) -> tuple:
+    """The text cells of a notebook `me` sees, as SQL on lab_notes (where, params). A note for one person is between the
+    two of them; in a blind step the others' notes from it wait (the head sees all). notes_of and the Notebooks list's
+    last-active time both read through this, so neither gives a hidden note away."""
+    from .labs import is_blind
+    where, args = "lab=? AND (COALESCE(to_, '')='' OR by=? OR to_=?)", [labd["id"], me, me]
+    if labd["head"] != me and labd.get("current") and is_blind(labd["current"]):
+        where += " AND NOT (COALESCE(step, -1)=? AND by!=?)"
+        args += [labd["step"], me]
+    return where, args
+
+
 class CellError(Exception):
     pass
 
@@ -93,12 +105,10 @@ class Cells:
     def notes_of(self, c, labd: dict, me: str) -> list:
         """A notebook's text cells, oldest first. In a blind step the others' notes from it wait, like their tasks (the
         head sees all). A note for one person is between the two of them: no one else, no agent and no shared page sees it."""
-        from .labs import is_blind
-        blind = labd["head"] != me and bool(labd.get("current")) and is_blind(labd["current"])
+        where, args = seen_by(labd, me)
         return [{"id": n["id"], "by": n["by"], "text": n["text"], "created": n["created"], "updated": n["updated"],
                  "to": n["to_"], "about": n["about"], "quote": n["quote"], "seen": n["seen"]}
-                for n in c.execute("SELECT * FROM lab_notes WHERE lab=? ORDER BY created, rowid", (labd["id"],))
-                if not (blind and n["step"] == labd["step"] and n["by"] != me) and not (n["to_"] and me not in (n["by"], n["to_"]))]
+                for n in c.execute(f"SELECT * FROM lab_notes WHERE {where} ORDER BY created, rowid", args)]
 
     def _note(self, c, lab, nid: str):
         n = c.execute("SELECT * FROM lab_notes WHERE id=? AND lab=?", (nid, lab["id"])).fetchone()
@@ -174,6 +184,8 @@ class Cells:
                 raise CellError(f"Only {n['by']} or the notebook's head can delete this text cell.")
             c.execute("DELETE FROM lab_notes WHERE id=?", (nid,))
             c.execute("DELETE FROM lab_hidden WHERE lab=? AND cell=?", (lab["id"], nid))
+            if not n["to_"]:                             # its time goes with it, so the notebook keeps when it last changed
+                c.execute("UPDATE labs SET updated=? WHERE id=?", (self.hub.now(), lab["id"]))   # (a note for one person: not shown)
             self.hub.labs.event(c, lab, "note", f"{me} removed a text cell" + (f" by {n['by']}." if n["by"] != me else "."), by=me, ref=nid)
             self.hub.lab_changed(c, lab["thread"])
             return {"deleted": nid}

@@ -169,7 +169,7 @@ async function api(method, path, body, key = KEY, retried = false) {
   }
   if (method === "GET" && r.ok && r.headers.get("X-Relay-State") && seq === nbSeq && LAB && path.split("?")[0] === `/labs/${enc(LAB)}/notebook` && !/[?&]full=1(&|$)/.test(path)) nbState = r.headers.get("X-Relay-State");     // the notebook, as of this state
   if (r.headers.get("X-Relay-Offline") === "1") offline(true, navigator.onLine !== false);   // a kept copy: say so
-  else offline(false);
+  else { offline(false); shellSeen(r.headers.get("X-Relay-Shell")); }
   let data = null;
   try { data = await r.json(); } catch {}
   if (!r.ok) {
@@ -203,7 +203,15 @@ function offline(on, down) {
 // BouncingMoon on this device: the app opens at once from a saved copy (sw.js). A deploy makes a new copy, but the page
 // open now still runs the old one: so it asks for the new one when you come back to the tab (and every half hour), and
 // when the new copy takes over it loads again by itself, at once unless you're typing, in a sheet or mid-tap, else once
-// that's over or you leave
+// that's over or you leave. Every answer from the hub also says which app it serves now (X-Relay-Shell): a page that is
+// an older one loads the new one the same way, so a deploy takes effect on the next read, not a second reload (Dec 20)
+const SHELL_NOW = (document.querySelector('meta[name="relay-shell"]') || {}).content || "";
+let shellStale = null;                        // set below, where the page knows when it's safe to load again
+function shellSeen(v) {
+  if (!v || !SHELL_NOW || SHELL_NOW === "__SHELL_VERSION__" || v === SHELL_NOW || !shellStale) return;
+  try { if (sessionStorage.getItem("bm_shell_tried") === v) return; sessionStorage.setItem("bm_shell_tried", v); } catch {}   // once per version: never a loop
+  shellStale();
+}
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js", { scope: "/" }).then((reg) => {
     const check = () => reg.update().catch(() => {});
@@ -219,15 +227,38 @@ if ("serviceWorker" in navigator) {
   // text selected to copy. Dec 19: a load came mid-press, and the Declined row under the finger went with it
   const doing = () => !!openMenu || ui.sending.size > 0 || [...(ui.doneRows || new Map()).values()].some((v) => v.until > Date.now())
     || !!String(getSelection() || "").trim();
-  const busy = () => field(document.activeElement) || !!document.querySelector("dialog.sheet[open]") || doing();
+  // or words typed and not sent that a load would throw away: a comment, a reply, a note, a name or a link in a one-line
+  // box, anywhere on the page, focused or not, and a comment whose panel is closed or whose thread was resolved since (its
+  // words wait in memory, commentsPanel). What is kept on this device as it's typed (the Ask box, a note being edited,
+  // code and text cells) comes back after the load, so it never holds one up. A search or filter box doesn't either: it
+  // sends nothing, and its few words are typed again in a moment
+  const WORDS = "textarea, [contenteditable]:not([contenteditable='false']), "
+    + "input:is(:not([type]), [type='text'], [type='url'], [type='email'], [type='number']):not([role='combobox']):not(.trap)";
+  const typed = new WeakSet(), typedKeys = new Set();     // a box drawn again keeps its data-k: what was typed in it counts
+  document.addEventListener("input", (e) => { const t = e.target; if (!t || !t.matches || !t.matches(WORDS)) return;
+    typed.add(t); if (t.dataset && t.dataset.k) typedKeys.add(t.dataset.k); }, true);
+  const keptHere = (a) => a.id === "ask-text" || /^note-edit-/.test((a.dataset && a.dataset.k) || "")
+    || ui.drafts.some((d) => KEPT.has(d.kind) && d.node && d.node.contains(a));
+  const unsaved = () => {
+    const t = ui.cmText || {}, said = (k) => !!String(t[k] || "").trim();
+    if ((ui.cmDraft && said("cm-new-text")) || (ui.cmEdit != null && said("cm-edit-" + ui.cmEdit))
+      || cmThreads().some((th) => said("cm-reply-" + th.id))) return true;      // resolved or not: reopened, the words are there
+    return [...document.querySelectorAll(WORDS)].some((a) => (typed.has(a) || (a.dataset && typedKeys.has(a.dataset.k))) && changed(a) && !keptHere(a));
+  };
+  const busy = () => field(document.activeElement) || !!document.querySelector("dialog.sheet[open]") || doing() || unsaved();
   const empty = (a) => !(a.isContentEditable ? a.textContent : a.value || "").trim();
+  // typed in and not back to what it said when drawn (a one-line box drawn with a name in it, typed over, then put back)
+  const changed = (a) => !empty(a) && !(a.tagName === "INPUT" && a.value === a.defaultValue);
+  // the one rule every load below goes by: never over words not sent; else not while busy, unless the tab is hidden
+  const mayLoad = () => !unsaved() && (document.hidden || !busy());
   const reload = () => {                            // the Ask box had the focus: it gets it back after the load (askBar)
+    if (unsaved()) { stale = true; return; }        // the last word on every way here
     try { const a = document.activeElement; if (a && a.id === "ask-text" && LAB) sessionStorage.setItem("bm_ask_focus", LAB); } catch {}
     location.reload(); };
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (!had) { had = true; return; }               // its first worker on this device: the page is already the new one
-    if (document.hidden || !busy()) reload(); else { stale = true; if (!field(document.activeElement)) whenStill(); } });
-  document.addEventListener("visibilitychange", () => { if (stale && document.hidden) reload(); });
+    if (mayLoad()) reload(); else { stale = true; if (!field(document.activeElement)) whenStill(); } });
+  document.addEventListener("visibilitychange", () => { if (stale && document.hidden && mayLoad()) reload(); });
   // in use: a key, the pointer (moved, held down) or a scroll. A load waits until the pointer is up and the page has been
   // still a moment, so the click that took the focus away lands, and a reload never comes mid-gesture
   let activeAt = 0, held = false, leftAt = null;
@@ -237,13 +268,17 @@ if ("serviceWorker" in navigator) {
   for (const k of ["pointerup", "pointercancel"]) document.addEventListener(k, () => { held = false; active(); }, true);
   const STILL = 1500;
   const whenStill = () => { clearTimeout(leftAt); leftAt = setTimeout(() => {
-    if (!stale || document.hidden || field(document.activeElement)) return;     // a field took the focus again: it waits on that one
+    if (!stale || document.hidden || field(document.activeElement) || unsaved()) return;     // a field took the focus again: it waits on that one (words not sent: below)
     if (held || busy() || Date.now() - activeAt < STILL) return whenStill();    // a sheet, a menu, a tap under way: once it's over
     reload(); }, STILL); };
+  // the hub serves a newer app than this page: the new worker is fetched, and this page loads again when you're not busy
+  shellStale = () => { navigator.serviceWorker.getRegistration().then((g) => g && g.update()).catch(() => {});
+    if (mayLoad()) reload(); else { stale = true; if (!field(document.activeElement)) whenStill(); } };
   document.addEventListener("focusout", (e) => {    // clicked into, then left with nothing typed: nothing to lose now
     if (stale && field(e.target) && empty(e.target)) whenStill(); });
-  setInterval(() => { const a = document.activeElement;     // or left in an empty field for half a minute, untouched: it loads, the focus kept
-    if (stale && field(a) && empty(a) && !document.querySelector("dialog.sheet[open]") && !doing() && !held && Date.now() - activeAt > 30000) reload(); }, 10000);
+  setInterval(() => { const a = document.activeElement;     // or left in an empty field (or none) for half a minute, untouched, with no words
+    // waiting to be sent (sent since, or cleared): it loads, the focus kept
+    if (stale && (!field(a) || empty(a)) && !unsaved() && !document.querySelector("dialog.sheet[open]") && !doing() && !held && Date.now() - activeAt > 30000) reload(); }, 10000);
 }
 function forgetKept() {                       // signing out: what was kept on this device goes too
   try { caches.keys().then((ks) => ks.filter((k) => k.startsWith("relay-data")).forEach((k) => caches.delete(k))); } catch {}
@@ -263,7 +298,7 @@ function day(t) {
   const d = new Date(t * 1000), now = new Date();
   return d.toDateString() === now.toDateString() ? hhmm(t) : fmt(undefined, { month: "short", day: "numeric" }).format(d);
 }
-const stamp = (t) => { const d = new Date(t * 1000); return fmt(undefined, { year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(d); };
+const stamp = (t, sec) => { const d = new Date(t * 1000); return fmt(undefined, { year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: sec ? "2-digit" : undefined }).format(d); };
 // how long something in Needs you has waited, in a word or two: now, 4 min, 2 h, yesterday, Dec 12. The exact time is its
 // title. Hours while it's the same day (or under six hours), then the day.
 function waited(t) {
@@ -2414,7 +2449,7 @@ function tocPanel() {
     else if (c.kind === "task" && c.status === "working") { going = going || (c.step || 0) === lab.step; put(c, anchor(c.id, "l1", short(c.what, 96), tmark("work"))); }
     else if (c.kind === "task" && c.status === "waiting") put(c, anchor(c.id, "l1", short(c.what, 96), holds(c) && c.hold !== "stopped" && isHead() ? tmark("need", "waits for your OK") : tmark("wait")));
     else if (c.kind === "night") put(c, anchor(c.id, "l1", c.status === "running" ? "Overnight, running" : `Overnight report, ${day(c.started)}`, c.status === "running" ? tmark("work", "running") : null));
-    else if (c.kind === "signoff" && c.yours) put(c, anchor(c.id, "l1 ask", `${c.step_name}: your OK`, tmark("need", "waits for your OK")));
+    else if (c.kind === "signoff" && c.yours) put(c, anchor(c.id, "l1 ask", `${c.step_name}: sign off`, tmark("need", "waits for your sign-off")));
     else if (c.kind === "discussion") put(c, anchor(c.id, "l1", "Earlier discussion"));
     else if (c.kind === "note") { const head = /^#{1,6}\s+(.*)$/m.exec(c.text); put(c, anchor(c.id, "l1", short(head ? head[1] : c.text, 96))); }
   }
@@ -3170,7 +3205,7 @@ function refNode(ref, before, after) {         // what a reference names, as a l
   if (/^(ex_|code_run:)/.test(ref)) return NB.labels && NB.labels[ref] ? runLink(ref, NB.labels[ref]) : null;
   if (/^hy_/.test(ref)) { const x = idea(ref); return x ? to(x.id, `${x.label} “${iname(x)}”`, x.text) : null; }
   if (/^pw_/.test(ref)) {
-    const x = NB.ideas.find((y) => ((y.novelty || {}).answers || []).some((a) => a.id === ref)), c = x && NB.cells.find((k) => k.kind === "novelty" && k.idea === x.id);
+    const x = NB.ideas.find((y) => ((y.novelty || {}).answers || []).some((a) => a.id === ref)), c = x && novOf(x.id);
     return x ? (c ? to(c.id, `the prior-work answer on ${x.label}`) : `the prior-work answer on ${x.label}`) : null;
   }
   if (/^pa_/.test(ref)) { const c = NB.cells.find((k) => k.kind === "paper" && k.id === ref); return c ? to(c.id, c.title || `arXiv:${c.arxiv}`) : null; }
@@ -3347,7 +3382,8 @@ function planGuess(text) {
 }
 function planBlock(p, key) {
   const row = (label, ...v) => [h("dt", { text: label }), h("dd", null, ...v)];
-  const list = (xs, cls) => h("ul", { class: "plist " + cls }, ...xs.map((x) => h("li", null, ...inline(x))));
+  // the steps are numbered, never empty boxes: a plan's steps aren't the person's to-do list (Dec 20)
+  const list = (xs, cls) => h(cls === "ticks" ? "ol" : "ul", { class: "plist " + cls }, ...xs.map((x) => h("li", null, ...inline(x))));
   const many = p.steps.length > 6 && !ui.open.has("plan-" + key);
   return h("dl", { class: "plan" },
     p.test ? row(p.guessed ? "The plan" : "What we test", ...inline(p.test)) : null,
@@ -4754,12 +4790,20 @@ function taskCell(c, n) {
     modelLine(c),
     c.status === "stuck" ? h("div", { class: "outp" }, h("p", null, h("b", { class: "no", text: "Stuck. " }), ...tidy(c.result || ""))) : c.status === "stopped" ? h("p", { class: "outcome s-stopped" }, sayMark("stopped"), h("span", { text: stoppedWords(c) })) : proseOut(firstAnswer(c), c.id),
     c.helpers ? helpersBlock(c) : null,
-    c.results_in && !(c.shows || []).some((x) => x.open) ? [resultsIn(c), ...planFold(c)] : showBlocks(c), closingAsk(c),
+    c.results_in && !(c.shows || []).some((x) => x.open) ? [resultsIn(c), ...planFold(c)] : showBlocks(c), closingAsk(c), signedLine(c),
     taskFix(c), holds(c) ? holdActs(c) : null,
     quotes.length ? h("div", { class: "outp" }, ...quotes) : null,
     checks.length ? h("div", { class: "checks" }, ...checks) : null,
     talkBlock(c),
     yours ? submitLine(c, x) : null, saidLine(c.id + "-"));
+}
+// the step this cell asked the person to sign off was signed off: said here, so its "ready for your sign-off" isn't the
+// last word (notebook.py signed_off)
+function signedLine(c) {
+  const s_ = c.signed_off, st = s_ && NB.lab.steps[c.step];
+  if (!s_ || !st) return null;
+  return h("p", { class: "answered", "data-k": "signed-" + c.id, "data-lift": "", title: s_.at ? stamp(s_.at) : null }, h("span", { class: "smk ok", "aria-hidden": "true" }, IC.check()),
+    h("span", { text: `${who(s_.by).you ? "You" : nm(s_.by)} signed off ${st.name}` }));
 }
 // a plan whose work went on in other cells (notebook.py Followed): where its results came in leads, the plan folds under it
 function resultsIn(c) {
@@ -5655,7 +5699,8 @@ function cmBox(key, placeholder, send, onCancel) {
   };
   ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); go(); } if (e.key === "Escape" && onCancel) { e.preventDefault(); e.stopPropagation(); onCancel(); } });
   const b = ib(IC.send, "Send (Ctrl Enter)", { "data-k": key + "-send", onclick: go });
-  return h("div", { class: "cmbox" }, h("div", { class: "cmrow" }, ta, b, onCancel ? ib(IC.x, "Cancel", { "data-k": key + "-cancel", onclick: onCancel }) : null), mentionBox(ta), err);
+  // the words get the panel's whole width; send and cancel sit under them, at the right
+  return h("div", { class: "cmbox" }, ta, mentionBox(ta), h("div", { class: "cmrow" }, b, onCancel ? ib(IC.x, "Cancel", { "data-k": key + "-cancel", onclick: onCancel }) : null), err);
 }
 const cmCell = (id) => NB.cells.find((k) => k.id === id);
 const cmWhere = (id) => { const c = cmCell(id), n = (ui.nums || ui.lastNums || new Map()).get(id);
@@ -5713,7 +5758,8 @@ function commentsPanel() {
   const list = (cell ? all : [...sets[f]]).sort((a, b) => (!!a.resolved - !!b.resolved) || (cmNeeds(b) - cmNeeds(a)) || (b.touched - a.touched));
   const d = ui.cmDraft && ui.cmDraft.cell && (!cell || ui.cmDraft.cell === cell) ? ui.cmDraft : null;
   if (d && d.text && !(ui.cmText && "cm-new-text" in ui.cmText)) { ui.cmText = ui.cmText || {}; ui.cmText["cm-new-text"] = d.text; }
-  const draft = d ? h("div", { class: "cmthread draft", "data-k": "cm-draft" }, h("div", { class: "cmtop" }, h("span", { class: "cmwhere", text: cmWhere(d.cell) })),
+  // the cell it's on is said once: by the line above when the panel is on that cell (Dec 20: "[2] “@claudebob…”" twice)
+  const draft = d ? h("div", { class: "cmthread draft", "data-k": "cm-draft" }, cell === d.cell ? null : h("div", { class: "cmtop" }, h("span", { class: "cmwhere", text: cmWhere(d.cell) })),
     d.quote ? h("blockquote", { class: "cmquote", text: d.quote }) : null,
     cmBox("cm-new-text", "Comment, @ to ask an agent", (text) => api("POST", `/labs/${enc(LAB)}/comments`, { cell: d.cell, text, quote: d.quote, prefix: d.prefix, suffix: d.suffix })
       .then((r) => { ui.cmDraft = null; return r; }), () => { ui.cmDraft = null; if (ui.cmText) delete ui.cmText["cm-new-text"]; draw(); })) : null;
@@ -5809,7 +5855,7 @@ function cellActs(c) {
     if (live && !x.test && may && !x.tasks.length) add("lock", "Lock a test", null, () => lockTest(x));
     if (live && x.test) add("code", "Run your own code for it", null, () => addDraft("code", { idea: x.id }));
     if (live && ags.length && x.novelty.state === "waiting") add("prior", "Has anyone shown this?", null, () => askPrior(x));
-    const searched = NB.cells.some((k) => k.kind === "novelty" && k.idea === x.id);       // a prior-work answer, or a question out
+    const searched = !!novOf(x.id);       // a prior-work answer, or a question out
     if (may && open && x.status === "untested" && !x.tasks.length && !searched) add("edit", "Edit", null, () => editIdea(x));
     if (may && open) add("withdraw", "Withdraw", null, press(async () => { await api("POST", `/hypotheses/${enc(x.id)}/withdraw`); return `“${iname(x)}” withdrawn. It stays in the record.`; }),
       { ask: `Withdraw “${iname(x)}”? It leaves play and stays in the record.`, yes: "Withdraw" });
@@ -6267,9 +6313,12 @@ function verdictCell(c, n) {
 }
 
 // ---- has anyone already shown this? A search the hub runs again itself, and quotes it finds in the paper itself
+// an idea's prior-work cell: its own, or the one it shares with an idea that got the same answers (notebook.py, also)
+const novOf = (id) => NB.cells.find((k) => k.kind === "novelty" && (k.idea === id || (k.also || []).includes(id)));
 function noveltyCell(c, n) {
   const x = idea(c.idea);
   if (!x) return null;
+  const also = (c.also || []).map(idea).filter(Boolean);          // ideas whose prior-work answers are these same ones
   const nv = x.novelty, ans = nv.answers;
   const seen = ans.flatMap((a) => a.seen || []), ran = seen.filter((q) => q.ran).length, papers = new Set(seen.flatMap((q) => (q.papers || []).map((p) => p.id || p.title))).size;
   const lead = nv.state === "already_shown" ? "Already shown." : nv.state === "close" ? "Close work exists, but not this result." : nv.state === "new" ? "No prior result found."
@@ -6283,7 +6332,9 @@ function noveltyCell(c, n) {
   const pending = c.pending.map((p) => going(`${nm(p.owner)} is searching the literature`));
   const can = isPerson() && NB.me.member && agentsIn().length && !c.pending.length;
   return cell(c.id, { cls: "gap", n, mark: c.pending.length ? star() : tick() },
-    cmdBox(c.by, kw("shown before?"), ` ${iname(x)}`),
+    cmdBox(c.by, kw("shown before?"), ` ${iname(x)}`, also.length ? h("span", { class: "c", text: `   ×${also.length + 1}` }) : null),
+    also.length ? h("p", { class: "nvalso", "data-k": "nv-also-" + c.id }, `The same answers for ${also.length === 1 ? "another idea" : plural(also.length, "more idea")}: `,
+      ...also.flatMap((y, i) => [i ? ", " : null, h("a", { href: "#c-" + y.id, onclick: (e) => { e.preventDefault(); jump(y.id); }, text: `“${iname(y)}”` })])) : null,
     seen.length ? h("pre", { class: "out", text: `searched  ${ran} of ${seen.length} searches run again by the hub   ${papers} papers seen` }) : null,
     ans.length ? h("div", { class: "outp" }, h("p", null, h("b", { text: lead })), ...quotes) : null, ...list, ...pending,
     h("div", { class: "checks" }, quotes.length ? chk(c.id + "-q", "pass", "quotes found in the papers", "The hub opened each paper itself and kept an answer only when it found these exact words there.") : null,
@@ -6368,14 +6419,16 @@ const stopNight = (c) => async () => {
     run: () => api("POST", `/nights/${enc(c.id)}/stop`) });
 };
 
-// ---- the plan waits for your OK: an agent can never move the notebook past a step that needs one
+// ---- the plan waits for your sign-off: an agent can never move the notebook past a step that needs one. One word for
+// the one act (Dec 20: "You approved the plan… ready for your sign-off" read as two): Sign off, then "signed off" on the
+// cell that asked for it (signedLine)
 function signoffCell(c) {
   const relock = c.relock || [], step = () => api("POST", `/labs/${enc(LAB)}/step`, { to: c.step + 1, seen: relock });
   const go = NB.me.head && c.next ? h("button", { class: "btn primary", type: "button", "data-k": "ok-" + c.id, onclick: relock.length    // the locked test is older than this plan: asked first
     ? () => signOffAnyway(relock, step)
-    : press(async () => { await step(); return `Now at ${c.next}`; }) }, "OK, go") : null;
+    : press(async () => { await step(); return `Signed off. Now at ${c.next}`; }) }, IC.check(), "Sign off") : null;
   return cell(c.id, { cls: "gap", run: h("span", { class: "runbtn stop", "aria-hidden": "true" }, IC.stop()), mark: star() },
-    cmdBox(c.by, kw("plan"), ` ${c.step_name}`, h("span", { class: "c", text: `   # step ${c.step + 1} of ${NB.lab.steps.length}, waits for ${NB.me.head ? "your" : NB.lab.head + "'s"} OK` })),
+    cmdBox(c.by, kw("plan"), ` ${c.step_name}`, h("span", { class: "c", text: `   # step ${c.step + 1} of ${NB.lab.steps.length}, waits for ${NB.me.head ? "your" : NB.lab.head + "'s"} sign-off` })),
     h("div", { class: "outp" }, ...(() => {
       const text = c.summary || c.what.replace(/^Sign off [^.]*\.\s*/, "").replace(/^[\w.@-]+'s summary:\s*/, "") || `${nm(c.by)} finished ${c.step_name}.`;
       const plan = planOf(text) || planGuess(text);
@@ -7238,6 +7291,10 @@ function showBlocks(c) {
 function showBlock(c, x, b, i) {
   const title = (t) => t ? h("p", { class: "sb-title", text: t }) : null;
   if (b.type === "choices") return showChoices(c, x, b);
+  // a plan's steps (nothing ticked) are a numbered list, not boxes: they aren't the person's to-do list, and an approved
+  // plan never looks unfinished (Dec 20). Boxes only when the agent ticks some, to say where things stand
+  if (b.type === "checklist" && !b.items.some((it) => it.done)) return h("div", { class: "sb sb-checklist steps" }, title(b.title),
+    h("ol", null, ...b.items.map((it) => h("li", { text: it.text }))));
   if (b.type === "checklist") return h("div", { class: "sb sb-checklist" }, title(b.title),
     h("ul", null, ...b.items.map((it) => h("li", { class: it.done ? "done" : "" }, h("span", { class: "sb-box", "aria-hidden": "true", text: it.done ? "✓" : "" }),
       h("span", { class: "vh", text: it.done ? "Done: " : "To do: " }), h("span", { text: it.text })))));
@@ -7920,6 +7977,9 @@ function askBar() {
     "aria-label": "Ask or tell an agent", role: "combobox", "aria-autocomplete": "list", "aria-expanded": "false", "aria-controls": "ask-list", "aria-describedby": "ask-to" });
   const list = h("ul", { class: "asklist", id: "ask-list", role: "listbox", "aria-label": "Members to ask", hidden: true });
   const toLine = h("span", { class: "askto", id: "ask-to", "aria-live": "polite" });
+  // you write here: your own face at the left (Dec 20: the lead's face there read as if you typed as it). Who it goes to
+  // is the small face after the text, a press away from picking another
+  const meFace = h("span", { class: "askme", "data-k": "ask-me", title: `You (${nm(ME.handle)})` }, avatar(ME.handle, "sm"));
   const whoSlot = h("span", { class: "askwho-wrap" });
   const ideaLine = h("div", { class: "askidea", hidden: true });
   const send = h("button", { class: "btn small primary", type: "submit", "data-k": "ask-send" }, "Send");
@@ -8024,7 +8084,7 @@ function askBar() {
       // who it goes to: a face on the left of the Ask row; a press lists the notebook's agents to pick another
       const toBtn = h("button", { class: "askwho", type: "button", "data-k": "ask-to", "aria-haspopup": "menu", "aria-expanded": "false", title: `To ${nm(to)}${role ? ` (${role})` : ""}: choose who to ask`, "aria-label": `To ${nm(to)}${role ? `, the ${role}` : ""}: choose who to ask`,
         onclick: (e) => menu(e.currentTarget, ags.map((p) => ({ face: p.handle, label: nm(p.handle), about: ROLE[p.role] ? ROLE[p.role].toLowerCase() : "", check: p.handle === to,
-          run: () => { ta.value = `@${p.handle} ${mentioned(ta.value).what}`; fit(); keepAsk(); paint(); ta.focus({ preventScroll: true }); } }))) }, avatar(to, "sm"), h("span", { class: "askwho-name", text: nm(to) }));
+          run: () => { ta.value = `@${p.handle} ${mentioned(ta.value).what}`; fit(); keepAsk(); paint(); ta.focus({ preventScroll: true }); } }))) }, h("span", { class: "askwho-to", "aria-hidden": "true", text: "→" }), avatar(to, "sm"), h("span", { class: "askwho-name", text: nm(to) }));
       fill(whoSlot, toBtn);
       // numbered points, as they're typed: "4 points · Split into 4" waits on the right of this line. Send still sends the
       // message as one, as a chat app does; a suggestion never stands between Send and the agent
@@ -8163,7 +8223,7 @@ function askBar() {
   // faces), under a hairline the place you type
   const lines = h("div", { class: "asklive", "data-k": "ask-live", role: "status", "aria-live": "polite", "aria-label": "Where things stand" });
   // one line over the box: where things stand on the left, where this goes and its other ways on the right
-  const form = h("form", { class: "askform", onsubmit: (e) => { e.preventDefault(); go(); } }, h("div", { class: "askhead" }, lines, h("div", { class: "askfoot" }, toLine)), ideaLine, h("div", { class: "askrow" }, whoSlot, at, ta, send), err);
+  const form = h("form", { class: "askform", onsubmit: (e) => { e.preventDefault(); go(); } }, h("div", { class: "askhead" }, lines, h("div", { class: "askfoot" }, toLine)), ideaLine, h("div", { class: "askrow" }, meFace, at, ta, whoSlot, send), err);
   askNode = h("section", { class: "askbar", id: "c-ask", "aria-label": "Ask or tell an agent" }, h("div", { class: "gut" }), h("div", { class: "cbody" }, list, form));
   // typing: the lines fold to one, by a class only, so the box, its height and the caret never move
   const typing = () => askNode.classList.toggle("typing", document.activeElement === ta && !!ta.value.trim());
@@ -8452,7 +8512,9 @@ function placeNow() {
   }
   const nb = $("nb");
   if (incoming.unseen && (atEnd() || (incoming.first && onScreen($("c-" + incoming.first))))) { incoming.unseen = 0; incoming.first = null; incoming.by = []; }
-  const spotEl = ui.spot && $("c-" + ui.spot.id), away = !incoming.unseen && !!ui.spot && (spotEl ? !onScreen(spotEl) : earlier(ui.spot.id));   // the work is off screen: one tap back
+  // the work is off screen: one tap back. Not for the newest cell alone: the new-below chip and the since line say that
+  // already (Dec 20: "Newest" beside "5 new below ↓" and "20 new since you last looked" were three ways to the same place)
+  const spotEl = ui.spot && $("c-" + ui.spot.id), away = !incoming.unseen && !!ui.spot && !!ui.spot.state && (spotEl ? !onScreen(spotEl) : earlier(ui.spot.id));
   const foot = askNode && askNode.isConnected && askLab === LAB && onScreenRaw(askNode) ? askNode.querySelector(".askfoot") : null;
   const said = !incoming.unseen && !!foot && !!ui.spot && ui.spot.state === "needs" && !!askNode.querySelector(".lvneed");   // the Waits on you line has Go to it already (in its ⋯)
   const show = !!nb && !!NB && (incoming.unseen > 0 || away) && !said && !askState.open && !document.querySelector("dialog[open]") && !document.documentElement.classList.contains("kbopen");   // typing: the keyboard has the room
@@ -8466,9 +8528,9 @@ function placeNow() {
   nowBtn.setAttribute("aria-label", incoming.unseen ? `${plural(incoming.unseen, "new cell")} below: go to ${incoming.unseen > 1 ? "them" : "it"} (G)`
     : `${ui.spot.word}: go ${!spotEl || spotEl.getBoundingClientRect().top < 0 ? "up" : "down"} to it (G)`);
   nowBtn.title = nowBtn.getAttribute("aria-label");
-  // it never covers anything: in the Ask box's own top line when there is one, else floating, lifted clear of any button.
-  // New cells below: always floating, in the middle above the Ask box, where the eye goes down to them
-  if (foot && !incoming.unseen) {
+  // it never covers anything: in the Ask box's own top line when there is one (new cells below too: floating over the
+  // notebook it covered the text it sat on, Dec 20), else floating, lifted clear of any button
+  if (foot) {
     if (nowBtn.parentNode !== foot) foot.append(nowBtn);
     nowBtn.classList.add("inbar"); nowBtn.style.right = ""; nowBtn.style.bottom = "";
     return;
@@ -8817,7 +8879,7 @@ function nextSteps() {
     for (const x of out.slice(n0)) if (x.since == null && at && at !== Infinity) x.since = at; } }
   // nothing is moving in this step: the one thing the old notice bar said that nothing else here does
   for (const p of lab.problems) if (p.kind === "idle") add(p.text, p.fix === "run_step" ? "Run this step" : "Ask an agent", p.fix === "run_step" ? () => runStep(id) : () => askAgent(), "idle");
-  for (const c of NB.cells) if (c.kind === "signoff" && c.yours) out.push({ why: `${c.step_name} is done and waits for your OK to move on.`, k: "signoff", at: c.id, since: c.time });
+  for (const c of NB.cells) if (c.kind === "signoff" && c.yours) out.push({ why: `${c.step_name} is done and waits for your sign-off.`, k: "signoff", at: c.id, since: c.time });
   for (const c of NB.cells) if (c.kind === "note" && c.to === ME.handle && !c.seen) {          // a note someone left you
     out.push({ why: `${nm(c.by)} left you a note: ${short(c.text, 140)}`, k: "note", at: c.id, since: c.time,        // its words go to the note
       label: "Got it", run: here(id, press(async () => { await api("POST", `/labs/${enc(id)}/notes/${enc(c.id)}/seen`); return "Marked seen"; })) }); }
@@ -8838,7 +8900,7 @@ function nextSteps() {
     const done = judged(x) && NB.cells.find((c) => c.kind === "task" && c.idea === x.id && c.status === "done" && !c.purpose && !c.checks.length);
     if (done && ags.some((a) => a.handle !== done.by)) add(`“${iname(x)}” has a verdict and no second opinion yet.`, "Get a second opinion", () => secondOpinion(done, id), "second");
   }
-  for (const x of ideas) if (!x.novelty.answers.length && !NB.cells.some((c) => c.kind === "novelty" && c.idea === x.id) && ags.length)
+  for (const x of ideas) if (!x.novelty.answers.length && !novOf(x.id) && ags.length)
     add(`Nobody has searched whether “${iname(x)}” was shown before.`, "Search prior work", () => askPrior(x), "prior");
   if (!out.length && ideas.length) {
     const night = NB.cells.find((c) => c.kind === "night" && c.status === "running");
@@ -8960,6 +9022,9 @@ function needsBar(pick) {
         h("b", { text: v.word }), h("span", { text: short(v.words, 120) })),
       h("span", { class: "nwhen", "aria-hidden": "true" })));
   }
+  // nothing needs you: Where you are, just above, says "Waits on you: Nothing" already, so the bar isn't drawn (Dec 20:
+  // it was said twice). Only where that box isn't shown (a reader, an archived notebook) does the bar say it
+  if (!count && !rows.length && isPerson() && NB.me.member && !NB.lab.archived && !NB.lab.waiting) return null;
   return h("section", { class: "cell needcell", id: "c-next", role: "region", "aria-label": "Needs you" }, h("div", { class: "gut" }),
     h("div", { class: "cbody" }, h("div", { class: "needs" + (needs.length ? "" : " clear") },
       h("h2", { "data-k": "next-label" }, count ? ["Needs you ", h("span", { "data-k": "next-count", text: String(count) })] : "Nothing needs you"), ...rows)));
@@ -10029,16 +10094,31 @@ function stepsSheet() {
   const methodDetail = { "Experiment first": "Plan a small pilot run before the full test.",
     "Standard review": "Start by gathering sources, debate the findings, then write up what held." }[lab.method];
   const list = h("ol", { style: "margin:0;padding-left:22px;display:grid;gap:6px" }, ...lab.steps.map((st, i) => h("li", { "aria-current": i === lab.step ? "step" : null, class: i < lab.step ? "dim" : "" },
-    h(i === lab.step ? "b" : "span", { text: st.name }), st.signoff ? h("span", { class: "dim", text: i < lab.step ? " · OK given" : ` · waits for ${isHead() ? "your" : lab.head + "'s"} OK` }) : null,
+    h(i === lab.step ? "b" : "span", { text: st.name }), st.signoff ? h("span", { class: "dim", text: i < lab.step ? " · signed off" : ` · waits for ${isHead() ? "your" : lab.head + "'s"} sign-off` }) : null,
     i === lab.step && st.about ? h("div", { class: "hint", text: st.about }) : null)));
   const can = isPerson() && NB.me.member && agentsIn().some(selfRunning);
   return sheet({ title: `The plan: ${lab.method}`, body: [methodDetail ? h("p", { text: methodDetail }) : null,
-    h("p", { class: "hint", text: "Agents move the notebook from step to step. They can never move it past a step that waits for an OK." }), list,
+    h("p", { class: "hint", text: "Agents move the notebook from step to step. They can never move it past a step that waits for a sign-off." }), list,
     h("div", { class: "row" }, can ? h("button", { class: "btn", type: "button", onclick: () => { closeSheets(); runStep(); } }, `Run ${lab.current ? lab.current.name : "this step"} now`) : null,
       isHead() && next ? h("button", { class: "btn", type: "button", onclick: async (e) => {
         const stale = lab.current && lab.current.signoff && NB.cells.find((k) => k.kind === "signoff" && (k.relock || []).length);
-        if (stale) { closeSheets(); return signOffAnyway(stale.relock, () => api("POST", `/labs/${enc(LAB)}/step`, { to: lab.step + 1, seen: stale.relock })); }   // as its OK, go: asked first
+        if (stale) { closeSheets(); return signOffAnyway(stale.relock, () => api("POST", `/labs/${enc(LAB)}/step`, { to: lab.step + 1, seen: stale.relock })); }   // as its Sign off: asked first
         e.currentTarget.disabled = true; try { await api("POST", `/labs/${enc(LAB)}/step`, { to: lab.step + 1, seen: [] }); closeSheets(); await refresh(true); done(null, `Now at ${next.name}`); } catch (x) { toast(x.message); e.currentTarget.disabled = false; } } }, `Move on to ${next.name}`) : null)], yes: null, no: "Done" });
+}
+// A notebook's name as the Notebooks list shows it. A name cut from its question ends at a whole word with "…" (never
+// "Instruct," or "when w..."), and every name starts with a capital. Only what is shown changes: the stored name stays.
+const deskBase = (l) => String(l.name || "").split(/\s+/).join(" ").trim().replace(/\s*(\.\.\.|…)$/, "");
+const deskFromQuestion = (l) => { const base = deskBase(l).toLowerCase(), q = String(l.question || "").split(/\s+/).join(" ").trim().toLowerCase();
+  return !!base && q.startsWith(base); };
+function deskTitle(l) {
+  const raw = String(l.name || "").split(/\s+/).join(" ").trim(), q = String(l.question || "").split(/\s+/).join(" ").trim();
+  let s = deskBase(l);
+  const cut = s !== raw || (deskFromQuestion(l) && q.length > s.length);
+  if (cut) {
+    if (deskFromQuestion(l) && /[\p{L}\p{N}]$/u.test(s) && /[\p{L}\p{N}]/u.test(q[s.length] || " ")) { const whole = s.replace(/\s*\S+$/, ""); if (whole) s = whole; }   // a word cut in two goes
+    s = s.replace(/[\s,;:(\-–—]+$/, "") + "…";
+  }
+  return s ? s[0].toUpperCase() + s.slice(1) : "Untitled";
 }
 async function openSheet() {
   let all;
@@ -10057,41 +10137,57 @@ async function openSheet() {
       h("button", { type: "button", "aria-pressed": String(showArch), class: showArch ? "on" : null, "data-k": "desk-archived",
         onclick: (e) => { showArch = true; paintTabs(); paint(); tabs.querySelector('[data-k="desk-archived"]').focus(); } }, `Archived (${archCount})`)]);
   };
+  // its state in a word, with its mark and colour (docs/colour.md): blue needs you, amber working now, green held up,
+  // grey for the rest. The word always goes with the colour.
   const stateOf = (l, nNeed, nQuiet) => {
     if (l.archived) return ["Archived", "dim"];
-    if (nNeed) return [`Needs you · ${nNeed}`, "need"];
-    if (nQuiet) return [`Waiting from before · ${nQuiet}`, "dim"];      // a notebook you left: grey, said, not counted
-    if (l.autopilot) return [`Autopilot${l.current ? " · " + l.current.name : ""}`, ""];      // running by itself: said, not coloured
-    if (l.paused) return ["Paused", "dim"];
-    if (l.waiting) return ["Not started", "dim"];
+    if (nNeed) return [nNeed === 1 ? "Needs you" : `${nNeed} need you`, "need", IC.need];
+    if (l.paused) return ["Paused", "dim"];      // Stop everything: said before any work or history, whatever it holds
+    if (l.working) return ["Working now", "wk", IC.work];
+    if (nQuiet) return [`Waiting from before · ${nQuiet}`, "dim", IC.wait];      // a notebook you left: grey, said, not counted
+    if (l.held) return [l.held === 1 ? "An idea held up" : `${l.held} ideas held up`, "ok", IC.check];
+    if (l.autopilot) return [`Autopilot${l.current ? " · " + l.current.name : ""}`, "dim"];      // running by itself: said, not coloured
+    if (l.waiting) return ["Not started", "dim", IC.wait];
     const step = l.steps && l.steps.length ? `Step ${(l.step || 0) + 1} of ${l.steps.length}` : "";
     return [[step, l.current && l.current.name].filter(Boolean).join(" · ") || "Active", "dim"];
   };
   const paint = () => {
     const need = NEEDS.by_lab || {}, quiet = NEEDS.quiet_by_lab || {};
     const w = q.value.trim().toLowerCase();
+    const when = (l) => l.active || l.updated || 0;
     const shown = all.filter((l) => !!l.archived === showArch && (!w || `${l.name} ${l.question} ${l.head}`.toLowerCase().includes(w)))
-      .sort((a, b) => (need[b.id] ? 1 : 0) - (need[a.id] ? 1 : 0) || (b.updated || 0) - (a.updated || 0));
+      .sort((a, b) => (need[b.id] ? 1 : 0) - (need[a.id] ? 1 : 0) || when(b) - when(a));
     if (!shown.length) return fill(list, h("p", { class: "dim", style: "padding:14px 4px", text: all.length ? "No notebook matches." : "No notebooks yet. Start one with New notebook." }));
-    fill(list, shown.map((l) => {
+    const titles = shown.map(deskTitle), twins = new Set(titles.filter((t, i) => titles.indexOf(t) !== i));
+    // same-named rows say when each was started: to the minute, to the second when that is the same, then a short id
+    const clash = (said) => said.map((s, i) => !!s && said.some((o, j) => j !== i && o === s && titles[j] === titles[i]));
+    let started = shown.map((l, i) => twins.has(titles[i]) && l.created ? `Started ${stamp(l.created)}` : "");
+    started = clash(started).map((c, i) => c ? `Started ${stamp(shown[i].created, true)}` : started[i]);
+    started = clash(started).map((c, i) => c ? `${started[i]} · ${String(shown[i].id).slice(-4)}` : started[i]);
+    fill(list, shown.map((l, i) => {
       const open = () => { closeSheets(); go(`n/${l.id}`); };
-      const [stText, stTone] = stateOf(l, need[l.id], quiet[l.id]);
-      const by = l.head && l.head !== ME.handle ? ` · ${nm(l.head)}` : "";
-      return h("button", { type: "button", class: "desk-row" + (l.id === LAB ? " cur" : "") + (l.archived ? " dim" : ""),
-          "aria-current": l.id === LAB ? "true" : null, onclick: open },
-        h("span", { class: "desk-left" },
-          h("span", { class: "desk-title", text: l.name }),
-          l.question && l.question !== l.name ? h("span", { class: "desk-q", title: l.question, text: l.question }) : null),
-        h("span", { class: "desk-right" },
-          h("span", { class: `desk-st ${stTone}`, "data-k": need[l.id] ? "needs-" + l.id : null, text: stText }),
-          h("span", { class: "desk-time", text: `${day(l.updated)}${by}` })));
+      const [stText, stTone, mark] = stateOf(l, need[l.id], quiet[l.id]);
+      const t = when(l), since = waited(t), folk = (l.members || []).map((m) => m.handle);
+      const ask = l.question && !deskFromQuestion(l) ? l.question : "";
+      return h("button", { type: "button", class: "desk-row" + (l.id === LAB ? " cur" : "") + (l.archived ? " dim" : "") + (twins.has(titles[i]) ? " twin" : ""),
+          "aria-current": l.id === LAB ? "true" : null, "data-k": "desk-" + l.id, title: l.question || l.name, onclick: open },
+        h("span", { class: "desk-line" }, h("span", { class: "desk-title", text: titles[i] }), ask ? h("span", { class: "desk-q", text: ask }) : null),
+        h("span", { class: "desk-meta" },
+          folk.length ? h("span", { class: "desk-faces", title: folk.map(nm).join(", ") }, ...folk.slice(0, 4).map((f) => avatar(f, "sm")),
+            folk.length > 4 ? h("span", { class: "dim", text: ` +${folk.length - 4}` }) : null) : null,
+          h("span", { class: `desk-st ${stTone}`, "data-k": need[l.id] ? "needs-" + l.id : null }, mark ? h("span", { class: "ic", "aria-hidden": "true" }, mark()) : null, stText),
+          l.id === LAB ? h("span", { class: "desk-here", text: "Current" }) : null,
+          t ? h("time", { class: "desk-time", datetime: new Date(t * 1000).toISOString(), title: `Last active ${stamp(t)}`,
+            text: since === "now" ? "Active now" : /^\d/.test(since) ? `Active ${since} ago` : `Active ${since}` }) : null,
+          started[i] ? h("span", { class: "desk-time", text: started[i] }) : null,
+          l.head && l.head !== ME.handle ? h("span", { class: "desk-time", text: `Owned by ${nm(l.head)}` }) : null));
     }));
   };
   q.addEventListener("input", paint); paintTabs(); paint();
   q.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); closeSheets(); } });
-  return sheet({ title: "Notebooks", wide: true, yes: null, no: "Close", body: [
+  return sheet({ title: "Notebooks", wide: true, pinned: true, yes: null, no: "Close", body: [
     h("div", { class: "desk-tools" }, h("div", { class: "grow" }, q), tabs), list,
-    h("div", { class: "row" }, isPerson() ? h("button", { class: "btn primary", type: "button", onclick: () => { closeSheets(); go("new"); } }, "New notebook") : null,
+    h("div", { class: "row desk-acts" }, isPerson() ? h("button", { class: "btn primary", type: "button", onclick: () => { closeSheets(); go("new"); } }, "New notebook") : null,
       isPerson() ? h("button", { class: "btn", type: "button", "data-k": "open-import", onclick: () => { closeSheets(); importSheet(null); } }, "Import…") : null,
       h("button", { class: "btn", type: "button", "data-k": "open-reports", onclick: () => { closeSheets(); reportsSheet(null); } }, "Reports"))] });
 }
