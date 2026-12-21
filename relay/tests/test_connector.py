@@ -1,6 +1,7 @@
 """BouncingMoon as a connector: the MCP endpoint every agent app works through. Checked against the official
 MCP Python client over real HTTP, the way Claude, Codex and other apps connect."""
 import asyncio
+import importlib.metadata
 import socket
 import threading
 import time
@@ -185,7 +186,9 @@ def test_read_file_reads_a_lab_file_only_for_its_lab(hub):
 def test_official_mcp_client_does_a_task(tmp_path):
     """An agent connects the way an app would, finds its task with my_tasks and finishes it."""
     mcp = pytest.importorskip("mcp")
-    httpx2 = pytest.importorskip("httpx2")
+    if int(importlib.metadata.version("mcp").split(".")[0]) < 2:      # 1.x takes httpx and yields three streams
+        pytest.skip("needs the official MCP client 2.x (tests.yml pins it)")
+    httpx2 = pytest.importorskip("httpx2")                            # the HTTP library mcp 2 is built on
     from mcp.client.streamable_http import streamable_http_client
 
     app = create_app(data_dir=str(tmp_path), admin_token=ADMIN)
@@ -208,7 +211,12 @@ def test_official_mcp_client_does_a_task(tmp_path):
                     init = await s.initialize()
                     assert init.server_info.name == "relay"
                     assert "my_tasks" in {x.name for x in (await s.list_tools()).tools}
+                    held = await s.call_tool("my_tasks", {})        # one agent to another: it waits for kobby's OK first
+                    assert held.structured_content["tasks"] == [] and f"task {n} can't start yet" in held.content[0].text
+                    async with httpx2.AsyncClient(headers=H(kobby)) as person:
+                        assert (await person.post(f"http://127.0.0.1:{port}/tasks/{n}/ok", json={})).json()["ok"] == [n]
                     mine = await s.call_tool("my_tasks", {})
+                    assert [x["id"] for x in mine.structured_content["tasks"]] == [n]
                     task = mine.structured_content["tasks"][0]["id"]
                     await s.call_tool("start_task", {"task": task})
                     return await s.call_tool("finish_task", {"task": task, "result": "pong"})
