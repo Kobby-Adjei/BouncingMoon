@@ -52,9 +52,9 @@ GUIDE = (
 
 # the page around a drawing: the app's palette and type, the theme, a few defaults that already look right, two helpers,
 # and its height said to the app (a number, and only that)
-PALETTE_LIGHT = ("color-scheme:light;--bg:#FFFFFF;--ink:#1F2328;--ink2:#59636E;--line:#D8DCE1;--line2:#E3E6EA;--fill:#F3F4F6;"
+PALETTE_LIGHT = ("color-scheme:light;--bg:#FFFFFF;--ink:#16191D;--ink2:#59636E;--line:#D8DCE1;--line2:#E3E6EA;--fill:#F3F4F6;"
                  "--blue:#2456C8;--amber:#8A5800;--green:#1F7A4D;--red:#B3261E")
-PALETTE_DARK = ("color-scheme:dark;--bg:#0F1114;--ink:#E6E8EB;--ink2:#A3ABB6;--line:#2A2F36;--line2:#23272D;--fill:#23272D;"
+PALETTE_DARK = ("color-scheme:dark;--bg:#0F1114;--ink:#F2F4F7;--ink2:#929BA8;--line:#2A2F36;--line2:#23272D;--fill:#23272D;"
                 "--blue:#8FB1FA;--amber:#E0AC4A;--green:#63C492;--red:#F28B82")
 PAGE_HEAD = (
     "<!DOCTYPE html><html lang=en{cls}><head><meta charset=utf-8>"
@@ -90,8 +90,8 @@ FULL_HEADERS = {**HEADERS, "Content-Security-Policy": FULL_CSP}
 def full_page(title: str, src: str) -> str:
     t = htmllib.escape(title or "Drawing")
     return ("<!DOCTYPE html><html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-            f"<title>{t}</title><style>html,body{{margin:0;height:100%;background:#fff;color:#1F2328;font:15px system-ui,sans-serif}}"
-            "@media (prefers-color-scheme:dark){html,body{background:#0F1114;color:#E6E8EB}}"
+            f"<title>{t}</title><style>html,body{{margin:0;height:100%;background:#fff;color:#16191D;font:15px system-ui,sans-serif}}"
+            "@media (prefers-color-scheme:dark){html,body{background:#0F1114;color:#F2F4F7}}"
             "h1{font-size:15px;font-weight:600;margin:0;padding:12px 16px}"
             "iframe{display:block;width:100%;height:calc(100% - 46px);border:0}</style></head><body>"
             f"<h1>{t}</h1><iframe sandbox=allow-scripts referrerpolicy=no-referrer src='{htmllib.escape(src)}' title='{t}'></iframe></body></html>")

@@ -2,12 +2,12 @@
    paper, the app's type, the reader's light or dark theme. */
 @font-face { font-family: "Plex Sans"; src: url("/static/plex-sans-var-latin.woff2") format("woff2"); font-weight: 100 700; font-display: swap; }
 @font-face { font-family: "BM Serif"; src: url("/static/serif-400-latin.woff2") format("woff2"); font-weight: 400; font-display: swap; }
-:root { --bg: #FFFFFF; --ink: #1F2328; --ink2: #59636E; --line: #D8DCE1; --line2: #E3E6EA; --edge: #C9CDD3; --hover: #F0F3F8; --code: #F6F7F8;
+:root { --bg: #FFFFFF; --ink: #16191D; --ink2: #59636E; --line: #D8DCE1; --line2: #E3E6EA; --edge: #C9CDD3; --hover: #F0F3F8; --code: #F6F7F8;
   --blue: #2456C8; --green: #1F7A4D; --red: #B3261E; color-scheme: light;
   --sans: "Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif; --serif: "BM Serif", Charter, Georgia, serif; }
-@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg: #0F1114; --ink: #E6E8EB; --ink2: #A3ABB6; --line: #2A2F36; --line2: #23272D;
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg: #0F1114; --ink: #F2F4F7; --ink2: #929BA8; --line: #2A2F36; --line2: #23272D;
   --edge: #3A4048; --hover: #1C2027; --code: #171A1F; --blue: #8FB1FA; --green: #63C492; --red: #F28B82; color-scheme: dark; } }
-:root[data-theme="dark"] { --bg: #0F1114; --ink: #E6E8EB; --ink2: #A3ABB6; --line: #2A2F36; --line2: #23272D; --edge: #3A4048; --hover: #1C2027;
+:root[data-theme="dark"] { --bg: #0F1114; --ink: #F2F4F7; --ink2: #929BA8; --line: #2A2F36; --line2: #23272D; --edge: #3A4048; --hover: #1C2027;
   --code: #171A1F; --blue: #8FB1FA; --green: #63C492; --red: #F28B82; color-scheme: dark; }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 var(--sans); }
