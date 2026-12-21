@@ -1126,7 +1126,34 @@ class Labs:
         with self.hub.store.ro() as c:
             rows = c.execute("SELECT l.* FROM labs l WHERE (l.id IN (SELECT lab FROM lab_members WHERE handle=?)"
                              " OR l.head=?)" + ("" if archived else " AND l.archived IS NULL") + " ORDER BY l.updated DESC", (me, me)).fetchall()
-            return [self.out(c, r, me) for r in rows if self.visible(c, me, r)]
+            out = []
+            for r in rows:
+                if self.visible(c, me, r):
+                    x = self.out(c, r, me)
+                    out.append({**x, **self.pulse(c, r, x, me)})
+            return out
+
+    @staticmethod
+    def pulse(c, r, labd: dict, me: str) -> dict:
+        """What the Notebooks list says about a notebook beside its name, from three indexed counts: how many of its
+        tasks are being worked on now (a task Stop everything holds isn't), how many of its ideas held up, and when
+        anything `me` can see last happened in it (its last task touched, text cell written or removed, or setting
+        changed). A note for someone else, and in a blind step the others' notes and tasks, stay out of both."""
+        from .cells import seen_by
+        have = {x[0] for x in c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('lab_tasks','hypotheses','lab_notes')")}
+        one = lambda q, args=(r["id"],): (c.execute(q, args).fetchone()[0] or 0)
+        mine, args = "lab=?", [r["id"]]
+        if labd["head"] != me and labd.get("current") and is_blind(labd["current"]):     # labs.blind_hidden's rule
+            mine, args = "lab=? AND NOT (step=? AND owner!=?)", [r["id"], labd["step"], me]
+        working = one(f"SELECT COUNT(*) FROM lab_tasks WHERE {mine} AND status='working' AND held IS NULL", args) if "lab_tasks" in have else 0
+        held = one("SELECT COUNT(*) FROM hypotheses WHERE lab=? AND status='survived'") if "hypotheses" in have else 0
+        times = [r["updated"] or 0, r["created"] or 0]
+        if "lab_tasks" in have:
+            times.append(one(f"SELECT MAX(touched) FROM lab_tasks WHERE {mine}", args))
+        if "lab_notes" in have:
+            where, nargs = seen_by(labd, me)
+            times.append(one(f"SELECT MAX(updated) FROM lab_notes WHERE {where}", nargs))
+        return {"working": working, "held": held, "active": max(times)}
 
     REPORT_RX = re.compile(r"^(final[-_ ]?)?(report|paper|write-?up)[^/]*\.md$", re.I)     # share.REPORT_FILE_RE, the app's REPORT_RX
 
