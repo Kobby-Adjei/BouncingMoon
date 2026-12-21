@@ -1807,8 +1807,19 @@ class Tasks:
             linked = c.execute("SELECT h.id FROM hypothesis_runs r JOIN hypotheses h ON h.id=r.hypothesis WHERE r.run=? AND r.task IS NULL AND h.status!='withdrawn' "
                                "ORDER BY r.created LIMIT 1", (x["id"],)).fetchone()     # locked with its idea: reading it tests that idea
             hid = linked["id"] if linked else None
+        stopped_all = "stop_requested" in x.keys() and x["stop_requested"] == 2     # ended by Stop everything (loop.py)
+        own = c.execute("SELECT * FROM lab_tasks WHERE id=?", (x["task"],)).fetchone() if "task" in x.keys() and x["task"] else None
+        if (own and not stopped_all and own["status"] == "waiting" and own["finished"] and own["owner"] == x["proposed_by"] and own["lab"] == lab["id"]
+                and (not hid or own["hypothesis"] == hid) and c.execute("SELECT 1 FROM sqlite_master WHERE name='task_notes'").fetchone()):
+            # the run's own task finished, then went back to its agent (the person answered it: "Approve: run it now") and waits
+            # there: the result is read on that task, not a second one beside it. Dec 20: the person's question stayed open
+            # after the run's answer came in on a new task
+            c.execute("INSERT INTO task_notes(task,lab,by,kind,text,at,effect) VALUES (?,?,?,?,?,?,?)",
+                      (own["id"], lab["id"], self.hub.SYSTEM, "note", what, self.hub.now(), f"run ended {x['id']}"))
+            c.execute("UPDATE lab_tasks SET turn=?, seen=NULL, unread_wakes=0, touched=? WHERE id=?", (self._turn(c), self.hub.now(), own["id"]))
+            self._woke(own["owner"], own["id"])
+            return
         try:
-            stopped_all = "stop_requested" in x.keys() and x["stop_requested"] == 2     # ended by Stop everything (loop.py)
             self.give(c, self.hub.SYSTEM, lab["id"], x["proposed_by"], what, run=x["id"], hypothesis=hid, hold="stopped" if stopped_all else None)
         except TaskError:
             pass

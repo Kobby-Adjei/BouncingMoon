@@ -224,9 +224,9 @@ def test_a_test_locked_before_the_plan_changed_is_flagged_and_signing_off_asks_f
     assert not bad
     s = next(x for x in c.get(f"/labs/{lab['id']}/notebook", headers=H(t["kobby"])).json()["cells"] if x["kind"] == "signoff")
     assert s["relock"] == [WORDS]
-    # the app pressed OK, go having seen no warning: one that came up since stops it, and it goes once seen
+    # the app pressed Sign off having seen no warning: one that came up since stops it, and it goes once seen
     r = c.post(f"/labs/{lab['id']}/step", headers=H(t["kobby"]), json={"to": 1, "seen": []})
-    assert r.status_code >= 400 and WORDS in r.text and "OK, go again" in r.text, r.text
+    assert r.status_code >= 400 and WORDS in r.text and "Sign off again" in r.text, r.text
     assert c.get(f"/labs/{lab['id']}", headers=H(t["kobby"])).json()["step"] == 0
     k = c.post("/me/claude-keys", headers=H(t["kobby"]), json={"scope": "act"}).json()["key"]
     r = c.post("/mcp/person", headers=H(k), json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",

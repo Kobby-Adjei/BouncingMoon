@@ -60,6 +60,8 @@ def _clip(s: Optional[str], n: int = TEXT_MAX) -> str:
     return s if len(s) <= n else s[:n] + "\n…"
 
 
+SIGN_RX = re.compile(r"\bsign(?:ed)?[- ]?off\b", re.I)      # a result that asks for, or talks of, the step's sign-off
+DONE_RX = r"(?:is\s+)?(?:now\s+)?(?:done|finished|complete|over|wrapped up)"
 RESULT_LINE = re.compile(r"^[^\S\n]*(?:METRIC|SUMMARY|RESULT)\b.*$", re.M | re.I)
 
 
@@ -141,6 +143,20 @@ def stats(test: Optional[dict]) -> Optional[dict]:
         except (TypeError, ValueError, OverflowError):
             pass
     return out
+
+
+def honest_where(say: str, lab: dict) -> str:
+    """The lead's update as the person reads it: a sentence calling the step the notebook is still on done goes (Dec 20:
+    "debate done. The plan is sound…" while Debate still ran), and each line starts with a capital. Another step's "done"
+    stays: the update may be about the one just left."""
+    cur = (lab.get("current") or {}).get("name") or ""
+    lines = []
+    for ln in (say or "").split("\n"):
+        if cur:
+            ln = re.sub(rf"^(\s*(?:[\w ]+:\s*)?)(?:the\s+)?{re.escape(cur)}(?:\s+step)?\s+{DONE_RX}\s*[.!;:,]\s*", r"\1", ln, flags=re.I)
+        m = re.match(r"^(\s*(?:[-*•]\s+)?)([a-z])", ln)
+        lines.append(m.group(1) + m.group(2).upper() + ln[m.end():] if m else ln)
+    return "\n".join(lines)
 
 
 FOLLOW_DEPTH = 5             # hand-offs and runs followed from a task to where its results went
@@ -314,6 +330,10 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
         rows = c.execute("SELECT * FROM lab_tasks WHERE lab=? AND status!='dropped' ORDER BY id", (r["id"],)).fetchall() if has("lab_tasks") else []
         rows = [t for t in rows if t["id"] not in hidden]
         by_id = {t["id"]: t for t in rows}
+        # each sign-off step the head signed off: when and by whom. The cell that asked for it says so once it's given
+        # (Dec 20: "ready for your sign-off" stayed on a plan signed off long before)
+        signed = {t["step"]: {"by": t["owner"], "at": t["finished"]} for t in rows if t["kind"] == "signoff" and t["status"] == "done"
+                  and t["step"] < lab["step"] and 0 <= t["step"] < len(lab["steps"]) and lab["steps"][t["step"]].get("signoff")}
         talk = getattr(hub, "talk", None)
         said_on = talk.threads(c, r["id"]) if talk and not public and has("task_notes") else {}   # replies, questions, answers
         sh = getattr(hub, "show", None)                  # what agents showed on their tasks: only on the tasks shown here
@@ -407,6 +427,8 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                     "stopped_by": col(t, "stopped_by") if t["status"] == "stopped" else None,   # a person's Stop (tasks.stop)
                     "stopped_at": col(t, "stopped_at") if t["status"] == "stopped" else None,
                     "on_run": hub.tasks.on_run(c, t) if t["status"] == "stuck" else None,    # stuck only on its own run
+                    "signed_off": signed.get(t["step"]) if t["status"] == "done" and t["step"] in signed and t["kind"] == "work"
+                    and (col(t, "advance") or SIGN_RX.search(t["result"] or "")) else None,
                     "stuck_ask": json.loads(t["stuck_ask"]) if t["status"] == "stuck" and col(t, "stuck_ask") and not public else None}
             claims = []
             for x in claimed.get(t["id"], ()):
@@ -534,6 +556,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
             ready = getattr(hub, "drafts", None)
             # a finished run a locked test measures that doesn't count yet (proposed before the hub linked such runs): its head counts it
             to_count = ready.to_count(c, r, every_idea) if ready and name == r["head"] and not public else {}
+            novelty_seen: dict = {}                          # prior-work answers -> the one cell that shows them
             for n, x in enumerate(every_idea, 1):
                 o = hy.out(c, x)
                 test = (o["gates"].get("code") or {}).get("test")
@@ -553,10 +576,18 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                                   "time": max(counted) if counted else x["updated"]})
                 answers = o["novelty"]["answers"]
                 pending = asks.get(o["id"], [])
+                # the same answers (same papers, quotes and verdicts, by the same agents) as an earlier idea's prior-work
+                # cell: one cell, for both. Dec 20: two ideas worded alike drew two identical cells one under the other
+                same = tuple(sorted((a.get("by"), a.get("verdict"), a.get("paper"), a.get("quote")) for a in answers)) if answers and not pending else None
+                if same and same in novelty_seen:
+                    novelty_seen[same].setdefault("also", []).append(o["id"])
+                    continue
                 if answers or pending:
                     cells.append({"kind": "novelty", "id": f"n_{o['id']}", "idea": o["id"], "pending": pending,
                                   "by": answers[-1]["by"] if answers else pending[-1]["owner"],
                                   "time": answers[-1]["created"] if answers else pending[-1]["created"]})
+                    if same:
+                        novelty_seen[same] = cells[-1]
         tick("ideas")
         # ---- ideas whose test is being drafted or waits for its OK (ideas.py): never on a shared page, never evidence
         drafts = getattr(hub, "drafts", None)
@@ -691,8 +722,8 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
     out = {"lab": lab, "hidden": [{"cell": k, "kind": seen[k], **v} for k, v in hid_rows.items() if k in seen], "cells": shown,
            "labels": labels, "runs": tree,
            # in a blind step the lead's line could carry others' results: only its author and the head see it until it ends
-           "where": ({k: said_lines["where"][k] for k in ("by", "say", "said_at")} if not public and said_lines.get("where")
-                     and not (hidden and said_lines["where"]["by"] != viewer) else None),
+           "where": ({**{k: said_lines["where"][k] for k in ("by", "said_at")}, "say": honest_where(said_lines["where"]["say"], lab)}
+                     if not public and said_lines.get("where") and not (hidden and said_lines["where"]["by"] != viewer) else None),
            "me": {"handle": name, "head": lab["head"] == name, "member": any(m["handle"] == name for m in lab["members"]),
                   "person": me.get("role") == "human"},
            "people": people, "ideas": ideas, "chain": chain_out}
