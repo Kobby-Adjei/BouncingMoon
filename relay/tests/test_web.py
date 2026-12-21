@@ -1843,7 +1843,8 @@ def test_turning_the_read_only_link_on_or_off_shows_it_without_reading_the_noteb
     whole read before the link showed). Opening the sheet on a shared notebook still asks for its link."""
     js, _ = app_files()
     share = js[js.index("function shareSheet"):js.index("function stepsSheet")]
-    assert "refresh(" not in share
+    assert "await refresh" not in share and "refresh(true)" not in share      # nothing waits on a whole read
+    assert "NB.lab.shared = on; paint(url); refresh(); }" in share             # one more read after any already on its way
     assert 'const x = await api("POST", `/labs/${enc(id)}/share`); turned(id, true, x && x.url);' in share
     assert 'await api("DELETE", `/labs/${enc(id)}/share`); turned(id, false);' in share
     assert "NB.lab.shared = on; paint(url);" in share and "let url = known || null;" in share

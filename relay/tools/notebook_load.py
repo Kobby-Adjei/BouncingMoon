@@ -160,7 +160,7 @@ def seed(data_dir, runs, other_runs, tasks_n, checks_n, experiments_n, datacheck
         # ---- runs after the first locks, under plain work, that recorded the tests' metric and count toward nothing yet: the
         # head's read asks of each whether it may count (ideas.to_count), through its task's lineage (chain.came_from) and
         # what it recorded. Each of those asks once read every lab's tasks or numbers (Dec 21, lab_beddd498f4: 460 and 169
-        # of them in one read). Rows already here, so the read stays the size it was
+        # of them in one read). Existing rows, made plain work: this adds about 170 bytes to the list read
         free = [n for n in tasks if not db.execute("SELECT hypothesis FROM lab_tasks WHERE id=?", (n,)).fetchone()[0]]
         for i in range(1, min(7, experiments_n)):            # proposed after the first test was locked, before the second
             eid, n = f"ex_{i:010x}", free[i % len(free)]

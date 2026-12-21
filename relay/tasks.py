@@ -417,6 +417,7 @@ class Tasks:
             # the task one was moved from (chain.came_from asks it for every task a run's count is judged by): without it,
             # each ask read the whole table, 460 of them in one notebook read (Dec 21, lab_beddd498f4)
             c.execute("CREATE INDEX IF NOT EXISTS lab_tasks_by_moved_to ON lab_tasks(moved_to)")
+            c.execute("CREATE INDEX IF NOT EXISTS lab_tasks_by_from_task ON lab_tasks(from_task)")   # chain.work_from, each step of the chain walk
             if "worklog" not in cols:                                            # its last lookups, one line each (hosted._log_work)
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN worklog TEXT")
             if "blocked_by" not in cols:                                         # the hub rule that last refused it (papers.BLOCKS)

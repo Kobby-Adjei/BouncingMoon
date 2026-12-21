@@ -148,7 +148,7 @@ def test_the_indexes_a_notebook_read_needs_are_there(big):
     with app.state.store.ro() as db:
         names = {r["name"] for r in db.execute("SELECT name FROM sqlite_master WHERE type='index'")}
     assert {"code_runs_by_lab", "code_reruns_by_run", "lab_tasks_by_hypothesis", "metrics_by_lab", "claims_by_task",
-            "experiments_by_task", "lab_tasks_by_checks", "lab_tasks_by_moved_to", "metrics_by_run"} <= names
+            "experiments_by_task", "lab_tasks_by_checks", "lab_tasks_by_moved_to", "lab_tasks_by_from_task", "metrics_by_run"} <= names
 
 
 def test_no_query_in_the_build_reads_a_whole_big_table(big, monkeypatch):

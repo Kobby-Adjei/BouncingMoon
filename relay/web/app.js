@@ -10078,7 +10078,7 @@ function shareSheet() {
       h("li", null, h("b", { text: nmYou(p.handle) }), h("span", { class: "dim", text: ` · ${p.role === "head" ? "Notebook owner" : ROLE[p.role] || "Member"}` })))));
   // turning the link on or off answers with the link itself: the sheet shows it at once, and the notebook isn't read again
   // for one flag (Dec 21: each press waited on a whole read of a big notebook, 5 to 7 s, before the link showed)
-  const turned = (id, on, url) => { if (NB && LAB === id) { NB.lab.shared = on; paint(url); } };
+  const turned = (id, on, url) => { if (NB && LAB === id) { NB.lab.shared = on; paint(url); refresh(); } };   // a read already on its way has the old flag: one more after it, waited on by nobody
   async function paint(known) {
     if (!NB.lab.shared) return fill(body, h("p", { text: "Anyone with the link reads this notebook: the question, the ideas and their checks, the runs and their output. They can't run or change anything." }),
       isHead() ? h("div", null, h("button", { class: AUTH.mail ? "btn" : "btn primary", type: "button", onclick: async (e) => { const b = e.currentTarget, id = LAB; b.disabled = true; try { const x = await api("POST", `/labs/${enc(id)}/share`); turned(id, true, x && x.url); } catch (x) { toast(x.message); b.disabled = false; } } }, "Make a read-only link")) : null);
