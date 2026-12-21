@@ -389,7 +389,7 @@ class Page:
             return f"<span class='av hub {cls}' title='{esc(HUB)}' aria-hidden=true>H</span>"
         w = self.who(handle)
         if not w["color"] and w["logo"]:
-            return (f"<span class='av logo {cls}' style='background:{w['tint']}' title='{esc(w['title'])}' aria-hidden=true>"
+            return (f"<span class='av logo {cls}' style='background:{w['tint']};color:#fff' title='{esc(w['title'])}' aria-hidden=true>"
                     f"<i style='--logo:url(\"/logos/{w['logo']}.svg\")'></i></span>")
         return (f"<span class='av {cls}' style='background:{w['color'] or w['tint']};color:#fff' title='{esc(w['title'])}' aria-hidden=true>"
                 f"{esc((w['name'][:1] or '?').upper())}</span>")
@@ -1271,7 +1271,6 @@ def _page(pg, nb: dict, snap: dict, about: str = "") -> str:
     mem = "".join(f"<li><span class=aname>{pg.avatar(m['handle'])}<span class=grow><b>{esc(pg.nm(m['handle']))}</b>"
                   f"<span class=kind>{esc(m['role'].replace('-', ' ').capitalize())}{' · person' if m['person'] else ''}</span></span></span></li>" for m in snap["members"])
     steps, at = lab["steps"], lab["step"]
-    plan = "".join(f"<li class={'cur' if i == at else ''}>{esc(x['name'])}</li>" for i, x in enumerate(steps))
     rt = snap.get("runtime")
     where = ""
     if rt:

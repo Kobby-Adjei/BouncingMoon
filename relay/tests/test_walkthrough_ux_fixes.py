@@ -1,4 +1,5 @@
 """Regression tests for verified UX/UI walkthrough fixes."""
+import re
 from pathlib import Path
 from fastapi.testclient import TestClient
 
@@ -27,7 +28,7 @@ def test_app_ux_walkthrough_fixes_stay():
     html = (WEB / "app.html").read_text()
 
     # Labeled Save/Submit buttons on + Text and + Idea drafts
-    assert 'draft-save-text-' in js and '"Save note"' in js
+    assert 'draft-save-text-' in js and '"Add this text"' in js
     assert 'draft-save-idea-' in js
 
     # No phantom UI references
@@ -66,5 +67,14 @@ def test_app_ux_walkthrough_fixes_stay():
     assert "No code cells or runs yet" in js
     assert 'feedbackSheet("help")' in js
     assert "justify-self: start; width: fit-content;" in html
-    assert '["ink", "Text", "Everything else: ordinary text."]' in js
+    assert '["ink", "Text", "Everything else."]' in js
     assert ".askhead > .askfoot { flex: 1 1 100%; max-width: 100%;" in html
+
+
+def test_a_narrow_window_never_shrinks_a_touch_target_below_44px():
+    """Review of #317: sizes set for narrow windows came after the touch block and won on phones (44px became 36px)."""
+    html = (Path(__file__).resolve().parents[1] / "web" / "app.html").read_text()
+    narrow = html[html.index("@media (max-width: 760px)"):]
+    narrow = narrow[:narrow.index("\n}\n")]
+    assert not re.search(r"\.menubar button \{[^}]*min-height: (?:[0-3]\d|4[0-3])px", narrow)
+    assert not re.search(r"(?m)^\s*\.x \{[^}]*min-(?:height|width): (?:[0-3]\d|4[0-3])px", narrow)

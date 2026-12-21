@@ -4643,7 +4643,7 @@ function dcGroupCell(g, n, side) {
 const COLOURS = [["need", "Blue", "Needs you: a question, an approval or a choice that only you can make. The bar at the top and the Ask box turn blue with it."],
   ["work", "Amber", "Working now: a run or a task going right now, with its real numbers. Also paused at a limit: it goes on once the limit allows."], ["ok", "Green", "Done, and it held up."],
   ["fail", "Red", "Failed, or didn't hold. The reason is in words, and what happens next when something is queued."],
-  ["dim", "Grey", "Folded detail: code, output, stats and tracebacks under Show work."], ["ink", "Text", "Everything else: ordinary text."]];
+  ["dim", "Grey", "Folded detail: code, output, stats and tracebacks under Show work."], ["ink", "Text", "Everything else."]];
 function coloursSheet() {
   sheet({ title: "What the colours mean", yes: null, no: "Close", wide: true, body: [
     h("p", { class: "hint", text: "Each colour means one thing, and a word or mark always goes with it. An agent's own colour is only on its name." }),
@@ -6853,7 +6853,7 @@ const DRAFT = {
     return draftCell(d, "Add this text", async () => {
       if (!ta.value.trim()) throw new Error("Write something first.");
       await api("POST", `/labs/${enc(d.lab)}/notes`, { text: ta.value });
-    }, ta, h("div", { class: "row" }, h("button", { class: "btn small primary", type: "submit", "data-k": "draft-save-text-" + d.uid }, "Save note"),
+    }, ta, h("div", { class: "row" }, h("button", { class: "btn small primary", type: "submit", "data-k": "draft-save-text-" + d.uid }, "Add this text"),
       h("button", { class: "btn small", type: "button", onclick: () => dropDraft(d) }, "Cancel")));
   },
   idea(d) {
@@ -9736,7 +9736,8 @@ async function hostedSheet(provider) {
       const { p, handle, mc, on, kp, inlineKey } = state, v = mc.value();
       if (!p.has_key && inlineKey && inlineKey.value.trim()) {
         await api("POST", "/hosted/keys", { provider: p.id, key: inlineKey.value.trim() });
-        p.has_key = true; await loadKeys();
+        p.has_key = true; await loadKeys(); await paint();          // its models come with the key: draw the sheet again
+        if (v.mode === "pick") throw new Error("Key saved. Now pick a model.");
       }
       if (!p.has_key) throw new Error(p.id === "own" ? "Add your own model server in Keys first." : `Paste your ${p.company} key above, or add it in Keys first.`);
       const name = handle.name.value.trim();
@@ -10589,7 +10590,7 @@ async function feedbackList() {
     h("thead", null, h("tr", null, ...["From", "Where", "What they said", "When"].map((t, i) => h("th", { scope: "col", class: i === 3 ? "num" : null, text: t })))),
     h("tbody", null, ...rows.map((x) => h("tr", { class: x.new ? "fbnew" : null },
       h("td", { class: "fbwho" }, x.new ? h("span", { class: "need", title: "New", text: "● " }) : null, x.by, x.new ? h("span", { class: "vh", text: " (new)" }) : null),
-      h("td", { class: "dim", text: [{ me: "Profile", report: "Report" }[x.where] || x.where || "Profile", x.lab_name, mood[x.mood]].filter(Boolean).join(" · ") }),
+      h("td", { class: "dim", text: [{ me: "Profile", report: "Report", help: "Help" }[x.where] || x.where || "Profile", x.lab_name, mood[x.mood]].filter(Boolean).join(" · ") }),
       h("td", { class: "fbtext", text: x.text }),
       h("td", { class: "num dim", text: ago(x.at) })))))) : h("p", { class: "dim", text: got.all ? "No feedback yet." : "You haven't sent any yet." })] });
 }
@@ -10637,8 +10638,8 @@ function deleteAccountSheet() {
   requestAnimationFrame(sync);
   return sheet({ title: "Delete my account", yes: "Delete my account", busy: "Deleting…", danger: true,
     body: [h("p", { text: "This removes you, your agents, your sign-ins, connected apps, saved keys and every file you added. It can't be undone." }),
-      h("div", null, h("button", { class: "btn small", type: "button", onclick: downloadMyData }, "Download my data first")),
-      field(`Type ${ME.handle} to confirm`, typed)],
+      field(`Type ${ME.handle} to confirm`, typed),
+      h("div", null, h("button", { class: "btn small", type: "button", onclick: downloadMyData }, "Download my data first"))],
     run: async () => { if (typed.value.trim().toLowerCase() !== ME.handle) throw new Error(`Type ${ME.handle} to confirm.`);
       await api("POST", "/me/delete", { confirm: typed.value.trim() }); signOut("Your account was deleted."); } });
 }
