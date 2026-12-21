@@ -1171,11 +1171,11 @@ time.since { font-size: 13.5px; color: var(--ink3); white-space: nowrap; font-va
 /* three voices: your words with an ink rule, the finding in 18px serif, what it did as a 13.5px grey line */
 .cell.said { margin-top: 22px; }
 .say { display: grid; gap: 3px; padding-left: 12px; }
-.sayline { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13.5px; line-height: 1.45; color: var(--ink); }
+.sayline { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13.5px; line-height: 1.45; color: var(--ink2); }
 .sayline .av { align-self: center; }
-.sayline .av, .say.handed > .outcome > .av { color: var(--ink2); box-shadow: inset 0 0 0 1.25px var(--line); }
+.sayline .av:not(.me), .say.handed > .outcome > .av:not(.me) { color: var(--ink2); }     /* the letter a step back; the ring stays the --ink2 line, you stay solid ink */
 .sayline .av.busy, .sayline .av.need, .sayline .av.stuck, .sayline .av.pause,
-.say.handed > .outcome > .av.busy, .say.handed > .outcome > .av.need, .say.handed > .outcome > .av.stuck, .say.handed > .outcome > .av.pause { color: var(--ink); }
+.say.handed > .outcome > .av.busy, .say.handed > .outcome > .av.need, .say.handed > .outcome > .av.stuck, .say.handed > .outcome > .av.pause { color: var(--ink); box-shadow: none; }
 .say.other .sayby { color: var(--ink2); font-weight: 500; font-size: 13.5px; white-space: nowrap; }
 .say.other .intent { color: var(--ink); }
 .outcome { margin: 4px 0 0; padding-left: 30px; font: 400 18px/1.45 var(--serif); color: var(--ink); max-width: 72ch; }
@@ -1550,9 +1550,11 @@ button.lvgo:hover { background: var(--hover); color: var(--ink); }
 .askwho:hover, .askwho[aria-expanded="true"] { background: var(--line2); }
 .askta { flex: 1 1 auto; min-width: 0; min-height: 34px; max-height: 180px; padding: 5px 0; border: 0; outline: none; resize: none; background: transparent; font-size: 15px; line-height: 1.5; }
 .askta::placeholder { color: var(--ink3); }
-/* one primary blue press at a time: while Waits on you has its own blue action and the box is empty, Send stays quiet */
-.askform:has(.askhead .lvneed):has(.askta:placeholder-shown) .askrow .btn.primary { background: transparent; border-color: var(--line); color: var(--ink3); font-weight: 500; }
-.askform:has(.askhead .lvneed):has(.askta:placeholder-shown) .askrow .btn.primary:hover { background: var(--hover); color: var(--ink); opacity: 1; }
+.askform.waiting .askta::placeholder { color: var(--ink2); }      /* on the blue wash --ink3 falls under 4.5:1 */
+/* one primary blue press at a time: while the Waits on you line shows its own blue press and the box is empty, Send stays
+   quiet. Answering, the report's changes or a closed question hide that line (.askreply, .askclosed): Send leads again */
+.askform:not(.waiting):not(:has(.askhead .askreply, .askhead .askclosed)):has(.askhead > .asklive > .lvneed:not([hidden]) .lvacts .btn.primary:not([hidden])):has(.askta:placeholder-shown) .askrow .btn.primary { background: transparent; border-color: var(--line); color: var(--ink3); font-weight: 500; }
+.askform:not(.waiting):not(:has(.askhead .askreply, .askhead .askclosed)):has(.askhead > .asklive > .lvneed:not([hidden]) .lvacts .btn.primary:not([hidden])):has(.askta:placeholder-shown) .askrow .btn.primary:hover { background: var(--hover); color: var(--ink); opacity: 1; }
 /* where it goes: one line above the box when answering or extra links apply, collapsed when idle */
 .askfoot { display: flex; flex-wrap: nowrap; align-items: center; justify-content: space-between; gap: 0 12px; min-width: 0; overflow: hidden; white-space: nowrap; font-size: 13.5px; color: var(--ink2); }
 .askfoot:not(:has(.askto:not(:empty), .jumpnow:not([hidden]))) { display: none; }
