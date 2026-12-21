@@ -227,10 +227,13 @@ if ("serviceWorker" in navigator) {
   // text selected to copy. Dec 19: a load came mid-press, and the Declined row under the finger went with it
   const doing = () => !!openMenu || ui.sending.size > 0 || [...(ui.doneRows || new Map()).values()].some((v) => v.until > Date.now())
     || !!String(getSelection() || "").trim();
-  // or words typed and not sent that a load would throw away: a comment, a reply, a note, anywhere on the page, focused or
-  // not, and a comment whose panel is closed (its words wait in memory, commentsPanel). What is kept on this device as
-  // it's typed (the Ask box, a note being edited, code and text cells) comes back after the load, so it never holds one up
-  const WORDS = "textarea, [contenteditable]:not([contenteditable='false'])";
+  // or words typed and not sent that a load would throw away: a comment, a reply, a note, a name or a link in a one-line
+  // box, anywhere on the page, focused or not, and a comment whose panel is closed or whose thread was resolved since (its
+  // words wait in memory, commentsPanel). What is kept on this device as it's typed (the Ask box, a note being edited,
+  // code and text cells) comes back after the load, so it never holds one up. A search or filter box doesn't either: it
+  // sends nothing, and its few words are typed again in a moment
+  const WORDS = "textarea, [contenteditable]:not([contenteditable='false']), "
+    + "input:is(:not([type]), [type='text'], [type='url'], [type='email'], [type='number']):not([role='combobox']):not(.trap)";
   const typed = new WeakSet(), typedKeys = new Set();     // a box drawn again keeps its data-k: what was typed in it counts
   document.addEventListener("input", (e) => { const t = e.target; if (!t || !t.matches || !t.matches(WORDS)) return;
     typed.add(t); if (t.dataset && t.dataset.k) typedKeys.add(t.dataset.k); }, true);
@@ -239,18 +242,23 @@ if ("serviceWorker" in navigator) {
   const unsaved = () => {
     const t = ui.cmText || {}, said = (k) => !!String(t[k] || "").trim();
     if ((ui.cmDraft && said("cm-new-text")) || (ui.cmEdit != null && said("cm-edit-" + ui.cmEdit))
-      || cmThreads().some((th) => !th.resolved && said("cm-reply-" + th.id))) return true;
-    return [...document.querySelectorAll(WORDS)].some((a) => (typed.has(a) || (a.dataset && typedKeys.has(a.dataset.k))) && !empty(a) && !keptHere(a));
+      || cmThreads().some((th) => said("cm-reply-" + th.id))) return true;      // resolved or not: reopened, the words are there
+    return [...document.querySelectorAll(WORDS)].some((a) => (typed.has(a) || (a.dataset && typedKeys.has(a.dataset.k))) && changed(a) && !keptHere(a));
   };
   const busy = () => field(document.activeElement) || !!document.querySelector("dialog.sheet[open]") || doing() || unsaved();
   const empty = (a) => !(a.isContentEditable ? a.textContent : a.value || "").trim();
+  // typed in and not back to what it said when drawn (a one-line box drawn with a name in it, typed over, then put back)
+  const changed = (a) => !empty(a) && !(a.tagName === "INPUT" && a.value === a.defaultValue);
+  // the one rule every load below goes by: never over words not sent; else not while busy, unless the tab is hidden
+  const mayLoad = () => !unsaved() && (document.hidden || !busy());
   const reload = () => {                            // the Ask box had the focus: it gets it back after the load (askBar)
+    if (unsaved()) { stale = true; return; }        // the last word on every way here
     try { const a = document.activeElement; if (a && a.id === "ask-text" && LAB) sessionStorage.setItem("bm_ask_focus", LAB); } catch {}
     location.reload(); };
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (!had) { had = true; return; }               // its first worker on this device: the page is already the new one
-    if (!unsaved() && (document.hidden || !busy())) reload(); else { stale = true; if (!field(document.activeElement)) whenStill(); } });
-  document.addEventListener("visibilitychange", () => { if (stale && document.hidden && !unsaved()) reload(); });
+    if (mayLoad()) reload(); else { stale = true; if (!field(document.activeElement)) whenStill(); } });
+  document.addEventListener("visibilitychange", () => { if (stale && document.hidden && mayLoad()) reload(); });
   // in use: a key, the pointer (moved, held down) or a scroll. A load waits until the pointer is up and the page has been
   // still a moment, so the click that took the focus away lands, and a reload never comes mid-gesture
   let activeAt = 0, held = false, leftAt = null;
@@ -265,7 +273,7 @@ if ("serviceWorker" in navigator) {
     reload(); }, STILL); };
   // the hub serves a newer app than this page: the new worker is fetched, and this page loads again when you're not busy
   shellStale = () => { navigator.serviceWorker.getRegistration().then((g) => g && g.update()).catch(() => {});
-    if (!unsaved() && (document.hidden || !busy())) reload(); else { stale = true; if (!field(document.activeElement)) whenStill(); } };
+    if (mayLoad()) reload(); else { stale = true; if (!field(document.activeElement)) whenStill(); } };
   document.addEventListener("focusout", (e) => {    // clicked into, then left with nothing typed: nothing to lose now
     if (stale && field(e.target) && empty(e.target)) whenStill(); });
   setInterval(() => { const a = document.activeElement;     // or left in an empty field (or none) for half a minute, untouched, with no words

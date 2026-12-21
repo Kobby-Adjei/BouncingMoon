@@ -229,6 +229,12 @@ class _Refused(Exception):
         self.lab, self.problems, self.offered = lab, problems, offered
 
 
+class _Late:
+    """A finish that found notes its agent hasn't had, inside its own write: nothing of it was written."""
+    def __init__(self, rows):
+        self.rows = rows
+
+
 class TaskError(Exception):
     pass
 
@@ -1102,15 +1108,10 @@ class Tasks:
                 raise TaskError(STUCK_NEEDS)
         if len(then) > THEN_MAX:
             raise TaskError(f"Hand on at most {THEN_MAX} tasks at once.")
-        talk = getattr(self.hub, "talk", None)
-        if talk and not stuck:                        # a person said something it hasn't read: that comes before finishing
+        if not stuck:                                 # a person said something it hasn't read: that comes before finishing
             with self.hub.store.ro() as c:
-                agent = c.execute("SELECT 1 FROM agents WHERE handle=? AND role!='human'", (me,)).fetchone()
-                late = talk.pending(c, me, n) if agent else []
-            if late:
-                talk.deliver([x["id"] for x in late])
-                raise TaskError("Not finished yet: a person wrote to you while you worked.\n" + talk.words(late)
-                                + "\nTake it into account, then call finish_task again.")
+                late = self._late(c, me, n)
+            self._say_late(late)
         if wait_for not in (None, ""):
             if stuck:
                 raise TaskError("wait_for or stuck, not both: wait_for puts the task aside until a run ends; stuck asks the "
@@ -1123,7 +1124,23 @@ class Tasks:
         out = self._finish(me, n, result, media, verdict, stuck, then, claims, finding, typed, mode, mode_lab, need, raises, dead_end, lesson, strict)
         if isinstance(out, _Refused):                 # nothing of the finish was written; the refusal was, in the same transaction
             raise TaskError(out.problems)
+        if isinstance(out, _Late):                    # a note came in after the check above: nothing was written, it's read first
+            self._say_late(out.rows)
         return out
+
+    def _late(self, c, me: str, n: int) -> list:
+        """Notes and answers on task n its agent hasn't had yet (a person finishing their own task has none to wait for)."""
+        talk = getattr(self.hub, "talk", None)
+        if not talk or not c.execute("SELECT 1 FROM agents WHERE handle=? AND role!='human'", (me,)).fetchone():
+            return []
+        return talk.pending(c, me, n)
+
+    def _say_late(self, rows) -> None:
+        """They come before finishing: given to the agent now, and the finish waits for them."""
+        if rows:
+            self.hub.talk.deliver([x["id"] for x in rows])
+            raise TaskError("Not finished yet: a person wrote to you while you worked.\n" + self.hub.talk.words(rows)
+                            + "\nTake it into account, then call finish_task again.")
 
     def park(self, me: str, n: int, run_id: str) -> dict:
         """Open task n needs run `run_id`, which hasn't ended: the task goes back to waiting on it (task_waits), its agent
@@ -1197,6 +1214,11 @@ class Tasks:
                 raises=None, dead_end=False, lesson=None, strict=False) -> dict:
         with self.hub.store.tx() as c:
             r = self._mine(c, me, n)
+            # checked again in the write that closes the task: a note can land between finish()'s check and here (a run
+            # ending puts its result on its own open task, run_ended), and a note on a closed task is never delivered
+            late = [] if stuck else self._late(c, me, n)
+            if late:
+                return _Late(late)
             if "held" in r.keys() and r["held"] and not (r["held"] == "stopped" and r["started"]):
                 from .loop import waits                     # never started: it waits for the head's OK (loop.py); work
                 raise TaskError(waits(c, r))                # already done when everything was stopped can still be handed in

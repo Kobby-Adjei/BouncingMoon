@@ -176,6 +176,37 @@ def test_a_runs_result_goes_to_its_own_open_task_in_every_open_state():
     assert landed(app, n, run)["status"] == "waiting" and n in woke
 
 
+def test_a_run_ending_while_its_task_finishes_is_never_lost():
+    """The run's task is worked on again and its agent finishes it: the run ends after finish() looked for notes, before
+    the write that closes the task. The close sees the run's note in its own transaction and waits for it; before, the
+    task closed with the note on it, and a note on a closed task is never delivered (talk.pending)."""
+    import pytest
+    from relay.tasks import TaskError
+    app, c, kob, lab = build()
+    n = c.post(f"/labs/{lab['id']}/tasks", headers=H(kob), json={"to": "claudebob", "what": "have we recorded the before scores?"}).json()["task"]["id"]
+    tk = app.state.tasks
+    tk.start("claudebob", n)
+    run = app.state.experiments.propose("claudebob", ExperimentIn(lab=lab["id"], title="Before scores", code="print(1)", minutes=5, task=n))["id"]
+    tk.finish("claudebob", n, "Not yet. Approve the run and I measure both.", [])
+    assert c.post(f"/tasks/{n}/reply", headers=H(kob), json={"text": "Approve: run it now"}).json()["did"] == "sent_back"
+    tk.start("claudebob", n)
+    nudge = tk.nudge
+
+    def run_ends_now(*a, **k):                  # runs between finish()'s own check and _finish's write
+        with app.state.store.tx() as db:
+            db.execute("UPDATE experiments SET status='done' WHERE id=?", (run,))
+            tk.run_ended(db, db.execute("SELECT * FROM experiments WHERE id=?", (run,)).fetchone(), "done", "finished")
+        tk.nudge = nudge
+        return nudge(*a, **k)
+    tk.nudge = run_ends_now
+    with pytest.raises(TaskError, match="Your run “Before scores”"):
+        tk.finish("claudebob", n, "Both models measured.", [])
+    with app.state.store.ro() as db:
+        assert db.execute("SELECT status FROM lab_tasks WHERE id=?", (n,)).fetchone()["status"] == "working"
+        assert db.execute("SELECT delivered FROM task_notes WHERE task=? AND text LIKE 'Your run “Before scores”%'", (n,)).fetchone()["delivered"]
+    assert tk.finish("claudebob", n, "Both models measured: 0.41 before, 0.38 after.", [])["status"] == "done"
+
+
 def test_prior_work_cells_merge_only_when_all_they_show_is_the_same(monkeypatch):
     """Two searches that found nothing have no paper or quote: their cells are one only when the searches, and what the hub
     saw running them again, are the same too. Before, any two none_found answers by one agent were one cell, and the
@@ -208,3 +239,51 @@ def test_a_prior_work_cell_with_comments_keeps_its_place():
     ids = {x["id"] for x in book["cells"] if x["kind"] == "novelty"}
     assert ids == {f"n_{hs[0]['id']}", f"n_{hs[1]['id']}"}, ids
     assert all(t["cell"] in {x["id"] for x in book["cells"]} for t in c.get(f"/labs/{lab['id']}/comments", headers=H(kob)).json()["threads"])
+
+
+def test_hiding_one_prior_work_cell_hides_that_one_only():
+    """Visibility comes before merging: a hidden prior-work cell keeps its own place, so hiding idea A's cell leaves idea
+    B's identical answers on the page, and an idea whose cell was hidden never comes back inside another's `also`.
+    Before, B folded into the hidden A and neither showed."""
+    from relay.tests.test_prior_work import QUOTE, paper_at
+    app, c, kob, lab = build()
+    paper_at(app)
+    hs = [c.post(f"/labs/{lab['id']}/hypotheses", headers=H(kob), json={"text": t}).json()
+          for t in ("Inserting the coder's layers lowers loss more than random layers.", "Inserting the coder's layers lowers loss versus plain Pythia.",
+                    "Inserting the coder's layers helps more than a longer fine-tune.")]
+    hy = app.state.hypotheses
+    hy.prior_work("claudebob", hs[0]["id"], "close", "arXiv:2401.00001v2", QUOTE, ["layer stitching"])
+    assert c.post(f"/labs/{lab['id']}/hidden", headers=H(kob), json={"cell": f"n_{hs[0]['id']}"}).json()["hidden"] is True
+    hy.prior_work("claudebob", hs[1]["id"], "close", "arXiv:2401.00001v2", QUOTE, ["layer stitching"])
+    cells = [x for x in nb(c, kob, lab)["cells"] if x["kind"] == "novelty"]
+    assert [x["id"] for x in cells] == [f"n_{hs[1]['id']}"] and not cells[0].get("also"), cells
+    # B hidden too, then C gives the same answers: C shows alone, with neither hidden idea inside it
+    assert c.post(f"/labs/{lab['id']}/hidden", headers=H(kob), json={"cell": f"n_{hs[1]['id']}"}).json()["hidden"] is True
+    hy.prior_work("claudebob", hs[2]["id"], "close", "arXiv:2401.00001v2", QUOTE, ["layer stitching"])
+    cells = [x for x in nb(c, kob, lab)["cells"] if x["kind"] == "novelty"]
+    assert [x["id"] for x in cells] == [f"n_{hs[2]['id']}"] and not cells[0].get("also"), cells
+    # shown with the hidden ones: each keeps its own cell, marked
+    every = [x for x in c.get(f"/labs/{lab['id']}/notebook?hidden=1", headers=H(kob)).json()["cells"] if x["kind"] == "novelty"]
+    assert [(x["id"], bool(x.get("hidden"))) for x in every] == [(f"n_{hs[0]['id']}", True), (f"n_{hs[1]['id']}", True), (f"n_{hs[2]['id']}", False)]
+
+
+def test_a_shared_page_merges_prior_work_the_same_with_or_without_comments():
+    """A shared page shows no comments, so a members-only comment never changes how its prior-work cells merge: two
+    identical cells stay one there, while members see the commented one apart. Before, the shared page split too, which
+    told an outside reader a comment was there."""
+    from relay import notebook as notebook_mod
+    from relay.tests.test_prior_work import QUOTE, paper_at
+    app, c, kob, lab = build()
+    paper_at(app)
+    hs = [c.post(f"/labs/{lab['id']}/hypotheses", headers=H(kob), json={"text": t}).json()
+          for t in ("Inserting the coder's layers lowers loss more than random layers.", "Inserting the coder's layers lowers loss versus plain Pythia.")]
+    for h in hs:
+        app.state.hypotheses.prior_work("claudebob", h["id"], "close", "arXiv:2401.00001v2", QUOTE, ["layer stitching"])
+    shared = lambda: [x["id"] for x in notebook_mod.build(notebook_mod.parts(app), {"handle": "kobby", "role": "human"}, lab["id"],
+                                                          public=True)["cells"] if x["kind"] == "novelty"]
+    before = shared()
+    assert before == [f"n_{hs[0]['id']}"]
+    r = c.post(f"/labs/{lab['id']}/comments", headers=H(kob), json={"cell": f"n_{hs[0]['id']}", "text": "Is this the same setup as ours?"})
+    assert r.status_code == 200, r.text
+    assert len([x for x in nb(c, kob, lab)["cells"] if x["kind"] == "novelty"]) == 2       # members: the thread keeps its cell
+    assert shared() == before

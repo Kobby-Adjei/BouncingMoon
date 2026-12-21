@@ -557,9 +557,13 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
             # a finished run a locked test measures that doesn't count yet (proposed before the hub linked such runs): its head counts it
             to_count = ready.to_count(c, r, every_idea) if ready and name == r["head"] and not public else {}
             novelty_seen: dict = {}                          # prior-work answers -> the one cell that shows them
-            # a prior-work cell someone commented on keeps its own place: its threads are anchored to it (comments.py)
-            commented = {t["cell"] for t in c.execute("SELECT DISTINCT cell FROM comment_threads WHERE lab=? AND cell LIKE 'n\\_%' ESCAPE '\\'",
-                                                       (r["id"],))} if has("comment_threads") else set()
+            # a prior-work cell keeps its own place when someone commented on it (its threads are anchored to it, comments.py)
+            # or hid it (hiding one idea's cell hides that one only, and a hidden one never comes back through another's
+            # `also`). A shared page shows no comments, so they never shape it: its layout would tell a comment was there
+            apart = {t["cell"] for t in c.execute("SELECT DISTINCT cell FROM comment_threads WHERE lab=? AND cell LIKE 'n\\_%' ESCAPE '\\'",
+                                                   (r["id"],))} if has("comment_threads") and not public else set()
+            apart |= {h["cell"] for h in c.execute("SELECT cell FROM lab_hidden WHERE lab=? AND cell LIKE 'n\\_%' ESCAPE '\\'",
+                                                   (r["id"],))} if has("lab_hidden") else set()
             for n, x in enumerate(every_idea, 1):
                 o = hy.out(c, x)
                 test = (o["gates"].get("code") or {}).get("test")
@@ -585,7 +589,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                 # up to (a none_found has no paper or quote, so those alone made any two searches that found nothing one)
                 same = (o["novelty"]["state"], o["novelty"]["says"], json.dumps(sorted(
                     json.dumps({k: v for k, v in a.items() if k not in ("id", "created")}, sort_keys=True, default=str) for a in answers))
-                ) if answers and not pending and f"n_{o['id']}" not in commented else None
+                ) if answers and not pending and f"n_{o['id']}" not in apart else None
                 if same and same in novelty_seen:
                     novelty_seen[same].setdefault("also", []).append(o["id"])
                     continue

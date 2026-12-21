@@ -263,3 +263,81 @@ def test_a_newer_app_waits_while_words_typed_and_not_sent_are_on_the_page():
             b.close()
     finally:
         server.should_exit = True
+
+
+def _newer_app(pg, c, kob, lab):
+    """The hub was deployed since this page loaded: its next answers say a newer app, and something new makes it read."""
+    def newer(route):
+        r = route.fetch()
+        route.fulfill(response=r, headers={**r.headers, "x-relay-shell": "0123456789abcdef"})
+    pg.route("**/labs/**", newer)
+    c.post(f"/labs/{lab}/tasks", headers=H(kob), json={"to": "my-codex", "what": "Something new, so the page reads again."})
+
+
+def _tab_hidden(pg):
+    pg.evaluate("Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); document.dispatchEvent(new Event('visibilitychange'))")
+
+
+def test_a_newer_app_waits_for_a_name_typed_in_a_one_line_box_even_with_the_tab_hidden():
+    """A new name typed for the notebook (a one-line box) and not saved: the newer app's load waits for it, with the focus
+    elsewhere and when the tab is hidden. Before, only multi-line boxes counted, and a hidden tab loaded at once."""
+    app, c, kob, lab, plan, so = seed(signed=False)
+    server, port = serve(app)
+    try:
+        with sync_api.sync_playwright() as p:
+            b = chrome(p)
+            ctx, pg, errors = open_nb(b, port, kob, lab)
+            loads = []
+            pg.on("load", lambda: loads.append(time.time()))
+            pg.keyboard.press("Control+k")                        # the command palette: Rename
+            pg.fill("#cmdq", "Rename")
+            pg.keyboard.press("Enter")
+            box = "input[aria-label=\"The notebook's name\"]"
+            pg.wait_for_selector(box)
+            pg.fill(box, "Code skill by surgery")
+            pg.evaluate("document.activeElement.blur()")
+            _newer_app(pg, c, kob, lab)
+            pg.wait_for_timeout(4000)
+            assert not loads, "the page waited for the name typed in it"
+            _tab_hidden(pg)
+            pg.wait_for_timeout(1000)
+            assert not loads, "a hidden tab waits for it too"
+            assert pg.input_value(box) == "Code skill by surgery"
+            assert not errors, errors
+            b.close()
+    finally:
+        server.should_exit = True
+
+
+def test_a_reply_typed_on_a_thread_resolved_since_still_holds_the_load():
+    """A reply typed and not sent, then the thread is resolved by someone else: its box goes, its words wait in memory, and
+    they come back when the thread is reopened. A newer app's load waits for them. Before, a resolved thread's words
+    didn't count, and the load threw them away."""
+    app, c, kob, lab, plan, so = seed(signed=False)
+    tid = c.post(f"/labs/{lab}/comments", headers=H(kob), json={"cell": f"t{plan}", "text": "Is the coder the main test now?"}).json()["thread"]
+    server, port = serve(app)
+    try:
+        with sync_api.sync_playwright() as p:
+            b = chrome(p)
+            ctx, pg, errors = open_nb(b, port, kob, lab)
+            loads = []
+            pg.on("load", lambda: loads.append(time.time()))
+            pg.locator(f"#c-t{plan}").hover()
+            pg.click(f"[data-k='ct-comment-t{plan}']")
+            box = f"[data-k='cm-reply-{tid}']"
+            pg.wait_for_selector(box)
+            pg.fill(box, "Yes, and the same-shape copy stays as a control.")
+            pg.evaluate("document.activeElement.blur()")
+            assert c.post(f"/comment-threads/{tid}/resolve", headers=H(kob)).status_code == 200   # as if by another member
+            pg.wait_for_selector(box, state="detached")                                           # the page reads it: its box goes
+            _newer_app(pg, c, kob, lab)
+            pg.wait_for_timeout(4000)
+            assert not loads, "the page waited for the reply typed in it"
+            pg.unroute("**/labs/**")
+            assert c.post(f"/comment-threads/{tid}/reopen", headers=H(kob)).status_code == 200
+            pg.wait_for_selector(box)
+            assert pg.input_value(box) == "Yes, and the same-shape copy stays as a control."
+            assert not errors, errors
+            b.close()
+    finally:
+        server.should_exit = True
