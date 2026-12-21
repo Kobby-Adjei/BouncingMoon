@@ -151,6 +151,10 @@ def test_a_blind_vote_plays_sealed_reveals_names_after_the_vote_and_ranks(tmp_pa
             assert "1 of 3 · your vote counts once per pair" in box.text_content()
             pg.wait_for_timeout(2500)                                             # a live redraw leaves it as it is
             assert box.locator(".vt-side.picked").count() == 1 and frame_of(pg, "a").evaluate("window.__still") == 1
+            # the cell itself is drawn again (its agent says a line on the task): the vote's games still keep running
+            app.state.narration.narrate("claudebob", n, "Three games are up: vote on each pair.")
+            pg.locator(f"#c-t{n}", has_text="Three games are up").wait_for()
+            assert box.locator(".vt-side.picked").count() == 1 and frame_of(pg, "a").evaluate("window.__still") == 1
             # the next two, then the ranking
             for pick in ("tie", "b"):
                 box.locator("[data-k^='vote-next-']").click()
@@ -181,6 +185,69 @@ def test_a_blind_vote_plays_sealed_reveals_names_after_the_vote_and_ranks(tmp_pa
             assert other.evaluate("localStorage.getItem('bm_voter')")
             with app.state.store.ro() as db:
                 assert db.execute("SELECT COUNT(*) FROM vote_ballots WHERE voter LIKE 'link:%'").fetchone()[0] == 1
+            b.close()
+    finally:
+        server.should_exit = True
+
+
+def test_a_vote_cell_drawn_again_keeps_both_games_and_draws_the_rest_new():
+    """A note put in above the vote, saved and deleted, and the task finishing: both games keep running through each, and
+    the cell's ⋯ holds what the task can do now (a kept ⋯ would still offer Stop and never Copy the result)."""
+    app, kob, lab, n, vid = build()
+    server, port = serve(app)
+    try:
+        with sync_api.sync_playwright() as p:
+            b, pg = open_notebook(p, port, kob, lab)
+            errors = []
+            pg.on("pageerror", lambda e: errors.append(str(e)))
+            cell, box = pg.locator(f"#c-t{n}"), pg.locator(".sb-vote")
+            app.state.narration.narrate("claudebob", n, "Three games are up: vote on each pair.")
+            cell.locator(".say", has_text="Three games are up").wait_for()
+            for side in ("a", "b"):
+                frame_of(pg, side).evaluate("window.__still = 1")             # marks this load of each page
+
+            def still():
+                return [frame_of(pg, side).evaluate("window.__still") for side in ("a", "b")]
+
+            def menu_labels():
+                cell.hover()
+                cell.locator(f"[data-k='ct-more-t{n}']").click()
+                pg.locator(".menu button").first.wait_for()
+                got = [t.strip() for t in pg.locator(".menu button").all_text_contents()]
+                pg.keyboard.press("Escape")
+                pg.locator(".menu").wait_for(state="detached")
+                return got
+
+            assert "Stop" in menu_labels()
+            # Add a note: its editor goes in after the agent's line, above the vote
+            cell.hover()
+            cell.locator(f"[data-k='ct-more-t{n}']").click()
+            pg.locator(".menu button", has_text="Add a note").click()
+            ed = cell.locator(f"[data-k='pnote-edit-t{n}']")
+            ed.wait_for()
+            assert cell.evaluate("c => { const p = c.querySelector('.pnote'), s = c.querySelector('.shows'); return !!(p.compareDocumentPosition(s) & Node.DOCUMENT_POSITION_FOLLOWING); }")
+            assert still() == [1, 1]
+            pg.keyboard.type("Game A turns faster.")
+            cell.get_by_role("button", name="Save").click()
+            cell.locator(f"[data-k='pnote-t{n}']", has_text="Game A turns faster.").wait_for()
+            assert still() == [1, 1]
+            # cleared and saved: the note goes, the games stay
+            cell.locator(f"[data-k='pnote-t{n}']").click()
+            ed.wait_for()
+            ed.fill("")
+            cell.get_by_role("button", name="Save").click()
+            cell.locator(".pnote").wait_for(state="detached")
+            assert still() == [1, 1]
+            # the task finishes: the cell is drawn again, its ⋯ is the new one
+            app.state.tasks.finish("claudebob", n, "Three games are up, one vote across them.", [])
+            for _ in range(100):
+                if "Copy the result" in (labels := menu_labels()):
+                    break
+                pg.wait_for_timeout(200)
+            assert "Copy the result" in labels and "Stop" not in labels, labels
+            assert still() == [1, 1]
+            assert box.locator("iframe.vt-page").count() == 2
+            assert not errors, errors
             b.close()
     finally:
         server.should_exit = True

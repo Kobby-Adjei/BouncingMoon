@@ -3008,6 +3008,7 @@ function patch(parent, kids, apply, doomed) {
       if (apply) { for (const a of [...o.attributes]) if (!nw.hasAttribute(a.name)) o.removeAttribute(a.name); for (const a of [...nw.attributes]) if (o.getAttribute(a.name) !== a.value) o.setAttribute(a.name, a.value); }
       return o;
     }
+    if (apply && voteCell(o, nw)) { keepVotes(o, nw); return o; }     // its blind vote's games keep running (the dry run still counts it, for inUse)
     doomed.push(o);
     return nw;
   });
@@ -7553,6 +7554,37 @@ function voteMorph(o, n) {
   const ok = [...o.childNodes], nk = [...n.childNodes];
   nk.forEach((k, i) => { if (i < ok.length) voteMorph(ok[i], k); else o.append(k); });
   for (const k of ok.slice(nk.length)) k.remove();
+}
+// a cell drawn again with a blind vote in it (its fingerprint changed: a comment, a note or its task moved on) keeps the
+// path down to each running vote and morphs the vote in place, so the games keep running: moving or replacing a frame
+// loads its page again. Everything else in the cell is the new drawing, its handlers too (an unchanged ⋯ still holds what
+// the task can do now). The path (the cell, its body, the shows) carries no handlers, so keeping it keeps nothing stale.
+// The path is found by the vote's data-k, never by position: a note put in above the vote moves nothing that stays
+const liveVotes = (el) => [...el.querySelectorAll(".sb-vote")].filter((v) => v.querySelector("iframe.vt-page")).map((v) => v.dataset.k);
+const holdsVote = (el, k) => el.nodeType === 1 && (el.matches(`.sb-vote[data-k="${CSS.escape(k)}"]`) || !!el.querySelector(`.sb-vote[data-k="${CSS.escape(k)}"]`));
+function voteCell(o, n) {
+  return o.nodeType === 1 && n.nodeType === 1 && o.tagName === "SECTION" && n.tagName === "SECTION" && o.classList.contains("cell")
+    && liveVotes(o).some((k) => holdsVote(n, k));
+}
+function keepVotes(o, n) {
+  if (o.classList.contains("sb-vote")) { voteMorph(o, n); return; }
+  for (const a of [...o.attributes]) if (!n.hasAttribute(a.name)) o.removeAttribute(a.name);
+  for (const a of [...n.attributes]) if (o.getAttribute(a.name) !== a.value) o.setAttribute(a.name, a.value);
+  // each new child that holds a running vote takes the old child that holds it (same tag and kind), in the old order
+  const ok = [...o.children].map((k) => ({ k, votes: liveVotes(k).concat(k.matches(".sb-vote") && k.querySelector("iframe.vt-page") ? [k.dataset.k] : []) }));
+  const keep = new Map();
+  let last = -1;
+  for (const nk of n.children) {
+    const i = ok.findIndex((x, j) => j > last && x.votes.length && x.k.tagName === nk.tagName && x.k.classList[0] === nk.classList[0] && x.votes.some((k) => holdsVote(nk, k)));
+    if (i >= 0) { keep.set(nk, ok[i].k); last = i; }
+  }
+  const kept = new Set(keep.values());
+  for (const k of [...o.childNodes]) if (!kept.has(k)) k.remove();          // what goes, first: what stays never moves
+  let at = o.firstChild;
+  for (const nk of [...n.childNodes]) {
+    const k = keep.get(nk);
+    if (k) { at = k.nextSibling; keepVotes(k, nk); } else o.insertBefore(nk, at);
+  }
 }
 async function voteCast(id, pick) {
   const v = voteOf(id), t = v.st && v.st.next;
