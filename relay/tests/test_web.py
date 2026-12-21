@@ -1903,3 +1903,17 @@ def test_every_grey_text_reads_at_4_5_to_1_on_every_ground_in_both_themes():
         assert ratio(theme["ink2"], theme["bg"]) >= 3, "a face's ring is a graphic: 3:1 at least"
     # --ink3 is never put on the wash: the one wash box with a placeholder, the answer box, takes --ink2
     assert "--ink3" not in "".join(re.findall(r"(?m)^\.askform\.waiting[^{]*\{[^}]*\}", html))
+
+
+def test_turning_the_read_only_link_on_or_off_shows_it_without_reading_the_notebook_again():
+    """POST /labs/{id}/share answers with the link: the sheet shows it from that answer and sets the notebook's one flag,
+    and reads neither the whole notebook nor the link again (Dec 21: on a big notebook each press waited 5 to 7 s on a
+    whole read before the link showed). Opening the sheet on a shared notebook still asks for its link."""
+    js, _ = app_files()
+    share = js[js.index("function shareSheet"):js.index("function stepsSheet")]
+    assert "await refresh" not in share and "refresh(true)" not in share      # nothing waits on a whole read
+    assert "NB.lab.shared = on; paint(url); refresh(); }" in share             # one more read after any already on its way
+    assert 'const x = await api("POST", `/labs/${enc(id)}/share`); turned(id, true, x && x.url);' in share
+    assert 'await api("DELETE", `/labs/${enc(id)}/share`); turned(id, false);' in share
+    assert "NB.lab.shared = on; paint(url);" in share and "let url = known || null;" in share
+    assert 'if (!url) try { url = (await api("GET", `/labs/${enc(LAB)}/share`)).url; } catch {}' in share

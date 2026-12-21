@@ -10369,14 +10369,17 @@ function shareSheet() {
   const access = h("div", { class: "stack tight" }, h("h3", { class: "shh", text: "Notebook members" }),
     h("ul", { class: "plist", "data-k": "share-members" }, ...Object.values(NB.people).map((p) =>
       h("li", null, h("b", { text: nmYou(p.handle) }), h("span", { class: "dim", text: ` · ${p.role === "head" ? "Notebook owner" : ROLE[p.role] || "Member"}` })))));
-  async function paint() {
+  // turning the link on or off answers with the link itself: the sheet shows it at once, and the notebook isn't read again
+  // for one flag (Dec 21: each press waited on a whole read of a big notebook, 5 to 7 s, before the link showed)
+  const turned = (id, on, url) => { if (NB && LAB === id) { NB.lab.shared = on; paint(url); refresh(); } };   // a read already on its way has the old flag: one more after it, waited on by nobody
+  async function paint(known) {
     if (!NB.lab.shared) return fill(body, h("p", { text: "Anyone with the link reads this notebook: the question, the ideas and their checks, the runs and their output. They can't run or change anything." }),
-      isHead() ? h("div", null, h("button", { class: AUTH.mail ? "btn" : "btn primary", type: "button", onclick: async (e) => { e.currentTarget.disabled = true; try { await api("POST", `/labs/${enc(LAB)}/share`); await refresh(true); paint(); } catch (x) { toast(x.message); } } }, "Make a read-only link")) : null);
-    let url = null;
-    try { url = (await api("GET", `/labs/${enc(LAB)}/share`)).url; } catch {}
+      isHead() ? h("div", null, h("button", { class: AUTH.mail ? "btn" : "btn primary", type: "button", onclick: async (e) => { const b = e.currentTarget, id = LAB; b.disabled = true; try { const x = await api("POST", `/labs/${enc(id)}/share`); turned(id, true, x && x.url); } catch (x) { toast(x.message); b.disabled = false; } } }, "Make a read-only link")) : null);
+    let url = known || null;
+    if (!url) try { url = (await api("GET", `/labs/${enc(LAB)}/share`)).url; } catch {}
     fill(body, h("p", { text: isHead() ? "Anyone with this link can read the notebook. Nobody can run or change anything from it." : `${lab.head} shared this notebook with a read-only link.` }),
       url ? copyBlock(url, "Copy link", true) : null,
-      isHead() ? h("div", null, h("button", { class: "btn danger", type: "button", onclick: async (e) => { e.currentTarget.disabled = true; try { await api("DELETE", `/labs/${enc(LAB)}/share`); await refresh(true); paint(); done(null, "Link turned off"); } catch (x) { toast(x.message); } } }, "Turn off the link")) : null);
+      isHead() ? h("div", null, h("button", { class: "btn danger", type: "button", onclick: async (e) => { const b = e.currentTarget, id = LAB; b.disabled = true; try { await api("DELETE", `/labs/${enc(id)}/share`); turned(id, false); done(null, "Link turned off"); } catch (x) { toast(x.message); b.disabled = false; } } }, "Turn off the link")) : null);
   }
   paint();
   const invite = inviteBox();
