@@ -1426,8 +1426,10 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden && ME
 addEventListener("online", () => { if (ME && LAB) refresh(); });
 addEventListener("offline", () => { changesOk = false; if (ME) offline(true, false); });
 
+let newScreenOff = null;                    // the New screen's window-wide drop listeners, taken off when it goes
 async function route() {
   if (!ME) return;
+  if (newScreenOff) newScreenOff();
   if (openMenu) openMenu.close();
   const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
   if (parts[0] === "new") return blank();
@@ -11047,13 +11049,14 @@ const size = (n) => n < 1024 ? `${n} bytes` : n < 1048576 ? `${(n / 1024).toFixe
 // Reading it: what came in and what each thing becomes, what was left out or taken out, and one recommended tap.
 // From the New screen (lab: its name, question, team, start: false), the tap makes the notebook and the New screen goes
 // on (its other files, then Start); the sheet's promise gives what was made, or null when it was closed without a tap.
-function readingSheet(o, lab) {
+function readingSheet(o, lab, making) {
   const src = o.source || {}, rec = o.recommend || {}, into = o.into || "new";
   // a make in flight when the sheet is closed (✕, Escape) still makes the notebook: the sheet's answer waits for it, so
   // the New screen never stops while its notebook is being made (it would be left half done, and Start would make another)
   let made = null, pending = null;
   const make = (rerun) => press(async () => {
     pending = api("POST", `/imports/${enc(o.id)}/make`, { rerun, into, ...(lab || {}) });
+    if (making) making();
     const x = await pending;
     made = x; closeSheets();
     if (!lab) { go(`n/${x.lab}`); if (x.error) toast(x.error); }
@@ -11063,9 +11066,9 @@ function readingSheet(o, lab) {
   const tests = f ? h("p", { class: "itest" }, h("span", { class: "dim", text: "The test it locks, drafted from the README: " }), t.sentence,
     t.guessed && t.guessed.length ? h("span", { class: "dim", text: ` The ${listWords(t.guessed)} ${t.guessed.length === 1 ? "is a guess" : "are guesses"}: change ${t.guessed.length === 1 ? "it" : "them"} in the drafted test before locking.` }) : null) : null;
   // from the New screen the tap makes the notebook (its agents start once everything is in): its words say so
-  const word = (t) => !lab || !t ? t : t === "Import only" || t === "Import" ? "Make the notebook" : t.replace(/^Import and /, "Make it and ");
+  const word = (t) => !lab || !t ? t : t === "Import only" || t === "Import" ? "Make the notebook" : t.replace(/^Import and /, "Make it and ").replace(/^Import it\b/, "Make the notebook");
   const recBox = h("div", { class: "irec" + (rec.blue ? " blue" : ""), "data-k": "import-recommend" },
-    h("p", { class: rec.blue ? "need ilab" : "ilab", text: rec.blue ? "Needs you" : "Recommended" }), h("h3", { class: "ih2", text: rec.title }),
+    h("p", { class: rec.blue ? "need ilab" : "ilab", text: rec.blue ? "Needs you" : "Recommended" }), h("h3", { class: "ih2", text: word(rec.title) }),
     h("p", { text: rec.says }), rec.action === "claim" ? tests : null,
     h("div", { class: "row" }, h("button", { class: "btn primary", type: "button", "data-k": "import-yes", onclick: make(["claim", "fit"].includes(rec.action) ? rec.action : "none") },
       word(rec.yes), rec.minutes ? h("span", { class: "bq", text: ` · ${rec.minutes} min` }) : null),
@@ -11734,7 +11737,7 @@ function blank() {
         let o;
         try { o = imp.file ? await sendZip(imp.file, null) : await api("POST", "/imports/read", { url: imp.url }); }
         catch (x) { const d = x.data && x.data.detail; workErr.textContent = d && d.message ? d.message : x.message; (imp.file ? workDrop : workLink).focus(); undo(); return; }
-        const made = await readingSheet(o, { ...setup, ...(name ? { name } : {}), ...(question ? { question } : {}), start: false });
+        const made = await readingSheet(o, { ...setup, ...(name ? { name } : {}), ...(question ? { question } : {}), start: false }, () => busy("Making the notebook…"));
         if (!made) { undo(); return; }        // closed without a tap: nothing was made
         lab = { id: made.lab };
         if (made.error) warn.push(made.error);
@@ -11790,12 +11793,18 @@ function blank() {
   validate(false);
   // files dropped anywhere on the New screen are your work (never opened by the browser in place of the form); the
   // listeners go with the screen
-  const onDrag = (e) => { if (!workDrop.isConnected) return offDrag(); if (!carriesFiles(e)) return; e.preventDefault();
+  // a drop a sheet over it took (Import work's own drop zone) is that sheet's; the browser still never opens the file
+  const onDrag = (e) => { if (!workDrop.isConnected) return offDrag(); if (!carriesFiles(e)) return;
+    const elsewhere = e.defaultPrevented || !!(e.target && e.target.closest && e.target.closest("dialog[open]")) || !!document.querySelector("dialog[open]");
+    e.preventDefault();
+    if (elsewhere) { workDrop.classList.remove("over"); return; }
     if (e.type === "drop") { workDrop.classList.remove("over"); if (!submitting) addWork(Array.from(e.dataTransfer.files || [])); }
     else if (e.type === "dragleave") { if (!e.relatedTarget) workDrop.classList.remove("over"); }
     else workDrop.classList.add("over"); };
-  const offDrag = () => ["dragover", "dragleave", "drop"].forEach((t) => window.removeEventListener(t, onDrag));
+  const offDrag = () => { ["dragover", "dragleave", "drop"].forEach((t) => window.removeEventListener(t, onDrag)); if (newScreenOff === offDrag) newScreenOff = null; };
+  if (newScreenOff) newScreenOff();
   ["dragover", "dragleave", "drop"].forEach((t) => window.addEventListener(t, onDrag));
+  newScreenOff = offDrag;
   const form = h("form", { class: "newq", onsubmit: (e) => { e.preventDefault(); submit(); }, onkeydown: (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey || e.shiftKey)) { e.preventDefault(); submit(); } } },
     h("label", { class: "lab qlab", for: q.id, text: "What do you want to find out?" }), q,
     h("div", { class: "agrid" }, opt("Name", naming), opt("What would change your mind", wc), opt("How the agents work", how)),

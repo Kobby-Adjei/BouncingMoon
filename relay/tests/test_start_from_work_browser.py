@@ -166,3 +166,32 @@ def test_closing_the_reading_sheet_while_it_makes_the_notebook_still_finishes_th
         assert db.execute("SELECT COUNT(*) FROM lab_files f JOIN media m ON m.id=f.file WHERE f.lab=? AND m.name='listener-scores.csv'",
                           (lab_id,)).fetchone()[0] == 1                                     # and the CSV went in
     assert not errors, errors
+
+
+def test_a_zip_dropped_on_import_work_over_the_new_screen_stays_with_that_sheet(served):
+    """Import work opened from File › Open… while the New screen is underneath: a ZIP dropped on its drop zone is that
+    sheet's, never also added to the New screen's work."""
+    b, port, kob, app = served
+    pg = b.new_page(viewport={"width": 1440, "height": 900})
+    pg.set_default_timeout(20000)
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.goto(f"http://127.0.0.1:{port}/app")
+    pg.evaluate("k => localStorage.setItem('relay_key', k)", kob)
+    pg.goto(f"http://127.0.0.1:{port}/app#new")
+    pg.reload(wait_until="load")
+    pg.locator('[data-k="new-work-drop"]').wait_for()
+    pg.get_by_role("button", name="File", exact=True).click()
+    pg.get_by_text("Open…", exact=True).first.click()
+    pg.click('[data-k="open-import"]')
+    zone = pg.locator('dialog[open] [data-k="import-drop"]')
+    zone.wait_for()
+    pg.evaluate("""(zip) => { const dt = new DataTransfer();
+      dt.items.add(new File([Uint8Array.from(atob(zip), (ch) => ch.charCodeAt(0))], "work.zip", { type: "application/zip" }));
+      const z = document.querySelector('dialog[open] [data-k="import-drop"]');
+      z.dispatchEvent(new DragEvent("dragover", { dataTransfer: dt, bubbles: true, cancelable: true }));
+      z.dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true })); }""",
+                base64.b64encode(zip_of(project())).decode())
+    assert "work.zip" in pg.locator('dialog[open] [data-k="import-chosen"]').inner_text()       # the sheet has it
+    assert pg.locator('[data-k="new-work-list"] li').count() == 0                               # the New screen doesn't
+    assert not errors, errors

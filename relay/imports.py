@@ -1180,7 +1180,12 @@ class Imports:
                 _, _, data = self.fetch(f"https://api.github.com/repos/{repo}/commits/{quote(name, safe='')}",
                                         accept="application/vnd.github+json", hosts=GH_HOSTS, max_bytes=8 * 2 ** 20)
                 got = str(json.loads(data).get("sha") or "")
-            except (FetchError, ValueError):
+            except FetchError as e:
+                if getattr(e, "code", None) in (403, 429):    # GitHub is rate-limiting: a longer name won't help
+                    raise ImportFailed("GitHub is limiting how often the hub can ask it right now. Try again in a while, "
+                                       "or drop a ZIP of it instead.") from None
+                continue
+            except ValueError:
                 continue
             if re.fullmatch(r"[0-9a-f]{40}", got):
                 sha, rev, path = got, name, rest
@@ -1194,13 +1199,16 @@ class Imports:
             if not rel or not rel.lower().endswith(".ipynb"):
                 raise ImportFailed("That link doesn't name a notebook in the repo. Drop the .ipynb instead.")
             fpath = os.path.join(dest, *rel.split("/"))
-            os.makedirs(os.path.dirname(fpath), exist_ok=True)
             try:
+                os.makedirs(os.path.dirname(fpath), exist_ok=True)
                 with open(fpath, "xb") as f:
                     self.download(f"https://raw.githubusercontent.com/{repo}/{sha}/{quote(rel)}", f, FILE_MAX, hosts=GH_HOSTS)
             except FetchError as e:
                 raise ImportFailed(f"GitHub didn't give that notebook: {e}. In Colab, choose File › Download › "
                                    "Download .ipynb, then drop the file here.") from None
+            except OSError:                               # a folder or file name too long to keep, say
+                raise ImportFailed("That notebook's path can't be kept here (a name in it is too long). In Colab, choose "
+                                   "File › Download › Download .ipynb, then drop the file here.") from None
             src["label"] = f"{src['label']}/{rel}"[:120]
         else:
             self._fetch_github_zip(repo, sha, dest, notes)

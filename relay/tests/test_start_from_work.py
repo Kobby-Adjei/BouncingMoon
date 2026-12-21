@@ -196,3 +196,48 @@ def test_a_branch_with_a_slash_in_its_name_is_found(lab):
     assert o["source"]["commit"] == sha
     r = c.post("/imports/read", headers=H(kobby), json={"url": "github.com/someone/work/blob/a/b/c/d/e/nb.ipynb"})
     assert r.status_code == 400 and "slash in its name" in r.json()["detail"]
+
+
+def test_github_rate_limiting_says_so_and_not_the_slash_hint(lab):
+    c, app, kobby = lab
+    from relay.literature import FetchError
+    github(app, {}, {})
+    plain = app.state.imports.fetch
+
+    def limited(url, **kw):
+        if "/commits/" in url:
+            raise FetchError("rate limited", code=403)
+        return plain(url, **kw)
+    app.state.imports.fetch = limited
+    r = c.post("/imports/read", headers=H(kobby), json={"url": "github.com/someone/work/blob/feature/fast/nb.ipynb"})
+    assert r.status_code == 400 and "limiting" in r.json()["detail"] and "slash" not in r.json()["detail"]
+
+
+def test_a_notebook_path_too_long_to_keep_is_said_plainly(lab):
+    c, app, kobby = lab
+    sha = "ef" * 20
+    long = "n" * 300 + ".ipynb"
+    github(app, {"main": sha}, {f"{sha}/{long}": NB})
+    r = c.post("/imports/read", headers=H(kobby), json={"url": f"github.com/someone/work/blob/main/{long}"})
+    assert r.status_code == 400 and "too long" in r.json()["detail"]
+
+
+def test_a_file_a_task_made_is_not_what_the_person_brought_even_added_again(lab):
+    c, app, kobby = lab
+    lab_id = c.post("/labs", headers=H(kobby), json={"name": "Blind", "question": "Is it hidden?"}).json()["id"]
+    upload(c, kobby, lab_id, "mine.csv", b"x\n1\n")
+    made = upload(c, kobby, lab_id, "from-a-task.csv", b"x\n2\n")
+    mid = made.get("id") or made["file"]["id"]
+    with app.state.store.tx() as db:                       # it was a task's file; the head added it again by hand
+        db.execute("INSERT INTO lab_files(lab,file,by,at,task) VALUES (?,?,?,?,?)", (lab_id, mid, "kobby", 1.0, 7))
+    text = "\n".join(brought_of(app, "kobby", lab_id))
+    assert "mine.csv" in text and "from-a-task.csv" not in text
+
+
+def test_names_count_once_whatever_their_case_in_any_alphabet(lab):
+    c, app, kobby = lab
+    lab_id = c.post("/labs", headers=H(kobby), json={"name": "Case", "question": "Same file?"}).json()["id"]
+    upload(c, kobby, lab_id, "ÄRGER.csv", b"x\n1\n")
+    upload(c, kobby, lab_id, "ärger.csv", b"x\n2\n")
+    lines = brought_of(app, "kobby", lab_id)
+    assert len(lines) == 2 and "ärger.csv" in lines[1]          # one line: the latest

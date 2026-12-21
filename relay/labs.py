@@ -2218,7 +2218,7 @@ class Labs:
         if has("imports"):
             for im in c.execute("SELECT id, source, commit_, draft, hypothesis FROM imports WHERE lab=? AND status='made'"
                                 " ORDER BY made", (lab_id,)).fetchall():
-                names |= {r[0] for r in c.execute("SELECT lower(key) FROM imports, json_each(imports.reading, '$.files_map')"
+                names |= {r[0].lower() for r in c.execute("SELECT key FROM imports, json_each(imports.reading, '$.files_map')"
                                                   " WHERE imports.id=?", (im["id"],))}
                 hid = im["hypothesis"]
                 if not hid and im["draft"]:               # locked from its draft cell: ideas.lock records it there
@@ -2235,16 +2235,21 @@ class Labs:
                     n = s_["saved"] or 0
                     imported.append(f"- script {s_['path']}" + (f" ({s_['file']})" if s_["file"] else "")
                                     + f": {n} saved run{'s' if n != 1 else ''}, cell {s_['id']}")
-        own, rest = [], []
-        # one line per name (its latest version), oldest first; only what people added themselves, not a task's or a run's
-        for f in c.execute("SELECT m.id AS file, m.name, m.size, m.kind, MAX(f.at) AS at FROM lab_files f JOIN media m ON m.id=f.file"
+        own, rest, seen = [], [], set()
+        # one line per name (its latest version), oldest first; only what people added themselves. A file a task or a run
+        # made is never one of them, even added again by a person (in a blind step, the others' work waits until it ends)
+        for f in c.execute("SELECT m.id AS file, m.name, m.size, m.kind FROM lab_files f JOIN media m ON m.id=f.file"
                            " JOIN agents a ON a.handle=f.by AND a.role='human' WHERE f.lab=? AND f.task IS NULL AND f.run IS NULL"
-                           " AND m.revoked IS NULL GROUP BY lower(COALESCE(m.name, m.id)) ORDER BY at", (lab_id,)):
-            if f["file"] in scripts:
-                continue
+                           " AND m.revoked IS NULL AND f.file NOT IN (SELECT file FROM lab_files WHERE lab=? AND"
+                           " (task IS NOT NULL OR run IS NOT NULL)) ORDER BY f.at DESC, f.id DESC", (lab_id, lab_id)).fetchall():
             name = f["name"] or f["file"]
+            if f["file"] in scripts or name.lower() in seen:   # (Python's lower, not SQLite's ASCII-only one)
+                continue
+            seen.add(name.lower())
             kind = os.path.splitext(name)[1].lstrip(".").lower()[:10] or f["kind"] or "file"
             (rest if name.lower() in names else own).append(f"- {f['file']} {name}, {size_words(f['size'])}, {kind}")
+        own.reverse()
+        rest.reverse()
         items += own + imported + rest
         if not items:
             return []
