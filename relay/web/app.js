@@ -4441,6 +4441,8 @@ function needWords(c, held) {
   if (q) return q.to === ME.handle ? ["Needs you", q.went_ahead ? "your answer, below. It went ahead without it." : "your answer, below. It waits for it."] : ["Waiting", `on ${nm(q.to)}'s answer.`];
   return ["Needs you", c.narration.outcome || ""];
 }
+// who gave a task, when it isn't the hub or the agent itself: the task's words are theirs
+const giverOf = (c) => c.kind === "task" && c.giver && c.giver !== c.by && c.giver !== "relay" && !c.chore ? c.giver : null;
 function sayBlock(c, side, held) {
   const n = c.narration, st = c.status === "stopped" ? "stopped" : n.state;
   let [word, out] = [STATE_SAY[st], n.outcome || ""];
@@ -4449,12 +4451,17 @@ function sayBlock(c, side, held) {
   if (st === "stopped") [word, out] = ["", stoppedWords(c)];
   const shown = (st === "fail" || st === "paused") && FAIL_WORD.test(out) || st === "ok" || st === "work" || st === "plain" ? null : word;   // a word the line doesn't already say
   const avCls = "sm" + (c.status === "working" ? " busy" : c.status === "stuck" && !c.on_run ? (c.narration && c.narration.state === "need" ? " need" : " stuck") : "");
-  return h("div", { class: `say ${side ? "other" : "lead"}` },
-    h("p", { class: "sayline" }, avatar(c.by, avCls), side ? h("b", { class: "sayby", text: nm(c.by) }) : h("span", { class: "vh", text: nm(c.by) + ": " }),
+  // a task's first line is its giver's words (a person's ask, or the line an agent said as it handed the task on): the
+  // giver's face leads it, and the agent's face leads its answer under it, so your words never read as the agent's
+  const speaker = n.intent_given ? n.intent_by || c.by : giverOf(c);
+  const asker = c.helpers && c.helpers.length || !speaker || speaker === c.by || speaker === "relay" ? null : speaker;
+  const answerer = asker ? [avatar(c.by, avCls), side ? h("b", { class: "sayby", text: nm(c.by) }) : h("span", { class: "vh", text: nm(c.by) + ": " })] : [];
+  return h("div", { class: `say ${side ? "other" : "lead"}${asker ? " handed" : ""}` },
+    h("p", { class: "sayline" }, avatar(asker || c.by, asker ? "sm" : avCls), side ? h("b", { class: "sayby", text: asker ? nmYou(asker) : nm(c.by) }) : h("span", { class: "vh", text: (asker ? nmYou(asker) : nm(c.by)) + ": " }),
       h("span", { class: "intent" }, ...tidy(c.helpers && c.helpers.length ? chasing(c) : n.intent || ""))),
-    st === "work" && !out ? h("p", { class: "outcome s-work keepline" }, h("span", { class: "keepon", text: `${nm(c.by)} is working on it · ${KEEP_GOING}` })) : null,
+    st === "work" && !out ? h("p", { class: "outcome s-work keepline" }, ...answerer, h("span", { class: "keepon", text: `${nm(c.by)} is working on it · ${KEEP_GOING}` })) : null,
     out || shown ? h("p", { class: "outcome s-" + st + (/^Held:/.test(out) ? " held" : "") },     // held while stopped: grey
-      st !== "ok" && st !== "plain" ? sayMark(st) : null,
+      ...answerer, st !== "ok" && st !== "plain" ? sayMark(st) : null,
       h("span", null, h("span", { class: "vh", text: !shown && word ? word + ": " : "" }),
         shown ? h("b", { class: "sword", text: word + (out ? (st === "need" && word === "Waiting" ? " " : ": ") : "") }) : null,
         ...(() => { const m = /^(Failed|Paused|Stopped|Stuck|Held):\s*/.exec(out);           // its own first word, in the state's colour
@@ -4735,7 +4742,7 @@ function taskCell(c, n) {
   const waits = yours ? null : c.status === "waiting" ? (c.reach === "asks" ? `${nm(c.by)} picks this up when you open its app and ask it to check BouncingMoon.` : hosted ? "Waiting to start." : `Waiting for ${nm(c.by)}.`) : null;
   const checks = c.status === "done" ? taskChecks(c) : [];
   return cell(c.id, { cls: x ? "" : "gap", run, n, mark },
-    cmdBox(c.by, x ? [kw("test:"), ` ${iname(x)}`, "\n"] : null, ...tidy(what)), more,
+    cmdBox((narrates(c) && giverOf(c)) || c.by, x ? [kw("test:"), ` ${iname(x)}`, "\n"] : null, ...tidy(what)), more,     // the ask, under its giver's name (an agent's own cell says who does it above)
     c.status === "working" ? (c.asking ? h("div", { class: "live", role: "status" }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }), h("span", { text: `Waiting for ${c.asking.to === ME.handle ? "your" : nm(c.asking.to) + "'s"} answer` }))
       : going(`${nm(c.by)} ${c.quiet ? "has been quiet for a while" : c.doing ? `is on it: ${c.doing}` : "is working on it"}`)) : null,
     c.status === "working" && c.progress && !c.asking ? h("pre", { class: "out wrap dim", text: c.progress }) : null,

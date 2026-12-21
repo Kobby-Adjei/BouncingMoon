@@ -1178,6 +1178,10 @@ time.since { font-size: 13.5px; color: var(--ink2); white-space: nowrap; font-va
 .outcome { margin: 4px 0 0; padding-left: 30px; font: 400 18px/1.45 var(--serif); color: var(--ink); max-width: 72ch; }
 .outcome.s-need, .outcome.s-fail, .outcome.s-work, .outcome.s-paused, .outcome.s-stopped, .outcome.held { display: flex; align-items: flex-start; gap: 6px; font: 400 15px/1.5 var(--sans); }
 .cell.broken .outcome { display: block; padding-left: 12px; }
+/* a task someone gave: their face leads their words, and the agent's face leads its answer, in the space the words were indented by */
+.say.handed > .outcome { display: flex; align-items: flex-start; gap: 6px; padding-left: 0; }
+.say.handed > .outcome > .av { margin: 1px 2px 0 0; }
+.say.handed > .outcome > .sayby { font: 600 13.5px/1.45 var(--sans); margin-top: 3px; }
 .outcome .sword { font-weight: 600; white-space: nowrap; }
 .outcome.s-need .sword { color: var(--blue); } .outcome.s-fail .sword { color: var(--red); } .outcome.s-paused .sword { color: var(--amber); }
 .smk.paused, .gut .mk.paused, .toc .paused { color: var(--amber); }
