@@ -232,3 +232,34 @@ def test_a_page_older_than_the_hubs_app_loads_the_new_one():
     finally:
         server.should_exit = True
 
+
+
+def test_a_newer_app_waits_while_words_typed_and_not_sent_are_on_the_page():
+    """A comment typed and not sent lives only in the page: the newer app's load waits for it, even with the focus
+    elsewhere. Before, a press anywhere else and the next read loaded the page, and the words went with it."""
+    app, c, kob, lab, plan, so = seed(signed=False)
+    server, port = serve(app)
+    try:
+        with sync_api.sync_playwright() as p:
+            b = chrome(p)
+            ctx, pg, errors = open_nb(b, port, kob, lab)
+            loads = []
+            pg.on("load", lambda: loads.append(time.time()))
+            pg.locator(f"#c-t{plan}").hover()
+            pg.click(f"[data-k='ct-comment-t{plan}']")
+            pg.wait_for_selector("[data-k='cm-new-text']")
+            pg.fill("[data-k='cm-new-text']", "Is this the same setup as the paper's?")
+            pg.evaluate("document.activeElement.blur()")                     # the focus left the box: nothing else holds the load
+
+            def newer(route):
+                r = route.fetch()
+                route.fulfill(response=r, headers={**r.headers, "x-relay-shell": "0123456789abcdef"})
+            pg.route("**/labs/**", newer)
+            c.post(f"/labs/{lab}/tasks", headers=H(kob), json={"to": "my-codex", "what": "Something new, so the page reads again."})
+            pg.wait_for_timeout(4000)
+            assert not loads, "the page waited for the words typed in it"
+            assert pg.input_value("[data-k='cm-new-text']") == "Is this the same setup as the paper's?"
+            assert not errors, errors
+            b.close()
+    finally:
+        server.should_exit = True

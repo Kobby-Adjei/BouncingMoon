@@ -557,6 +557,9 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
             # a finished run a locked test measures that doesn't count yet (proposed before the hub linked such runs): its head counts it
             to_count = ready.to_count(c, r, every_idea) if ready and name == r["head"] and not public else {}
             novelty_seen: dict = {}                          # prior-work answers -> the one cell that shows them
+            # a prior-work cell someone commented on keeps its own place: its threads are anchored to it (comments.py)
+            commented = {t["cell"] for t in c.execute("SELECT DISTINCT cell FROM comment_threads WHERE lab=? AND cell LIKE 'n\\_%' ESCAPE '\\'",
+                                                       (r["id"],))} if has("comment_threads") else set()
             for n, x in enumerate(every_idea, 1):
                 o = hy.out(c, x)
                 test = (o["gates"].get("code") or {}).get("test")
@@ -576,9 +579,13 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                                   "time": max(counted) if counted else x["updated"]})
                 answers = o["novelty"]["answers"]
                 pending = asks.get(o["id"], [])
-                # the same answers (same papers, quotes and verdicts, by the same agents) as an earlier idea's prior-work
-                # cell: one cell, for both. Dec 20: two ideas worded alike drew two identical cells one under the other
-                same = tuple(sorted((a.get("by"), a.get("verdict"), a.get("paper"), a.get("quote")) for a in answers)) if answers and not pending else None
+                # the same answers as an earlier idea's prior-work cell: one cell, for both. Dec 20: two ideas worded alike
+                # drew two identical cells one under the other. The same means all the cell shows: each answer's verdict,
+                # paper, quote and agent, the searches it ran and what the hub saw running them again, and what that adds
+                # up to (a none_found has no paper or quote, so those alone made any two searches that found nothing one)
+                same = (o["novelty"]["state"], o["novelty"]["says"], json.dumps(sorted(
+                    json.dumps({k: v for k, v in a.items() if k not in ("id", "created")}, sort_keys=True, default=str) for a in answers))
+                ) if answers and not pending and f"n_{o['id']}" not in commented else None
                 if same and same in novelty_seen:
                     novelty_seen[same].setdefault("also", []).append(o["id"])
                     continue

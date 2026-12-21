@@ -1809,15 +1809,23 @@ class Tasks:
             hid = linked["id"] if linked else None
         stopped_all = "stop_requested" in x.keys() and x["stop_requested"] == 2     # ended by Stop everything (loop.py)
         own = c.execute("SELECT * FROM lab_tasks WHERE id=?", (x["task"],)).fetchone() if "task" in x.keys() and x["task"] else None
-        if (own and not stopped_all and own["status"] == "waiting" and own["finished"] and own["owner"] == x["proposed_by"] and own["lab"] == lab["id"]
-                and (not hid or own["hypothesis"] == hid) and c.execute("SELECT 1 FROM sqlite_master WHERE name='task_notes'").fetchone()):
-            # the run's own task finished, then went back to its agent (the person answered it: "Approve: run it now") and waits
-            # there: the result is read on that task, not a second one beside it. Dec 20: the person's question stayed open
+        parked = own and c.execute("SELECT 1 FROM task_waits WHERE task=? AND run=?", (own["id"], x["id"])).fetchone()
+        if (own and own["status"] in ("waiting", "working") and (own["finished"] or parked) and own["owner"] == x["proposed_by"]
+                and own["lab"] == lab["id"] and (not hid or own["hypothesis"] == hid)
+                and c.execute("SELECT 1 FROM sqlite_master WHERE name='task_notes'").fetchone()):
+            # the run's own task is still open: it finished, then went back to its agent (the person answered it: "Approve:
+            # run it now"), or it was put aside until this run ends (park). The result is read on that task, not a second
+            # one beside it, whether it waits, is being worked on again (the note reaches the agent before it can finish:
+            # finish), or is held by Stop everything (the note waits with it). Dec 20: the person's question stayed open
             # after the run's answer came in on a new task
             c.execute("INSERT INTO task_notes(task,lab,by,kind,text,at,effect) VALUES (?,?,?,?,?,?,?)",
                       (own["id"], lab["id"], self.hub.SYSTEM, "note", what, self.hub.now(), f"run ended {x['id']}"))
-            c.execute("UPDATE lab_tasks SET turn=?, seen=NULL, unread_wakes=0, touched=? WHERE id=?", (self._turn(c), self.hub.now(), own["id"]))
-            self._woke(own["owner"], own["id"])
+            if own["status"] == "waiting" and not self.run_going(c, own):      # its turn now, as release_readers does
+                c.execute("UPDATE lab_tasks SET turn=?, seen=NULL, unread_wakes=0, touched=? WHERE id=?", (self._turn(c), self.hub.now(), own["id"]))
+                if not own["held"]:                  # held (Stop everything, a hand-off's OK): it goes with its Go
+                    self._woke(own["owner"], own["id"])
+            else:
+                c.execute("UPDATE lab_tasks SET touched=? WHERE id=?", (self.hub.now(), own["id"]))
             return
         try:
             self.give(c, self.hub.SYSTEM, lab["id"], x["proposed_by"], what, run=x["id"], hypothesis=hid, hold="stopped" if stopped_all else None)

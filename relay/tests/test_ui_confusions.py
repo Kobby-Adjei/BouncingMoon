@@ -120,3 +120,91 @@ def test_two_ideas_with_the_same_prior_work_answers_are_one_cell():
     # a different answer on the second idea: its own cell again
     app.state.hypotheses.prior_work("claudebob", hs[1]["id"], "shown", "arXiv:2401.00001v2", QUOTE)
     assert len([x for x in nb(c, kob, lab)["cells"] if x["kind"] == "novelty"]) == 2
+
+
+def test_a_runs_result_goes_to_its_own_open_task_in_every_open_state():
+    """The run's own task, still open when the run ends, gets the result as a note and no second task beside it: sent back
+    and waiting, sent back and being worked on again, sent back and held by Stop everything (not woken), or put aside
+    until the run ends (park). Before, all but the first drew a second reading task."""
+    def setup(sent_back=True):
+        app, c, kob, lab = build()
+        n = c.post(f"/labs/{lab['id']}/tasks", headers=H(kob), json={"to": "claudebob", "what": "have we recorded the before scores?"}).json()["task"]["id"]
+        app.state.tasks.start("claudebob", n)
+        run = app.state.experiments.propose("claudebob", ExperimentIn(lab=lab["id"], title="Before scores", code="print(1)", minutes=5, task=n))["id"]
+        if sent_back:
+            app.state.tasks.finish("claudebob", n, "Not yet. Approve the run and I measure both.", [])
+            assert c.post(f"/tasks/{n}/reply", headers=H(kob), json={"text": "Approve: run it now"}).json()["did"] == "sent_back"
+        woke = []
+        hub = app.state.tasks.hub
+        hub.on_turn = lambda owner, t: woke.append(t)
+        return app, c, kob, lab, n, run, woke
+
+    def end(app, run, status="done", said="finished"):
+        with app.state.store.tx() as db:
+            db.execute("UPDATE experiments SET status=? WHERE id=?", (status, run))
+            app.state.tasks.run_ended(db, db.execute("SELECT * FROM experiments WHERE id=?", (run,)).fetchone(), status, said)
+
+    def landed(app, n, run):
+        with app.state.store.ro() as db:
+            assert not db.execute("SELECT 1 FROM lab_tasks WHERE run=?", (run,)).fetchone(), "no second task beside it"
+            assert db.execute("SELECT 1 FROM task_notes WHERE task=? AND text LIKE 'Your run “Before scores”%'", (n,)).fetchone()
+            return db.execute("SELECT status, held FROM lab_tasks WHERE id=?", (n,)).fetchone()
+
+    # sent back, and its agent is on it again: the note reaches it before it can finish
+    app, c, kob, lab, n, run, woke = setup()
+    app.state.tasks.start("claudebob", n)
+    end(app, run)
+    assert landed(app, n, run)["status"] == "working"
+    import pytest
+    from relay.tasks import TaskError
+    with pytest.raises(TaskError, match="wrote to you"):
+        app.state.tasks.finish("claudebob", n, "Both models measured.", [])
+    # sent back, then Stop everything: the run stops, the note waits with the held task, nobody is woken for it
+    app, c, kob, lab, n, run, woke = setup()
+    assert c.put(f"/labs/{lab['id']}/paused", headers=H(kob), json={"paused": True}).status_code == 200
+    with app.state.store.tx() as db:
+        db.execute("UPDATE experiments SET stop_requested=2 WHERE id=?", (run,))
+    end(app, run, "stopped", "was stopped")
+    t = landed(app, n, run)
+    assert (t["status"], t["held"]) == ("waiting", "stopped") and n not in woke
+    # put aside until the run ends: woken with its result, and only that task
+    app, c, kob, lab, n, run, woke = setup(sent_back=False)
+    with app.state.store.tx() as db:
+        db.execute("UPDATE experiments SET status='running' WHERE id=?", (run,))
+    app.state.tasks.finish("claudebob", n, "", [], wait_for=run)
+    end(app, run)
+    assert landed(app, n, run)["status"] == "waiting" and n in woke
+
+
+def test_prior_work_cells_merge_only_when_all_they_show_is_the_same(monkeypatch):
+    """Two searches that found nothing have no paper or quote: their cells are one only when the searches, and what the hub
+    saw running them again, are the same too. Before, any two none_found answers by one agent were one cell, and the
+    second idea's failed searches were never shown."""
+    from relay.tests.test_prior_work import searches
+    app, c, kob, lab = build()
+    hs = [c.post(f"/labs/{lab['id']}/hypotheses", headers=H(kob), json={"text": t}).json()
+          for t in ("Inserting the coder's layers lowers loss more than random layers.", "Inserting the coder's layers lowers loss versus plain Pythia.")]
+    searches(monkeypatch)
+    app.state.hypotheses.prior_work("claudebob", hs[0]["id"], "none_found", queries=["layer stitching", "model surgery code skill"])
+    searches(monkeypatch, fail=("transplant transformer layers",))            # every source silent for this one
+    app.state.hypotheses.prior_work("claudebob", hs[1]["id"], "none_found", queries=["layer stitching", "transplant transformer layers"])
+    cells = [x for x in nb(c, kob, lab)["cells"] if x["kind"] == "novelty"]
+    assert len(cells) == 2 and not any(x.get("also") for x in cells), cells
+
+
+def test_a_prior_work_cell_with_comments_keeps_its_place():
+    """A comment thread is anchored to a cell id: a prior-work cell with one isn't folded into another idea's cell, or the
+    thread would point at a cell no longer on the page."""
+    from relay.tests.test_prior_work import QUOTE, paper_at
+    app, c, kob, lab = build()
+    paper_at(app)
+    hs = [c.post(f"/labs/{lab['id']}/hypotheses", headers=H(kob), json={"text": t}).json()
+          for t in ("Inserting the coder's layers lowers loss more than random layers.", "Inserting the coder's layers lowers loss versus plain Pythia.")]
+    app.state.hypotheses.prior_work("claudebob", hs[1]["id"], "close", "arXiv:2401.00001v2", QUOTE, ["layer stitching"])
+    r = c.post(f"/labs/{lab['id']}/comments", headers=H(kob), json={"cell": f"n_{hs[1]['id']}", "text": "Is this the same setup as ours?"})
+    assert r.status_code == 200, r.text
+    app.state.hypotheses.prior_work("claudebob", hs[0]["id"], "close", "arXiv:2401.00001v2", QUOTE, ["layer stitching"])
+    book = nb(c, kob, lab)
+    ids = {x["id"] for x in book["cells"] if x["kind"] == "novelty"}
+    assert ids == {f"n_{hs[0]['id']}", f"n_{hs[1]['id']}"}, ids
+    assert all(t["cell"] in {x["id"] for x in book["cells"]} for t in c.get(f"/labs/{lab['id']}/comments", headers=H(kob)).json()["threads"])
