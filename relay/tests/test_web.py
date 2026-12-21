@@ -1834,3 +1834,16 @@ def test_a_quote_opens_where_it_says_it():
     assert "api(\"GET\", `/tasks/${task}/claims`)" in js and '"In source"' in js
     assert "(k.kind === \"source\" || k.kind === \"run\") && k.quote" in js          # quotes from a run's output show too
     assert ".excerpt mark" in html
+
+
+def test_color_hierarchy_keeps_content_above_attribution_and_structure():
+    """Message content gets highest contrast (--ink), agent attribution steps back (--ink2), and structural metadata
+    (cell numbers, timestamps, chore fold lines, empty placeholders, idle Send when Waits on you is up) stays quiet (--ink3)."""
+    _, html = app_files()
+    assert "--ink3:" in html
+    assert ".say.other .sayby { color: var(--ink2);" in html
+    assert ".say.other .intent { color: var(--ink); }" in html
+    assert ".say.handed > .outcome > .sayby { font: 500 13.5px/1.45 var(--sans); color: var(--ink2);" in html
+    assert ".outcome:has(.heldup)" in html
+    assert ".choreline { display: inline-flex; align-items: center; gap: 8px; padding: 2px 0 2px 12px; border: 0; background: none; color: var(--ink3);" in html
+    assert ".askform:has(.askhead .lvneed):has(.askta:placeholder-shown) .askrow .btn.primary" in html
