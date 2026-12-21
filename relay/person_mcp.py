@@ -127,7 +127,7 @@ ACT_TOOLS = [
                     "words. Its answer goes back to the agent as the person's.",
      "inputSchema": _task_arg({"answer": {"type": "string", "description": "One of its options, or a short answer"}}, ("task", "answer"))},
     {"name": "sign_off", "title": "Sign off a step",
-     "description": "Give the head's OK on a step that waits for it, so the notebook moves on to the next step, as OK, go does. "
+     "description": "Give the head's OK on a step that waits for it, so the notebook moves on to the next step, as Sign off does in the app. "
                     "When an idea's locked test is older than the plan, it says so and signs off only with confirm.",
      "inputSchema": {**_lab_arg(), "properties": {**_lab_arg()["properties"], "confirm": {
          "type": "boolean", "description": "Sign off even though an idea's locked test was made before the last plan change"}}}},
@@ -651,7 +651,7 @@ def mount(app, hub) -> None:
         steps = labs.get(me["handle"], lab["id"])["steps"]
         if s["step"] + 1 >= len(steps):
             raise Refused(f"{steps[s['step']]['name']} is the last step: there's no next step to move on to.")
-        from .hypotheses import relock                # as the app's OK, go: the person confirms first
+        from .hypotheses import relock                # as the app's Sign off: the person confirms first
         with store.ro() as c:
             stale = sorted(set(relock(c, c.execute("SELECT * FROM labs WHERE id=?", (lab["id"],)).fetchone()).values()))
         if stale and not args.get("confirm"):

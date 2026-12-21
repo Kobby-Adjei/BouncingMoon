@@ -318,7 +318,8 @@ def prose_out(text) -> str:
 def plan_html(p: dict) -> str:
     """A plan as a short checklist: what we test, the pass rule in one sentence, the steps, the open questions."""
     row = lambda label, v: f"<dt>{esc(label)}</dt><dd>{v}</dd>"
-    lst = lambda xs, cls: f"<ul class='plist {cls}'>" + "".join(f"<li>{inline(x)}</li>" for x in xs) + "</ul>"
+    tag = lambda cls: "ol" if cls == "ticks" else "ul"           # the steps numbered, as in the app
+    lst = lambda xs, cls: f"<{tag(cls)} class='plist {cls}'>" + "".join(f"<li>{inline(x)}</li>" for x in xs) + f"</{tag(cls)}>"
     out = [row("The plan" if p.get("guessed") else "What we test", inline(p["test"])) if p["test"] else "",
            row("Pass rule", inline(p["pass"]) if p["pass"] else "<span class=dim>not said</span>"),
            row("Steps", lst(p["steps"], "ticks")) if p["steps"] else "",
@@ -469,7 +470,7 @@ class Page:
             return link(x["id"], f"{x['label']} “{self.iname(x)}”", x["text"]) if x else None
         if ref.startswith("pw_"):
             x = next((y for y in self.ideas.values() if any(a.get("id") == ref for a in (y.get("novelty") or {}).get("answers") or [])), None)
-            c = x and next((k for k in cells if k["kind"] == "novelty" and k.get("idea") == x["id"]), None)
+            c = x and next((k for k in cells if k["kind"] == "novelty" and x["id"] in (k.get("idea"), *(k.get("also") or []))), None)
             return (link(c["id"], f"the prior-work answer on {x['label']}") if c else esc(f"the prior-work answer on {x['label']}")) if x else None
         if ref.startswith("pa_"):
             c = next((k for k in cells if k["kind"] == "paper" and k["id"] == ref), None)
@@ -857,7 +858,9 @@ class Page:
             checks.append(self.chk("pass" if ran >= 2 else "fail", f"hub ran {ran} search{'' if ran == 1 else 'es'} itself", nv.get("says")))
         if len({a["by"] for a in ans}) > 1:
             checks.append(f"<span>{self.m('pass')} {len({a['by'] for a in ans})} agents searched separately</span>")
-        body = (self.cmd_box(c["by"], f"{self.kw('shown before?')} {esc(self.iname(x))}") + searches
+        also = [self.ideas[i] for i in c.get("also") or [] if i in self.ideas]      # ideas with these same answers (notebook.py)
+        body = (self.cmd_box(c["by"], f"{self.kw('shown before?')} {esc(self.iname(x))}" + (f"<span class=c>   ×{len(also) + 1}</span>" if also else ""))
+                + (f"<p class=dim>The same answers for: {', '.join(esc('“' + self.iname(y) + '”') for y in also)}</p>" if also else "") + searches
                 + (f"<div class=outp><p><b>{esc(lead)}</b></p>{quotes}</div>" if ans else "") + pending
                 + (f"<div class=checks>{''.join(checks)}</div>" if checks else ""))
         return self.cell(c["id"], body, "gap", n, self.star() if c.get("pending") else self.tick())
@@ -1535,6 +1538,8 @@ def run_charts_html(c: dict) -> str:
 def show_block(b: dict, page=None) -> str:
     t = b["type"]
     title = lambda x: f"<p class=sb-title>{esc(x)}</p>" if x else ""
+    if t == "checklist" and not any(i["done"] for i in b["items"]):     # a plan's steps: numbered, never empty boxes (app.js)
+        return ("<div class='sb sb-checklist steps'>" + title(b.get("title")) + "<ol>" + "".join(f"<li>{esc(i['text'])}</li>" for i in b["items"]) + "</ol></div>")
     if t == "checklist":
         return ("<div class='sb sb-checklist'>" + title(b.get("title")) + "<ul>" + "".join(
             f"<li class='{'done' if i['done'] else ''}'><span class=sb-box aria-hidden=true>{'✓' if i['done'] else ''}</span>"

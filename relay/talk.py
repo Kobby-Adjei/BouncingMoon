@@ -594,7 +594,7 @@ class Talk:
             lab = hub.labs.find(c, me, r["lab"])
             self._seen_by(c, me, r, lab)
             if r["kind"] == "signoff":
-                raise TalkError("A sign-off is yours to give: press OK, go on it, or reply on the lead's work.")
+                raise TalkError("A sign-off is yours to give: press Sign off on it, or reply on the lead's work.")
             rerouted = None if to or ask is not None else self._reroute(c, me, r, lab, text)
             if rerouted:
                 return rerouted
