@@ -34,7 +34,11 @@ jobs:
       - name: Python packages
         run: |
           pip install fastapi==0.164.0 uvicorn==0.54.0 cryptography==50.0.1 anthropic==2.14.0 openai==3.60.0 modal==1.6.4 detect-secrets==1.5.0 nbformat==5.10.4
-          pip install pytest==8.3.5 pytest-xdist==3.9.0 httpx==0.28.1 requests==2.34.2 hypothesis==6.173.0 mcp==2.4.0 httpx2==2.18.1 PyJWT==2.15.1 playwright==1.54.0 numpy==2.3.1 pillow==12.1.0 fpdf2==2.8.7
+          pip install pytest==8.3.5 pytest-xdist==3.9.0 httpx==0.28.1 requests==2.34.2 hypothesis==6.173.0 mcp==2.4.0 httpx2==2.18.1 PyJWT==2.15.1 playwright==1.54.0 numpy==2.3.1 pillow==12.1.0 fpdf2==2.8.7 nbclient==0.10.2 ipykernel==6.29.5
+
+      # The runner tests run an experiment inside this image too; they skip unless it's already pulled.
+      - name: Container image
+        run: docker pull python:3.12-slim
 
       # The browser tests drive the Chrome already on GitHub's machine.
       - name: Check Chrome
@@ -42,5 +46,5 @@ jobs:
 
       - name: Tests
         run: >
-          python -m pytest relay/tests -q -p no:cacheprovider -n 4
+          python -m pytest relay/tests -q -rs -p no:cacheprovider -n 4
           --deselect relay/tests/test_oauth.py::test_the_official_mcp_client_connects_through_oauth
