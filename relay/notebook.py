@@ -274,6 +274,8 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
         c.execute("BEGIN")                               # one snapshot: tasks, runs and verdicts agree with each other
         r = hub.labs.find(c, name, lab_id)
         lab = hub.labs.out(c, r, name)
+        cm = getattr(hub, "comments", None)
+        comments = cm.summary(c, r["id"]) if cm and not public else None      # in this snapshot: no connection of its own
         # trim fields the notebook never reads (and runtime.last_seen, a clock that would redraw an idle notebook)
         for m in lab.get("members") or ():
             m.pop("task_time", None)
@@ -698,6 +700,8 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
     if fo and not public:                            # an agent of yours asks to open a web page (fetchok.py): yours to answer
         with hub.store.ro() as c:
             out["fetch_asks"] = fo.open_for(c, name, lab["id"])
+    if comments is not None:                         # the comments are their own read (comments.py): when to read them again
+        out["comments"] = comments
     out["plan"] = narrate.plan(out)                  # the steps, with where the work stands in this one (narrate.py)
     out["blocked"] = narrate.blocked(out, head=lab["head"] == name and not public)  # held at a limit: the way out, worked out from real numbers
     tick("narrate")
@@ -1113,7 +1117,7 @@ def parts(app):
     from types import SimpleNamespace
     s = app.state
     return SimpleNamespace(store=s.store, labs=s.labs, tasks=s.tasks, drafts=getattr(s, "ideas", None), **{k: getattr(s, k, None) for k in (
-        "hypotheses", "provenance", "experiments", "nights", "papers", "cells", "talk", "show", "datachecks", "narration", "fetchok", "imports", "chain")})
+        "hypotheses", "provenance", "experiments", "nights", "papers", "cells", "talk", "show", "datachecks", "narration", "fetchok", "imports", "chain", "comments")})
 
 
 def mount(app, auth) -> None:

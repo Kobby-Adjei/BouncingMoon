@@ -2025,6 +2025,9 @@ class Tasks:
         if chain:                                     # the question chain follows, and on autopilot goes on first (chain.py):
                                                       # the step isn't wrapped up while the chain has work open
             chain.after(c, r)
+        cm = getattr(self.hub, "comments", None)
+        if cm:                                        # a comment thread waiting on it: its result is the agent's reply there
+            cm.on_finished(c, r)
         hook = getattr(self.hub, "on_finished", None)
         if hook and r["kind"] != "signoff":
             hook(c, r)
