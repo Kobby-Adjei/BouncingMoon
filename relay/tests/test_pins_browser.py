@@ -146,6 +146,22 @@ def test_pin_from_the_menu_and_find_it_in_the_contents_another_device_and_cmdk(s
     assert 0 <= side[0] < 200 and side[1] > 400 and 0 <= side[2] < 300                  # stuck in view, not scrolled away
     pg2.keyboard.press("Enter")
     until(pg2, f"(() => {{ const r = document.getElementById('c-{cell}').getBoundingClientRect(); return r.top >= 0 && r.top < innerHeight; }})()")
+    # a sheet (any modal dialog) on a scrolled page holds the page still and leaves the sidebar in place too
+    pg2.mouse.move(800, 400)
+    for _ in range(40):                                                          # the jump holds its cell until you scroll yourself
+        pg2.mouse.wheel(0, 1500)
+        pg2.wait_for_timeout(250)
+        if pg2.evaluate("scrollY") > 500:
+            break
+    pg2.wait_for_timeout(300)
+    y = pg2.evaluate("scrollY")
+    assert y > 500, y                                                            # a scrolled page
+    pg2.evaluate("(() => { const d = document.createElement('dialog'); d.id = 'probe'; d.textContent = 'A sheet'; document.body.append(d); d.showModal(); })()")
+    pg2.wait_for_timeout(200)
+    side = pg2.eval_on_selector(".side .panel", "e => { const r = e.getBoundingClientRect(); return [r.top, r.bottom]; }")
+    assert 0 <= side[0] < 200 and side[1] > 400, side
+    assert pg2.evaluate("getComputedStyle(document.documentElement).overflow") == "hidden" and pg2.evaluate("scrollY") == y
+    pg2.evaluate("document.getElementById('probe').close()")
     ctx2.close()
     assert not errors and not errors2, errors + errors2
     ctx.close()
@@ -157,6 +173,8 @@ def test_fifteen_pins_scroll_in_place_and_a_pins_menu_unpins(served):
     for n in notes[:15]:
         c.put(f"/labs/{lab}/pins/{n}", headers=H(kob))
     c.put(f"/labs/{lab}/pins/tx_gone000000", headers=H(kob))                  # a pin on no cell: not listed
+    c.post(f"/labs/{lab}/hidden", headers=H(kob), json={"cell": notes[15]})
+    c.put(f"/labs/{lab}/pins/{notes[15]}", headers=H(kob))                    # a pin on a cell hidden from the view: not listed
     ctx, pg, errors = opened(b, port, kob, lab)
     pg.wait_for_selector("[data-k='toc-pins'] .pinrow")
     assert pg.locator("[data-k='toc-pins'] .pinrow").count() == 15
@@ -168,6 +186,15 @@ def test_fifteen_pins_scroll_in_place_and_a_pins_menu_unpins(served):
                  step: document.querySelector("[data-k='toc-step-0'] > summary").getBoundingClientRect().bottom }; })()""")
     assert fit["scrolls"] and fit["max"] <= 240 and fit["whole"]              # scrolls in place, ends on a whole row
     assert fit["step"] < 900                                                   # the steps stay on screen
+    # ⌘K with nothing typed: a few pins, then the rest of the notebook; "pinned" lists them all
+    pg.keyboard.press("Control+k")
+    pg.wait_for_selector("#cmdlist .cmdgrp")
+    groups = pg.eval_on_selector_all("#cmdlist .cmdgrp", "gs => gs.map((g) => g.textContent)")
+    shown = pg.evaluate("[...document.querySelectorAll('#cmdlist > *')].reduce((a, e) => (e.classList.contains('cmdgrp') ? a.g = e.textContent : a.g === 'Pinned' && (a.n += 1), a), { g: '', n: 0 }).n")
+    assert groups[0] == "Pinned" and len(groups) > 1 and shown == 8, (groups, shown)
+    pg.keyboard.type("pinned")
+    until(pg, "document.querySelectorAll('#cmdlist [role=option]').length === 15")
+    pg.keyboard.press("Escape")
     # a pin's ⋯: Unpin and Unpin all, inside the sidebar's edges
     row = pg.locator("[data-k='toc-pins'] .pinrow").nth(1)
     row.hover()
@@ -182,17 +209,18 @@ def test_fifteen_pins_scroll_in_place_and_a_pins_menu_unpins(served):
         if notes[1] not in pins(c, kob, lab):
             break
         time.sleep(0.1)
-    assert notes[1] not in pins(c, kob, lab) and len(pins(c, kob, lab)) == 15        # the one on no cell is still kept, unshown
+    assert notes[1] not in pins(c, kob, lab) and len(pins(c, kob, lab)) == 16        # the two not listed are still kept
     row = pg.locator("[data-k='toc-pins'] .pinrow").first
     row.hover()
     row.locator("button").click()
     item(pg, "Unpin all").click()
     until(pg, "!document.querySelector(\"[data-k='toc-pins']\")")
+    kept = sorted(["tx_gone000000", notes[15]])                               # Unpin all takes the pins it lists, no more
     for _ in range(100):                                                         # shown at once, saved just behind
-        if pins(c, kob, lab) == []:
+        if sorted(pins(c, kob, lab)) == kept:
             break
         time.sleep(0.1)
-    assert pins(c, kob, lab) == [] and pg.locator(".pinmk").count() == 0
+    assert sorted(pins(c, kob, lab)) == kept and pg.locator(".pinmk").count() == 0
     assert not errors, errors
     ctx.close()
 

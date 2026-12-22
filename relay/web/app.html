@@ -146,9 +146,10 @@ label.check:has(input:disabled) { cursor: default; }
 .sheetlist .lbo .tick { padding-top: 0; }
 .lbscrim { position: fixed; inset: 0; z-index: 39; background: rgba(31, 35, 40, .32); touch-action: none; }
 /* while the sheet is open the page under it stays still */
-html.lbopen, html.lbopen body { overflow: hidden; overscroll-behavior: none; }
+html.lbopen { overflow: hidden; overscroll-behavior: none; } html.lbopen body { overflow: clip; }
 /* Anything that covers the page (a modal sheet, the report reader, the full-screen compare) holds the page still beneath it. */
-html:has(dialog:modal), html:has(dialog:modal) body, html:has(.reader), html:has(.reader) body { overflow: hidden; overscroll-behavior: none; }
+/* the page holds still under a sheet; body is clipped, never made a scroll box of its own (that unstuck the sidebar and left it blank) */
+html:has(dialog:modal), html:has(.reader) { overflow: hidden; overscroll-behavior: none; } html:has(dialog:modal) body, html:has(.reader) body { overflow: clip; }
 dialog.sheet, .reader, .menu, #cmdlist { overscroll-behavior: contain; }
 /* high contrast (forced colours): the highlighted row keeps a visible mark, in the system's own colours */
 @media (forced-colors: active) {
@@ -1774,7 +1775,7 @@ table.t.newteam td { vertical-align: middle; }
   .box.by pre { padding-right: 12px; padding-top: 32px; }
   .viewer { max-width: none; border-left: 0; border-top: 1px solid var(--line); position: static; height: auto; overflow: visible; }
   .viewer .vhead { top: 0; position: static; }
-  html:has(.viewer.cmpv), html:has(.viewer.cmpv) body { overflow: hidden; overscroll-behavior: none; }
+  html:has(.viewer.cmpv) { overflow: hidden; overscroll-behavior: none; } html:has(.viewer.cmpv) body { overflow: clip; }
   .viewer.cmpv { overscroll-behavior: contain; }
   .viewer.cmpv { position: fixed; inset: 0; z-index: 30; display: block; max-width: none; height: 100vh; height: 100dvh; overflow-y: auto; border: 0; background: var(--bg); }   /* two runs compared: a full-screen sheet */
   .viewer.cmpv .vhead { position: sticky; top: 0; }
@@ -2148,7 +2149,7 @@ tr.fbnew td { font-weight: 600; }
   html.kbopen .askbar { bottom: var(--kb, 0px); }
   .nb { padding-bottom: calc(var(--askh, 120px) + 84px); }
   .phscrim { display: block; position: fixed; inset: 0; z-index: 24; background: rgba(15, 17, 20, .38); touch-action: none; }
-  html:has(.phscrim), html:has(.phscrim) body { overflow: hidden; overscroll-behavior: none; }
+  html:has(.phscrim) { overflow: hidden; overscroll-behavior: none; } html:has(.phscrim) body { overflow: clip; }
   html:has(.phscrim) .phdock { z-index: 26; }      /* the dock stays on top: switch panels, or tap again to shut */
   .side:not(.shut) .panel { position: fixed; left: 0; right: 0; bottom: calc(51px + max(4px, env(safe-area-inset-bottom)) - 4px); top: auto; z-index: 25; max-height: calc(76vh - 51px);
     border: 0; border-top: 1px solid var(--edge); border-radius: 16px 16px 0 0; background: var(--bg); box-shadow: var(--shadow);

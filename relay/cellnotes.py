@@ -17,6 +17,7 @@ to any device they sign in on. Deleting a text cell drops every pin on it (cells
     GET    /labs/{id}/pins                  {pins: [cell, ...]}   the caller's, oldest first
     PUT    /labs/{id}/pins/{cell}           pins it (pinning twice is one pin)
     DELETE /labs/{id}/pins/{cell}           unpins it
+    POST   /labs/{id}/pins/unpin            {cells: [...]}   unpins those (the app's Unpin all: the pins it lists, no more)
     DELETE /labs/{id}/pins                  unpins all of the caller's pins in the notebook
 """
 from __future__ import annotations
@@ -44,6 +45,10 @@ CELL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$")
 class NoteIn(BaseModel):
     text: str = Field(max_length=TEXT_MAX * 2)      # cut and checked below, so the answer says why
     kind: Optional[str] = Field(default=None, max_length=24)
+
+
+class UnpinIn(BaseModel):
+    cells: list[str] = Field(max_length=PINS_MAX)
 
 
 class CellNotes:
@@ -122,6 +127,14 @@ class CellNotes:
                 c.execute("INSERT INTO cell_pins(person,lab,cell,created) VALUES (?,?,?,?)", (me["handle"], lab["id"], cell, self.hub.now()))
             return {"cell": cell, "pinned": on}
 
+    def unpin(self, me: dict, lab_ref, cells: list) -> dict:
+        if any(not CELL_RE.match(x or "") for x in cells):
+            raise HTTPException(400, "That isn't a cell of the notebook.")
+        with self.hub.store.tx() as c:
+            lab = self._lab(c, me, lab_ref)
+            n = sum(c.execute("DELETE FROM cell_pins WHERE person=? AND lab=? AND cell=?", (me["handle"], lab["id"], x)).rowcount for x in set(cells))
+            return {"unpinned": n}
+
     def unpin_all(self, me: dict, lab_ref) -> dict:
         with self.hub.store.tx() as c:
             lab = self._lab(c, me, lab_ref)
@@ -165,6 +178,11 @@ def mount(app, auth, notes: CellNotes) -> None:
     def delete_pin(lab_id: str, cell: str, response: Response, me: dict = Depends(auth)):
         response.headers["Cache-Control"] = "private, no-store"
         return notes.pin(me, lab_id, cell, False)
+
+    @app.post("/labs/{lab_id}/pins/unpin")
+    def unpin_some(lab_id: str, body: UnpinIn, response: Response, me: dict = Depends(auth)):
+        response.headers["Cache-Control"] = "private, no-store"
+        return notes.unpin(me, lab_id, body.cells)
 
     @app.delete("/labs/{lab_id}/pins")
     def delete_pins(lab_id: str, response: Response, me: dict = Depends(auth)):

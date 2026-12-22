@@ -60,6 +60,13 @@ def test_a_person_pins_unpins_and_unpins_all(hub):
     assert c.delete(f"/labs/{lid}/pins", headers=H(kob)).json() == {"unpinned": 2}
     assert pins(c, kob, lab).json() == {"pins": []}
     assert c.put(f"/labs/{lid}/pins/bad%20cell!", headers=H(kob)).status_code == 400
+    # the app's Unpin all sends the pins it lists; one on a cell hidden from the view stays
+    for x in (cell, note, "hidden1"):
+        c.put(f"/labs/{lid}/pins/{x}", headers=H(kob))
+    assert c.post(f"/labs/{lid}/pins/unpin", headers=H(kob), json={"cells": [cell, note, note]}).json() == {"unpinned": 2}
+    assert pins(c, kob, lab).json() == {"pins": ["hidden1"]}
+    assert c.post(f"/labs/{lid}/pins/unpin", headers=H(kob), json={"cells": ["bad cell!"]}).status_code == 400
+    assert c.post(f"/labs/{lid}/pins/unpin", headers=H(bot), json={"cells": ["hidden1"]}).status_code == 403
 
 
 def test_pins_are_capped(hub):
@@ -175,3 +182,37 @@ def test_the_table_is_added_safely_to_an_existing_hub(tmp_path):
     app2 = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False, hosted_workers=False)
     with app2.state.store.ro() as cx:
         assert cx.execute("SELECT COUNT(*) FROM cell_pins").fetchone()[0] == 0
+
+
+@pytest.mark.skipif(not __import__("shutil").which("node"), reason="needs node")
+def test_listing_pins_is_one_pass_over_a_big_notebook(tmp_path):
+    """The app's pin code, run in node on a 4,000-cell notebook: a cell's key is worked out once per notebook read, so
+    listing the pins and asking each cell whether it's pinned stays linear (it was a lookup per cell, 113 ms a draw)."""
+    import subprocess
+    js = (RELAY / "web" / "app.js").read_text(encoding="utf8")
+    code = js[js.index("const PINS = { lab: null"):js.index("// what a pin is called")]
+    script = tmp_path / "pins.js"
+    script.write_text("""
+let chainCalls = 0, LAB = "lab1";
+const document = { addEventListener() {}, visibilityState: "visible" };
+const isPerson = () => true, api = async () => ({}), enc = (x) => x, draw = () => {}, toast = () => {}, pnotable = () => true;
+const chainOf = (b) => { chainCalls++; return [b, ...(b.versions || [])].sort((a, z) => (a.version || 0) - (z.version || 0)); };
+const chainKey = (b) => chainOf(b)[0].id;
+const cells = [];
+for (let i = 0; i < 4000; i++) cells.push(i % 10 ? { id: "c" + i, kind: "note" } : { id: "r" + i, kind: "run", version: 2, versions: [{ id: "r" + i + "v1", version: 1 }] });
+const NB = { cells };
+""" + code + """
+PINS.lab = LAB; PINS.ok = true;
+pinsAre(["c1", "c2", "r10v1", "c3999", "gone"]);
+const t0 = Date.now();
+let listed, marked = 0;
+for (let draw = 0; draw < 20; draw++) { listed = livePins(); marked = cells.filter((c) => isPinned(c)).length; }
+console.log(JSON.stringify({ listed: listed.map((c) => c.id), marked, chainCalls, ms: Date.now() - t0,
+  empty: (pinsAre([]), livePins().length), noneMarked: cells.filter((c) => isPinned(c)).length }));
+""")
+    out = subprocess.run(["node", str(script)], capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    got = json.loads(out.stdout)
+    assert got["listed"] == ["c1", "c2", "r10", "c3999"] and got["marked"] == 4      # a version's pin is its code cell's
+    assert got["chainCalls"] <= 400                     # once per code cell for the whole notebook read, not per cell per draw
+    assert got["ms"] < 1000 and got["empty"] == 0 and got["noneMarked"] == 0

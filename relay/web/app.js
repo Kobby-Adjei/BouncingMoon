@@ -5655,33 +5655,50 @@ function pnoteLine(c, el) {
 // ---- pins: a cell you want to find again. Yours alone, like a private note (cellnotes.py): never sent to an agent, a
 // shared page, a report or an export, and on any device you sign in on. One word for it (Pin), in the cell's ⋯; the cell
 // carries a pin in its gutter; the contents list your pins first; ⌘K finds them. One read per notebook, after it opens.
-const PINS = { lab: null, ids: [], rev: 0, gen: 0, ok: false };      // gen: a read or save that outlives a sign-out or a notebook change is dropped
-const pinsReset = () => { PINS.lab = null; PINS.ids = []; PINS.rev++; PINS.gen++; PINS.ok = false; };
+const PINS = { lab: null, ids: [], set: new Set(), rev: 0, gen: 0, ok: false, keys: { of: null, map: null } };      // gen: a read or save that outlives a sign-out or a notebook change is dropped
+const pinsAre = (ids) => { PINS.ids = ids; PINS.set = new Set(ids); PINS.rev++; };
+const pinsReset = () => { PINS.lab = null; pinsAre([]); PINS.gen++; PINS.ok = false; };
 async function loadPins(id) {
   if (!isPerson() || !NB || !NB.me || !NB.me.member || PINS.lab === id) return;
-  PINS.lab = id; const gen = PINS.gen;
+  PINS.lab = id; const gen = PINS.gen, first = !PINS.ok;
   try {
-    const got = await api("GET", `/labs/${enc(id)}/pins`);
+    const got = await api("GET", `/labs/${enc(id)}/pins`), ids = got && Array.isArray(got.pins) ? got.pins : [];
     if (LAB !== id || PINS.gen !== gen) return;
-    PINS.ids = got && Array.isArray(got.pins) ? got.pins : []; PINS.ok = true; PINS.rev++;
-    if (NB) draw({ live: true });                // the ⋯ menus offer Pin from now on
+    const same = !first && ids.join("\n") === PINS.ids.join("\n");
+    PINS.ok = true;
+    if (!same) { pinsAre(ids); if (NB) draw({ live: true }); }      // the ⋯ menus offer Pin from now on
   } catch { if (LAB === id && PINS.gen === gen) PINS.lab = null; }      // the next read of the notebook tries again
 }
-const isPinned = (c) => PINS.lab === LAB && PINS.ids.includes(pkey(c));
-// shown at once, saved behind; a refused save puts it back and says why
+// back to this tab: your pins may have changed in another one, or on another device
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && LAB && PINS.ok && PINS.lab === LAB) { PINS.lab = null; loadPins(LAB); } });
+// a cell's pin key, worked out once per notebook read (a lookup per cell made every draw quadratic): a code cell's
+// versions share one, as they share a note (pkey)
+function pinKey(c) {
+  if (!NB) return c.id;
+  if (PINS.keys.of !== NB.cells) {
+    const m = new Map();
+    for (const b of NB.cells) { const k = b.versions && b.versions.length ? chainKey(b) : b.id; m.set(b.id, k); for (const v of b.versions || []) m.set(v.id, k); }
+    PINS.keys = { of: NB.cells, map: m };
+  }
+  return PINS.keys.map.get(c.id) || c.id;
+}
+const isPinned = (c) => PINS.set.size > 0 && PINS.lab === LAB && PINS.set.has(pinKey(c));
+// shown at once, saved behind; a refused save reads your pins again from the hub (another save may have landed meanwhile)
 async function savePins(ids, call) {
-  const lab = LAB, gen = PINS.gen, was = PINS.ids;
-  PINS.ids = ids; PINS.rev++; draw();
+  const lab = LAB, gen = PINS.gen;
+  pinsAre(ids); draw();
   try { await call(lab); }
-  catch (x) { if (LAB === lab && PINS.gen === gen) { PINS.ids = was; PINS.rev++; draw(); } toast(x.message); }
+  catch (x) { if (LAB === lab && PINS.gen === gen) { PINS.lab = null; loadPins(lab); } toast(x.message); }
 }
 function setPin(c, on) {
-  const id = pkey(c), rest = PINS.ids.filter((x) => x !== id);
+  const id = pinKey(c), rest = PINS.ids.filter((x) => x !== id);
   savePins(on ? [...rest, id] : rest, (lab) => api(on ? "PUT" : "DELETE", `/labs/${enc(lab)}/pins/${enc(id)}`));
 }
-const unpinAll = () => savePins([], (lab) => api("DELETE", `/labs/${enc(lab)}/pins`));
+// Unpin all: the pins listed, no more. A pin on a cell hidden from this view stays.
+const unpinAll = (listed) => { const gone = new Set(listed.map(pinKey));
+  savePins(PINS.ids.filter((x) => !gone.has(x)), (lab) => api("POST", `/labs/${enc(lab)}/pins/unpin`, { cells: [...gone] })); };
 // your pins in the notebook's order. A pin whose cell isn't in this view (hidden, or deleted a moment ago) isn't listed.
-const livePins = () => { if (PINS.lab !== LAB || !PINS.ids.length || !NB) return []; const want = new Set(PINS.ids); return NB.cells.filter((c) => pnotable(c) && want.has(pkey(c))); };
+const livePins = () => PINS.set.size && PINS.lab === LAB && NB ? NB.cells.filter((c) => PINS.set.has(pinKey(c)) && pnotable(c)) : [];
 // what a pin is called: the words the contents would give the cell
 function pinLabel(c) {
   const x = c.idea && idea(c.idea);
@@ -5709,7 +5726,7 @@ function pinsGroup() {
   const row = (c) => h("div", { class: "pinrow" }, anchor(c.id, "l1", pinLabel(c)),
     h("button", { class: "ct", type: "button", "data-k": "pin-more-" + c.id, "aria-haspopup": "menu", "aria-expanded": "false", "aria-label": "More", title: "More",
       onclick: (e) => menu(e.currentTarget, [{ label: "Unpin", run: () => setPin(c, false) },
-        pins.length > 1 ? "-" : null, pins.length > 1 ? { label: "Unpin all", about: String(pins.length), run: unpinAll } : null],
+        pins.length > 1 ? "-" : null, pins.length > 1 ? { label: "Unpin all", about: String(pins.length), run: () => unpinAll(pins) } : null],
         { within: e.currentTarget.closest(".panel") }) }, IC.more()));
   const list = h("div", { class: "pinlist", role: "list" }, ...pins.map(row));
   // past about five rows the list scrolls in place; its height ends on a whole row, so nothing shows cut in half
@@ -10982,6 +10999,7 @@ function openCmd() {
       .map((c, i) => [rank(c), i, c])
       .sort((a, b) => Number(a[2].danger) - Number(b[2].danger) || (w ? a[0] - b[0] : 0) || a[1] - b[1])
       .map((x) => x[2]);
+    if (!w && scope === "All") { let p = 0; hits = hits.filter((c) => c.group !== "Pinned" || ++p <= 8); }     // many pins never push the rest out of an empty search
     let kept = 0; hits = hits.filter((c) => c.group === "Actions" || ++kept <= 60);     // a long notebook never pushes the commands out
     at = 0; opts = [];
     if (!hits.length) { fill(list, h("p", { class: "dim cmdnone", role: "status", text: "Nothing matches that." })); mark(); return; }
