@@ -319,7 +319,13 @@ def test_code_python_cant_read_is_refused_before_anyone_approves(lab):
          '{"cell_type":"code","source":"print(1"}],"metadata":{},"nbformat":4,"nbformat_minor":5}'
     res = tool(c, t["claude"], "run_experiment", {"lab": thread, "title": "Nb", "code": nb, "filename": "a.ipynb"})
     words = res["content"][0]["text"]
-    assert res["isError"] and "code cell 4" in words, words   # magics, %% cells and top-level await read fine
+    assert res["isError"] and "code cell 3" in words and "every code cell" in words, words   # code cells counted alone
+    # Jupyter rewrites IPython's own syntax before Python reads it: none of it is refused (review of #324)
+    import json
+    for cell in ("files = !ls", "t = %timeit -o f()", "for p in pkgs:\n    !pip install {p}", "msg = ('%s items'\n       % n)",
+                 'css = """\nbody\n!important"""', "np.mean?", "    x = 1\n    y = 2", "s = 'a\u2028b'", "\ufeffx = 1"):
+        assert X.syntax_problem(json.dumps({"cells": [{"cell_type": "code", "source": cell}]}), "a.ipynb") is None, cell
+    assert X.syntax_problem("\ufeffprint(1)\n") is None and X.syntax_problem("return 1\n")
     assert X.syntax_problem("print(1)\n") is None
     assert X.syntax_problem("await f()\n") and X.syntax_problem("x = 1\x00\n")
     assert X.syntax_problem(nb.replace('print(1', 'print(1)'), "a.ipynb") is None

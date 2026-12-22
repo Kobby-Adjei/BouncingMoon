@@ -797,7 +797,7 @@ class Cloud:
             if not m["revoked"]:                           # a file its sharer removed stays out
                 want.append((mid, m["name"] or mid))
         want += [(f["id"], f["name"]) for f in files if f["id"] not in weights and f["id"] not in seen]  # a model's files go in its own folder
-        left = [name for _, name in want[STAGE_FILES:]]
+        left = list(want[STAGE_FILES:])               # (id, name) of each file that stays out
         for mid, name in want[:STAGE_FILES]:
             try:
                 row = hub.files.row(mid)
@@ -810,13 +810,13 @@ class Cloud:
                 try:
                     path = None if big else hub.files.blob(row["artifact"])   # never fetched from R2 only to be left out
                 except files_mod.StoreDown:            # R2 didn't answer: said among the files left out, not dropped
-                    left.append(row["name"] or mid)
+                    left.append((mid, row["name"] or mid))
                     continue
             except Exception:
-                left.append(name)                          # couldn't be read: named among those left out, never dropped silently
+                left.append((mid, name))                         # couldn't be read: named among those left out, never dropped silently
                 continue
             if size is None or size > STAGE_FILE_MAX or total + size > STAGE_MAX:
-                left.append(name)
+                left.append((mid, name))
                 continue
             safe = os.path.basename(str(name)).replace("/", "_")
             if not safe.strip(".") or safe == "models":     # never ".", ".." or the models' folder: those aren't a file's name
@@ -832,7 +832,7 @@ class Cloud:
                         with open(there, "rb") as f:
                             data = f.read()
             except Exception:
-                left.append(name)
+                left.append((mid, name))
                 continue
             box.put(safe, data)
             total += len(data)
@@ -840,10 +840,27 @@ class Cloud:
             staged.append({"media": mid, "name": safe, "sha256": hashlib.sha256(data).hexdigest()})
         state = state if state is not None else {}
         out = staged + self.stage_models(box, lab, code, state, 0)
-        # said in the run's notes, so nobody wonders why a file is missing
-        state["left"] = (f"Left out of data/ ({len(left)} file{'s' if len(left) != 1 else ''}, over {STAGE_FILES} files, "
-                         f"{STAGE_MAX // 2**20} MB in all or {STAGE_FILE_MAX // 2**20} MB each): "
-                         + ", ".join(str(n) for n in left[:8]) + (f" and {len(left) - 8} more" if len(left) > 8 else "") + ".") if left else ""
+        # said in the run's notes, so nobody wonders why a file is missing. A model's own file named as an input isn't
+        # missing when its model went into data/models/ (Dec 22: "Left out" beside the weights the run then loaded), and
+        # when the model didn't go in, the note says how it does: the code names the model, it isn't an input
+        held = state.get("models") or {}
+        of_model = {}
+        if weights and any(mid in weights for mid, _ in left):
+            with hub.store.ro() as c:
+                for repo, mdl in dc.models(c, lab["id"]).items():
+                    for f in mdl["files"]:
+                        of_model[f[0]] = repo
+        from .datasources import model_folder
+        in_models = {mid for mid, _ in left if mid in of_model and (held.get(model_folder(of_model[mid])) or {}).get("complete")}
+        not_named = sorted({of_model[mid] for mid, _ in left if mid in of_model and mid not in in_models})
+        left = [n for mid, n in left if mid not in of_model]
+        state["left"] = ((f"Left out of data/ ({len(left)} file{'s' if len(left) != 1 else ''}, over {STAGE_FILES} files, "
+                          f"{STAGE_MAX // 2**20} MB in all or {STAGE_FILE_MAX // 2**20} MB each): "
+                          + ", ".join(str(n) for n in left[:8]) + (f" and {len(left) - 8} more" if len(left) > 8 else "") + ".")
+                         if left else "") + (("\n" if left else "") + "Not copied: " + "; ".join(
+                             f"{repo}'s files go only into data/models/{model_folder(repo)}/, and only when the code names the "
+                             f"model ('{model_folder(repo)}' or '{repo}'). Naming its files as inputs doesn't bring them"
+                             for repo in not_named) + "." if not_named else "")
         return out
 
     def stage_models(self, box, lab, code: str, state: dict, cell: int) -> list:
