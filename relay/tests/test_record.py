@@ -100,4 +100,4 @@ def test_stops_are_counted_by_reason(board):
                                            "1 failed a check, 1 counted rows for a made-up baseline arm, 1 had clips that didn't say their recording.")
     assert "about 0.2 would still clear that bar" in rec["sentences"]["chance"]
     assert "17 from runs' own output" in rec["sentences"]["refused"] and "rerun" in rec and "reproduced" not in rec
-    assert k["by_agent"] == [{"by": "claude", "refused": 2, "times": 2}]
+    assert k["by_agent"] == [{"by": "claude", "refused": 12, "times": 12}]    # 2 made-up quotes, 5 altered ones, 5 by pointer

@@ -13,7 +13,9 @@ A receipt is one JSON document for one hypothesis, signed with the hub's own Ed2
   hub ran it in the lab's cloud machine and saw its output itself, "runner" when the user's own machine reported it;
 - each counted run's lineage: every version of it back to the first (with the sha256 of each version's code), the run it
   is a variant of (with that run's own chain), and the runs it builds on or checks (lineage.py);
-- each piece of evidence a claim quoted: its sha256, the quote and where it sits, and how the hub checked it;
+- each piece of evidence a claim quoted: its sha256, the quote and where it sits, and how the hub checked it (from gates
+  version 5, the sentences it stands on and quote_rule, the rule its quote was matched under: 5 word for word, 4 the
+  earlier 90% of its words, for a claim made before version 5 in an idea judged again under it);
 - each check: who did it, their company as the hub knows it, their verdict, and what they opened themselves;
 - novelty: whether a prior-work search found it already shown, close, or nothing, with every answer the hub kept (the
   quote and the sha256 of the paper's text it was found in; for "nothing found", the searches and the titles the hub
@@ -203,6 +205,12 @@ def build(c, hid: str, origin: str = "") -> dict:
             ev = c.execute("SELECT * FROM evidence WHERE id=?", (cl["evidence"],)).fetchone() if cl["evidence"] else None
             evidence.append({"task": t["id"], "by": t["owner"], "finding": t["finding"], "claim": cl["text"], "kind": cl["kind"],
                              "status": cl["status"], "quote": cl["quote"], "start": cl["start"], "end": cl["end"],
+                             # gates version 5: the sentences the claim stands on, and the quote is the source's own words.
+                             # quote_rule: the rule its quote was matched under, 5 (exact) or 4 (90% of its words): an idea
+                             # judged again under version 5 keeps claims made before it, and says so
+                             **({"span": cl["span"]} if "span" in cl.keys() and cl["span"] else {}),
+                             **({"quote_rule": 5 if "span" in cl.keys() and cl["span"] else 4}
+                                if cl["kind"] in ("source", "run") and cl["start"] is not None else {}),
                              "evidence": ({"id": ev["id"], "kind": ev["kind"], "ref": ev["ref"], "url": ev["url"], "title": ev["title"],
                                            "sha256": sha(ev["text"] or ""), "retracted": bool(ev["retracted"]),
                                            "abstract_only": bool(ev["abstract_only"])} if ev else None)})
@@ -418,6 +426,10 @@ def main(argv=None) -> int:   # pragma: no cover - a command; verify() is what's
         after = sorted(ref for ref, how in (receipt["counted"].get("how") or {}).items() if how in ("late", "backfill"))
         if after:                                 # receipts from before `how` was kept have none: nothing is said
             print(f"  Linked to the test after they ran (the head's count, an import's reruns, or the one-time backfill): {', '.join(after)}.")
+    older = sum(1 for e in receipt.get("evidence") or [] if e.get("quote_rule") == 4)
+    if older:                                     # receipts from before quote_rule was kept have none: nothing is said
+        print(f"  {older} of its quotes {'was' if older == 1 else 'were'} matched before gates version 5, under the earlier rule "
+              "(90% of a quote's words in order), not word for word.")
     if hub_runs:
         print(f"  Witnessed by the hub: {', '.join(hub_runs)}.")
     if own:

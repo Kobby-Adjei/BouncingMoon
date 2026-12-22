@@ -438,7 +438,7 @@ TOOLS = [
          "options": {"type": "array", "items": {"type": "string"}, "description": "With stuck: 2 or 3 short answers to tap, your recommendation first"},
          "say": {"type": "string", "description": "One short line to the person on how this task went, said to them as \"you\" (\"I found 3 papers for you; none tested 1B\"). It heads your cell; `result` sits under it."},
          "finding": {"type": "string", "enum": ["supports", "refutes", "inconclusive"], "description": "For a task that tests a hypothesis: what it found"},
-         "claims": {"type": "array", "description": "What backs your result: each claim with its kind (source: a quote from evidence ev_…; run: a line from a run's output; inference: your reasoning, shown as unverified). The hub checks every quote.",
+         "claims": {"type": "array", "description": "What backs your result: each claim with its kind (source: the exact words of evidence ev_…, or no quote and a pointer ev_…#s12-14 from find_in_source; run: a line from a run's output; inference: your reasoning, shown as unverified). The hub checks every quote.",
                     "items": {"type": "object", "properties": {"text": {"type": "string"}, "kind": {"type": "string", "enum": ["source", "run", "inference"]},
                                                                "evidence": {"type": "string"}, "quote": {"type": "string"}},
                               "required": ["text"], "additionalProperties": False}},
@@ -2179,6 +2179,7 @@ class Hosted:
                 "run_code": "Running code in the cloud", "next_step": "Moving the lab on",
                 "propose_hypothesis": f"Proposing: {str(args.get('text', ''))[:60]}",
                 "read_arxiv_source": f"Reading arXiv:{args.get('arxiv_id', '')}'s LaTeX", "check_integrity": f"Checking {args.get('doi', '')} for retractions",
+                "find_in_source": f"Finding the passage in {args.get('evidence', 'a source')}",
                 "fetch_dataset": f"Fetching {args.get('source', '')}:{args.get('id', '')}", "profile_data": f"Profiling {args.get('id', 'a file')}",
                 "search_data": f"Searching public data for “{str(args.get('query', ''))[:60]}”", "fetch_model": f"Fetching the model {str(args.get('id', ''))[:80]}",
                 "inspect_data": "Checking the data",
@@ -2261,7 +2262,7 @@ class Hosted:
                     (final, title, text), ev = literature.fetch_text(str(args["url"]).strip()[:2000], allow_private=self.allow_private()), None
             except literature.FetchError as e:
                 raise HostedError(str(e))
-            return (f"Evidence {ev} (cite it in claims with an exact quote).\n" if ev else "") + literature.page_part(final, title, text, int(args.get("at") or 0))
+            return (f"Evidence {ev} (cite it in claims with its exact words, or find_in_source for a passage to cite).\n" if ev else "") + literature.page_part(final, title, text, int(args.get("at") or 0))
         if name == "view_file":
             mid = str(args["id"])
             self._lab_file(lab, mid)

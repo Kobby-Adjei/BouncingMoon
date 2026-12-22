@@ -45,6 +45,7 @@ from fastapi import Depends, HTTPException, Request, Response
 from .tasks import CHORES
 
 WEAK_MAX = 8                 # sentences a paper's cell shows: the flagged ones first
+QUOTE_SHOWN = 600            # characters of a claim's quote a cell shows (a passage runs to 3,000; "In source" shows it all)
 TEXT_MAX = 12_000            # of one result, one output, one piece of code
 OPEN = ("waiting", "working")
 SLOW_READ_MS = 1000          # a notebook read this slow says where its time went, in the hub's log
@@ -435,7 +436,10 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
             for x in claimed.get(t["id"], ()):
                 ev = x["evidence"]
                 claims.append({"id": x["id"], "text": x["text"], "kind": x["kind"], "status": x["status"], "status_words": x["status_words"],
-                               "quote": x["quote"], "checks": [{"by": k["by"], "verdict": k["verdict"]} for k in x["checks"]],
+                               # a passage can run to 3,000 characters: the cell shows its start, "In source" the rest
+                               "quote": x["quote"] if not x["quote"] or len(x["quote"]) <= QUOTE_SHOWN
+                               else x["quote"][:QUOTE_SHOWN].rsplit(" ", 1)[0] + "…",
+                               "checks": [{"by": k["by"], "verdict": k["verdict"]} for k in x["checks"]],
                                "source": {"title": ev["title"], "url": ev["url"], "ref": ev["ref"], "kind": ev["kind"],
                                           "abstract_only": ev["abstract_only"], "retracted": ev["retracted"], "opened": ev["opened"],
                                           "from_lab": ev.get("from_lab"), "from_lab_name": ev.get("from_lab_name")} if ev else None})

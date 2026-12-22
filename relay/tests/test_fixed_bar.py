@@ -26,7 +26,7 @@ def rows(arm, values):
 
 def test_a_bar_test_is_one_arm_against_the_number():
     v = verdict(BAR, rows("matched_swap", [85.1, 86.0, 85.6, 83.0, 88.2]))
-    assert v["state"] == "pass" and v["gates_version"] == 4 and v["test_words"] == "matched_swap above 80 on gap_closed_pct"
+    assert v["state"] == "pass" and v["gates_version"] == 5 and v["test_words"] == "matched_swap above 80 on gap_closed_pct"
     assert v["says"].startswith("matched_swap above 80 on gap_closed_pct: mean 85.58, Δ = +5.5800 gap_closed_pct from the bar of 80")
     assert "one-sided one-sample t against the bar, 5 seeds" in v["says"] and round(v["counted"]["p_win"], 5) == 0.0013   # scipy: 0.0013007
     # just over the bar with a wide spread: could be chance
@@ -95,7 +95,7 @@ def test_a_lab_idea_with_a_bar_shows_and_receipts_it_plainly(board):
     # the receipt carries the bar and verifies offline; a changed bar breaks it
     r = c.get(f"/hypotheses/{h['id']}/receipt", headers=H(kobby)).json()
     key = c.get("/v1/receipt-key").json()["key"]
-    assert r["gates_version"] == 4 and r["test"]["bar"] == 80 and r["test"]["words"] == "new above 80 on gap"
+    assert r["gates_version"] == 5 and r["test"]["bar"] == 80 and r["test"]["words"] == "new above 80 on gap"
     assert RC.verify(r, key) == []
     bad = copy.deepcopy(r)
     bad["test"]["bar"] = 90
@@ -174,7 +174,7 @@ def test_a_receipt_from_gates_version_3_still_verifies(tmp_path):
     assert RC.verify(r, signer.public.hex()) == []
     forged = signer.sign({**body, "test": {**body["test"], "bar": 41.0}})
     assert any("gates version 3 didn't have" in p for p in RC.verify(forged, signer.public.hex()))
-    assert any("this verifier knows versions 3, 4" in p for p in RC.verify(signer.sign({**body, "gates_version": 2}), signer.public.hex()))
+    assert any("this verifier knows versions 3, 4, 5" in p for p in RC.verify(signer.sign({**body, "gates_version": 2}), signer.public.hex()))
     c.close()
 
 

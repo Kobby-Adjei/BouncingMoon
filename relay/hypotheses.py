@@ -8,7 +8,8 @@ ever deleted: a falsified hypothesis stays, with why, so nobody runs the same de
 A hypothesis survives only when the hub's three gates pass, worked out from the record, not from anyone's say-so:
 
 - Evidence gate: a task that tested it finished "supports" with backed claims (verified quotes or run output, see
-  provenance.py), and none of its sources is a retracted paper.
+  provenance.py), and none of its sources is a retracted paper. From gates version 5 a quote must be the source's
+  words exactly (or a pointer to its sentences), and what's kept and shown is the source's own text.
 - Code gate (a declared test: metric, the arm that should win, the baseline, which way is better): every METRIC line
   of that metric recorded after the test was declared, from any task linked to the hypothesis whatever it concluded,
   with the first value for each (arm, seed) standing. Each arm needs at least 3 seeds that differ; the win must clear a
@@ -67,11 +68,15 @@ DECIDED = ("survived", "falsified", "inconclusive")
 FINDINGS = ("supports", "refutes", "inconclusive")
 SEEDS_MIN = 3
 ALPHA = 0.01                 # one-sided, each way: a win or a loss must be this unlikely by chance alone
-GATES_VERSION = 4            # bump when the rules change: stored verdicts are worked out again on start
+GATES_VERSION = 5            # bump when the rules change: stored verdicts are worked out again on start
 # 4: a test may be a fixed bar instead of a baseline arm (bar: one arm's per-seed values against a number, a one-sided
 # one-sample t-test at ALPHA, the same seed rules); a baseline arm named like a bar (bar_80) is never a measured arm.
+# 5: the evidence gate's quotes are exact. A claim cites a source's sentences by pointer (ev_…#s12-14) or quotes it word
+# for word (pieces split by …), once case, spacing, punctuation and what PDFs do to text are evened out; the 90% fuzzy
+# match is gone. Numbers and negation are checked against the whole sentences the quote sits in, and a source claim's
+# numbers must be in those sentences. Claims keep and show the source's own words. The code gate is version 4's.
 # Receipts name their version, and the verifier recomputes each by the rules of its own version (VERIFIABLE).
-VERIFIABLE = (3, 4)
+VERIFIABLE = (3, 4, 5)
 # a baseline that was a made-up arm standing for a fixed number (bar_80, bar-0.8): before version 4 a lab had no other
 # way to say "above 80", and nothing measures such an arm. Rows printed for it are a number someone typed, never a baseline.
 PRETEND_BAR = re.compile(r"(?i)bar(?:[\s_]+|-)?([+-]?\d+(?:\.\d+)?)%?")    # bar_80, bar-0.8, bar_-3 (a sign after the separator)

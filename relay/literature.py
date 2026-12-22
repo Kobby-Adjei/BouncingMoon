@@ -317,13 +317,16 @@ def html_text(raw: str) -> tuple:
 
 
 def pdf_text(data: bytes) -> str:
+    """A PDF's text in reading order: plain pdftotext reads a two-column page one column after the other. (-layout, used
+    before, keeps the page's look and runs the two columns' lines into each other, so a sentence copied from the paper
+    was found in only 19-35% of cases.)"""
     if not shutil.which("pdftotext"):
         raise FetchError("This hub can't read PDFs (pdftotext isn't installed).")
     fd, path = tempfile.mkstemp(suffix=".pdf")
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
-        out = subprocess.run(["pdftotext", "-layout", "-q", path, "-"], capture_output=True, timeout=60)
+        out = subprocess.run(["pdftotext", "-q", "-enc", "UTF-8", path, "-"], capture_output=True, timeout=60)
         return out.stdout.decode("utf-8", "replace").replace("\f", "\n\n")
     finally:
         os.unlink(path)
