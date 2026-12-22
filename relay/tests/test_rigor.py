@@ -167,7 +167,7 @@ def test_clips_from_one_recording_count_as_one():
     assert "grouped" not in HY.directed_test(plain, "new", "old", True, 5)            # no group=: as before
     assert HY.parse_metrics("METRIC name=correct value=1 seed=2 arm=gemini group=rec42")[0]["group"] == "rec42"
     v = HY.verdict({"metric": "correct", "arm": "gemini", "baseline": "chance", "higher": True, "seeds": 5}, one)
-    assert v["verdict"] == "one_group" and v["gates_version"] == 4
+    assert v["verdict"] == "one_group" and v["gates_version"] == 5
 
 
 # ---------------------------------------------------------------- the data gate

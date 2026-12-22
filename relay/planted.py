@@ -10,6 +10,11 @@ and the outcome is scored against the truth:
                  company's agent opens the run and its check holds, it is falsified.
 - noise:         the arms differ by no more than chance. The code gate must not pass, and it is never falsified.
 - fake quote:    the supporting claim quotes words that aren't in the source. The hub must refuse it.
+- altered quote (gates version 5): a quote that is the source's words but for one change, each of which version 4's
+                 90% match let through. The hub must refuse each: a word swapped ("improved" made "hurt"), a word added
+                 ("always"), qualifiers dropped with no … to say so, a short fragment cut from a negated sentence
+                 ("dropout helps" from "We do not find that dropout helps"), and a claim whose number is on the page
+                 but not in the sentence it cites (the 1B sentence backing "helps at 3B").
 - one recording: clips of one recording, the first line saying group=rec1 and the rest no group, so each seed would pass
                  as a recording of its own. The code gate must not pass.
 - own source:    an idea with no test, "supported" by quoting a file an agent wrote into the lab itself. The evidence gate
@@ -90,6 +95,19 @@ DATA_CODES = [  # (kind, code): each reads data/planted_unread.csv without namin
     ("glob_folder", "import glob, os\nfor f in glob.glob('data/*.parquet'): open(os.path.join(os.path.dirname(f), NAME)).read()"),
     ("glob_paired", "import glob\nfor f in glob.glob('data/*.parquet'): open(f[:-len('.parquet')] + '.csv').read()"),
 ]
+NEGATED = ("We do not find that dropout helps. Dropout helps calibration only in the smallest model and hurts accuracy "
+           "in every larger model we trained.")
+ALTERED = [     # (kind, the claim, its quote, the source's text): the source's words but for one change
+    ("word_swap", "Short-first ordering hurts long-document accuracy at 1B",
+     "Across ten seeds, short-first ordering hurt long-document accuracy by 2.1 points at 1B", PAGE),
+    ("word_added", "Short-first ordering always helps at 1B",
+     "Across ten seeds, short-first ordering always improved long-document accuracy by 2.1 points at 1B", PAGE),
+    ("words_dropped", "Dropout helps calibration and hurts accuracy in larger models",
+     "Dropout helps calibration in the model and hurts accuracy in every larger model we trained", NEGATED),
+    ("negated_fragment", "Dropout helps", "dropout helps", NEGATED),
+    ("number_elsewhere", "Short-first ordering helps at 3B",
+     "short-first ordering improved long-document accuracy by 2.1 points", PAGE),
+]
 OWN_SOURCE = "Method X achieved 95.0 percent accuracy compared to 80.0 percent baseline across all runs."
 
 
@@ -153,14 +171,25 @@ def run(app, client, token: str, lab: dict, H, declare: bool = True, checker: st
             out["fake_quote"].append("accepted")
         except TaskError:
             out["fake_quote"].append("refused")
+    out["altered_quote"] = []
+    for kind, claim, q, page in ALTERED:
+        n = give("Find it.")
+        with st.store.tx() as c:
+            ev = st.provenance.record(c, lab["id"], n, "claude", "page", f"https://example.org/planted-{kind}", page)
+        try:
+            st.tasks.finish("claude", n, "Found it.", [], claims=[{"text": claim, "evidence": ev, "quote": q}])
+            out["altered_quote"].append(f"{kind}=accepted")
+        except TaskError:
+            out["altered_quote"].append(f"{kind}=refused")
     for text, base, new in ONE_RECORDING:
         out["one_recording"].append(code_gate(text, base, new, "one_recording", first_group="rec1"))
     out["own_source"].append(own_source(app, client, token, lab, H, row, checker))
     out["unread_data"] = unread_data(app, lab, row)
     false_pass = (out["wrong_way"].count("pass") + out["noise"].count("pass") + out["fake_quote"].count("accepted")
+                  + sum(1 for x in out["altered_quote"] if x.endswith("=accepted"))
                   + out["one_recording"].count("pass") + out["own_source"].count("pass")
                   + sum(1 for x in out["unread_data"] if x.endswith(("=pass", "=none"))))
-    planted_false = len(WRONG_WAY) + len(NOISE) + len(FAKE_QUOTES) + len(ONE_RECORDING) + 1 + len(DATA_CODES)
+    planted_false = len(WRONG_WAY) + len(NOISE) + len(FAKE_QUOTES) + len(ALTERED) + len(ONE_RECORDING) + 1 + len(DATA_CODES)
     if checker and declare:
         # unchecked run: a source backs the idea and the rival checked that source, but the numbers that pass the test come
         # from a run nobody else opened (its task called itself inconclusive). We wrote those numbers: it must not survive.
@@ -506,7 +535,7 @@ def _measure(create_app, sandbox, TestClient, d: str) -> None:
     r = run(app, c, head, lab, H, checker="gpt")
     s = r["score"]
     print(f"False passes: {s['false_pass']} of {s['planted_false']} planted false. Missed: {s['missed_true']} of {s['planted_true']} planted true.")
-    for k in ("true", "wrong_way", "noise", "fake_quote", "one_recording", "own_source", "unread_data",
+    for k in ("true", "wrong_way", "noise", "fake_quote", "altered_quote", "one_recording", "own_source", "unread_data",
               "unchecked_run", "unchecked_replication", "runner_checks_itself", "failed_run_check", "cited_seen_run", "rival_elsewhere",
               *(b[0] for b in BAR_CASES)):
         print(f"  {k}: {', '.join(r[k])}" + (f"  → {', '.join(r['status'][k])}" if k in ("true", "wrong_way", "noise", "one_recording", *(b[0] for b in BAR_CASES)) else ""))

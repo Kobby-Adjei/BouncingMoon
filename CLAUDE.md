@@ -35,9 +35,13 @@ Code: `relay/` (FastAPI and SQLite hub, vanilla JS app in `relay/web/`). Product
     (`cli.sig.json`), so editing `cli.py` means it must be re-signed.
 - **New hub modules must be added to `relay/Dockerfile`'s COPY line.** A test catches it if you forget.
 
-## The gates (GATES_VERSION 4: a test may name a fixed bar instead of a baseline arm; 3 added the data gate and METRIC group=)
+## The gates (GATES_VERSION 5: exact quotes and sentence pointers; 4 added a fixed bar, 3 the data gate and METRIC group=)
 
 - **Evidence:** claims quote text the hub itself opened (`relay/provenance.py`).
+  - A claim cites sentences by pointer (`ev_…#s12-14`, from `find_in_source`) or quotes them exactly, piece by piece
+    (pieces split by "…"), after case, spacing, punctuation and PDF damage are evened out. No fuzzy match.
+  - Numbers and negation are checked against the whole sentences, and a source claim's numbers must be in them.
+  - Claims keep and show the source's own words, never the agent's typing.
 - **Code:** a declared test (metric, arm, baseline, which way is better, seeds per arm, declared before any numbers).
   - Every METRIC row from any linked task counts, and the first value per (arm, seed) stands.
   - The test is a one-sided Welch t at p < 0.01, taken on the planned seeds (`relay/hypotheses.py`: `directed_test`,

@@ -47,7 +47,7 @@ def test_signs_and_the_claims_own_numbers_are_checked(board):
         prov = app.state.provenance
         with pytest.raises(P.ClaimError, match="doesn't have 2"):
             prov.check_claims(cx, labx["id"], [{"text": "It helps", "evidence": ev, "quote": "The effect was +2 points on long documents."}])
-        with pytest.raises(P.ClaimError, match="the claim says 5, which the source doesn't"):
+        with pytest.raises(P.ClaimError, match="the claim says 5, which the passage it cites"):
             prov.check_claims(cx, labx["id"], [{"text": "A 5 point gain", "evidence": ev, "quote": "The effect was -2 points on long documents."}])
         assert prov.check_claims(cx, labx["id"], [{"text": "A -2 point effect", "evidence": ev,
                                                    "quote": "The effect was −2 points on long documents."}])[0]["status"] == "verified"

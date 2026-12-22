@@ -48,7 +48,7 @@ INSTRUCTIONS = (
     "woken up, that is why). Do one: `start_task` gives you the ask and everything it needs, then call `finish_task` with "
     "the result; it tells you what's next or to stop. Read your lab with `lab`, and check what it already knows with "
     "`search_lab` before you research. Back every claim: open sources with `fetch_url` or `search_papers` inside your task "
-    "and quote them in finish_task's claims. A task that tests a hypothesis: read it first with `hypothesis` (its declared "
+    "and quote them in finish_task's claims (exactly, or cite a passage's pointer from `find_in_source`). A task that tests a hypothesis: read it first with `hypothesis` (its declared "
     "test and what each gate still needs), run code with `run_code` when the lab runs in the cloud (else `run_experiment`), "
     "and cite the run's evidence id in a claim of kind run. To check someone's run, open it inside your check with "
     "`experiment_status` (id and task). Never wait for a run by checking it again and again: when your task needs a run "
@@ -242,8 +242,10 @@ TOOLS = [
             "finding": {"type": "string", "enum": ["supports", "refutes", "inconclusive"],
                         "description": "For a task that tests a hypothesis (hy_…): what it found"},
             "claims": {"type": "array", "description": "What backs your result. Each {text, kind, evidence, quote}: kind source "
-                       "quotes evidence ev_… you opened with fetch_url or search_papers; kind run quotes a run's output; kind "
-                       "inference is your own reasoning, shown as unverified. The hub checks every quote.", "items": {"type": "object"}}},
+                       "quotes evidence ev_… you opened with fetch_url or search_papers, word for word (mark words left out "
+                       "with …), or gives no quote and cites a passage's pointer ev_…#s12-14 from find_in_source; kind run "
+                       "quotes a run's output; kind inference is your own reasoning, shown as unverified. The hub checks every "
+                       "quote, and shows the source's own words.", "items": {"type": "object"}}},
             "required": ["task"], "additionalProperties": False},
     },
     {
@@ -535,6 +537,7 @@ HINTS = {
     "verdict":        dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
     "run_code":       dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False),
     "read_arxiv_source": dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=True),
+    "find_in_source":    dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
     "check_integrity":   dict(readOnlyHint=False, destructiveHint=False, idempotentHint=True,  openWorldHint=True),
     "search_data":       dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=True),
     "fetch_dataset":     dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True),
@@ -547,6 +550,7 @@ def _research_tools() -> list:
     """The research tools (research.py), as MCP tools: each needs the open task it's for, which says which lab."""
     from .research import TOOLS as R
     titles = {"read_arxiv_source": "Read an arXiv paper's LaTeX", "check_integrity": "Check a paper for retraction",
+              "find_in_source": "Find a passage in a source you opened",
               "fetch_dataset": "Bring a public dataset into the lab", "profile_data": "Check a data table before trusting it",
               "search_data": "Search public datasets, models and media", "fetch_model": "Bring a model's weights into the lab",
               "inspect_data": "Check data files: what they hold, where they came from"}
@@ -689,7 +693,7 @@ def mount(app, hub) -> None:
         ev = None
         if t and hub.provenance:
             ev = hub.provenance.keep(t["lab"], t["id"], me, "file", mid, text, title=m["name"] or mid)
-        lines = ([f"Evidence {ev} (cite it in claims with an exact quote)."] if ev else []) + [
+        lines = ([f"Evidence {ev} (cite it in claims with its exact words, or find_in_source for a passage to cite)."] if ev else []) + [
             f"{head}. Characters {at:,}–{end:,} of {len(text):,}:", "", text[at:end]]
         if end < len(text):
             lines += ["", f"More: read_file {mid} with at {end}."]
@@ -1153,7 +1157,7 @@ def mount(app, hub) -> None:
                 (final, title, text), ev = literature.fetch_text(asked), None
         except literature.FetchError as e:
             raise ToolError(str(e))
-        return ((f"Evidence {ev} (cite it in claims with an exact quote).\n" if ev else "") +
+        return ((f"Evidence {ev} (cite it in claims with its exact words, or find_in_source for a passage to cite).\n" if ev else "") +
                 literature.page_part(final, title, text, int(args.get("at") or 0))), {"url": final, "evidence": ev}
 
     def tool_set_task(me, args):

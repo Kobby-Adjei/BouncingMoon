@@ -203,6 +203,8 @@ def build(c, hid: str, origin: str = "") -> dict:
             ev = c.execute("SELECT * FROM evidence WHERE id=?", (cl["evidence"],)).fetchone() if cl["evidence"] else None
             evidence.append({"task": t["id"], "by": t["owner"], "finding": t["finding"], "claim": cl["text"], "kind": cl["kind"],
                              "status": cl["status"], "quote": cl["quote"], "start": cl["start"], "end": cl["end"],
+                             # gates version 5: the sentences the claim stands on, and the quote is the source's own words
+                             **({"span": cl["span"]} if "span" in cl.keys() and cl["span"] else {}),
                              "evidence": ({"id": ev["id"], "kind": ev["kind"], "ref": ev["ref"], "url": ev["url"], "title": ev["title"],
                                            "sha256": sha(ev["text"] or ""), "retracted": bool(ev["retracted"]),
                                            "abstract_only": bool(ev["abstract_only"])} if ev else None)})

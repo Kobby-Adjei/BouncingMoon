@@ -66,6 +66,10 @@ TOOLS = [
     {"name": "read_arxiv_source", "description": "Read an arXiv paper's LaTeX source (by its id, like 2401.00001): equations, tables and numbers exactly as the authors typed them. Kept as evidence you can quote in claims; prefer it to a PDF when a paper is on arXiv.",
      "schema": {"type": "object", "properties": {"arxiv_id": {"type": "string"}, "at": {"type": "integer", "description": "Character to start at"}},
                 "required": ["arxiv_id"], "additionalProperties": False}},
+    {"name": "find_in_source", "description": "Find where a source you opened (its ev_… id) says something: the best few passages, each with a pointer like ev_…#s12-14 (its sentences). Cite the pointer as a claim's evidence and leave out the quote: the hub fills in the source's own words.",
+     "schema": {"type": "object", "properties": {"evidence": {"type": "string", "description": "The ev_… id a tool gave you when you opened the source"},
+                                                 "query": {"type": "string", "description": "What you're looking for, in a few words, or the words you mean to quote"}},
+                "required": ["evidence", "query"], "additionalProperties": False}},
     {"name": "check_integrity", "description": "Check a paper by its DOI for retraction, correction or an expression of concern (Crossref, OpenAlex). Do it before a paper backs a key claim: a retracted paper can't back any claim, and the lab's evidence from it is marked so.",
      "schema": {"type": "object", "properties": {"doi": {"type": "string"}}, "required": ["doi"], "additionalProperties": False}},
     {"name": "search_data", "description": "Search public data before you fetch any: Hugging Face datasets and models, Zenodo, OpenML, Freesound (when the head saved a Freesound key) and Openverse (open sound clips and pictures, Wikimedia Commons' among them). Each result says its size, licence, tags and exactly how to fetch it (fetch_dataset or fetch_model). Search here instead of relying on datasets you remember.",
@@ -556,6 +560,27 @@ class Research:
         more = len(text) - at - len(part)
         return ((f"Evidence {ev} (the LaTeX source: quote it in claims).\n" if ev else "") + f"{title} · arXiv:{aid} · {len(text):,} characters\n\n"
                 + part + (f"\n\n[{more:,} more characters: read_arxiv_source with at={at + len(part)}]" if more > 0 else ""))
+
+    def _find_in_source(self, me, lab, task, args) -> str:
+        prov = getattr(self.hub, "provenance", None)
+        if prov is None:
+            raise ResearchError("This hub keeps no evidence to search.")
+        from .provenance import ClaimError
+        query = " ".join(str(args.get("query") or "").split())[:300]
+        with self.hub.store.ro() as c:
+            try:
+                x = prov.find(c, lab["id"], str(args.get("evidence") or ""), query, me)
+            except ClaimError as e:
+                raise ResearchError(str(e)) from None
+        head = f"{x['title']} ({x['evidence']}), {x['sentences']:,} sentences."
+        if x["retracted"]:
+            head += " It was retracted, so it can't back a claim."
+        if not x["passages"]:
+            return f"{head} Nothing in it matches “{query}”. Try other words."
+        lines = [f"{head} Best passages for “{query}”:"]
+        lines += [f"{i}. {p['pointer']}: “{p['text']}”" for i, p in enumerate(x["passages"], 1)]
+        lines.append(f"Cite one as a claim's evidence, with no quote: {{\"text\": \"…\", \"evidence\": \"{x['passages'][0]['pointer']}\"}}.")
+        return "\n".join(lines)
 
     def _check_integrity(self, me, lab, task, args) -> str:
         r = L.integrity(str(args["doi"]), fetch=lambda u, accept="*/*": self.fetch(u, accept=accept))

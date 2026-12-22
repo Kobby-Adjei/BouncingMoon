@@ -347,7 +347,8 @@ def checking_text(k: dict, read_tool: str = "read_file") -> str:
         for i, x in enumerate(cl, 1):
             ev = x.get("evidence") or {}
             out.append(f"{i}. {x['text']} [{x['status_words']}]" + (f" — {ev.get('title') or ev.get('ref')} ({ev.get('url') or ev.get('ref')})"
-                                                                    + (f", quoted: “{x['quote']}”" if x.get("quote") else "") if ev else ""))
+                                                                    + (f", the source's words ({x['pointer']}): “{x['quote']}”" if x.get("quote") and x.get("pointer")
+                                                                       else f", quoted: “{x['quote']}”" if x.get("quote") else "") if ev else ""))
         if any(x["kind"] == "source" for x in cl):
             out.append("To say it holds, open each cited source yourself first (fetch_url for a page or DOI, search_papers for an "
                        "abstract, read_file for a lab file).")

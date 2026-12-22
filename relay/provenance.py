@@ -7,10 +7,13 @@ only cite it.
 
 A finished task carries *claims*, each one of three kinds:
 
-- source: a quote from a piece of evidence. The hub finds the quote in the evidence's text, allowing for what PDFs do
-  to text (words split across lines, ligatures, spacing), and keeps where it matched. A quote that isn't there is
-  refused, so the agent fixes it. A quote found only in a paper's abstract (full text paywalled) is accepted and
-  marked so.
+- source: the source's own words. Either a pointer to its sentences (ev_…#s12-14, from find_in_source), or a typed
+  quote that must be there exactly: each piece of it (pieces split by "…"), letter for letter and in order, once case,
+  spacing, punctuation and what PDFs do to text (words split across lines, ligatures, footnote marks) are evened out
+  (gates version 5; before it, 90% of the quote's words were enough). Either way the hub keeps the source's own text
+  from the first quoted word's sentence to the last one's, and that is what people see: never the agent's typing. A
+  quote that isn't there is refused with the closest real passage and its pointer, so the agent fixes it in one go. A
+  quote found only in a paper's abstract (full text paywalled) is accepted and marked so.
 - run: a line from a run's output, matched the same way, so a number in a finding points at the run that printed it.
 - inference: the agent's own reasoning. Allowed, and shown as unverified.
 
@@ -19,6 +22,7 @@ one model agreeing with another isn't a check. Prose without claims is still acc
 """
 from __future__ import annotations
 
+import bisect
 import difflib
 import hashlib
 import json
@@ -27,6 +31,8 @@ import re
 import tempfile
 import unicodedata
 import uuid
+from array import array
+from collections import OrderedDict
 from typing import Optional
 
 SCHEMA = """
@@ -49,8 +55,12 @@ CREATE TABLE IF NOT EXISTS claim_checks(
 KINDS = ("source", "run", "inference")
 TEXT_MAX = 2_000_000           # characters of one piece of evidence kept
 CLAIMS_MAX = 30
-MATCH_MIN = 0.9                # share of the quote's words found in order in the evidence
-SHORT = 4                      # a quote this short (a number, a name) must match exactly
+MATCH_MIN = 0.9                # the rule before gates version 5 (match): now only how close a miss must be to be offered
+SHORT = 4                      # (before version 5) a quote this short must match exactly
+SENT_MAX = 600                 # characters of one sentence a pointer names: a longer run (a table) is cut at line breaks
+SPAN_MAX = 3000                # characters one claim's passage may cover, from its first sentence to its last
+PASSAGES = 4                   # passages find_in_source returns
+PASSAGE_SHOWN = 320            # characters of each it shows (the pointer says the rest)
 CONTEXT = 220                  # characters around a match, shown with it
 OPEN_TEXT_MAX = 500_000        # the open quote check (/v1/quote-check): a text it takes at once
 OPEN_QUOTE_MAX, OPEN_QUOTE_WORDS = 2_000, 200
@@ -123,6 +133,14 @@ def match(quote: str, text: str) -> tuple:
 
 
 NEGATIONS = {"not", "no", "never", "none", "neither", "nor", "cannot", "without", "nothing", "nobody", "t"}   # "t" from "don't"
+_NEGATED = re.compile(r"(?<![^\W_])(?:not|no|never|none|neither|nor|cannot|without|nothing|nobody)(?![^\W_])|(?<=n)['’]t(?![^\W_])")
+
+
+def negations(x: str) -> int:
+    """How many negating words: not, no, never… and n't (a lone t, as in "where t is tuned", isn't one)."""
+    return len(_NEGATED.findall(unicodedata.normalize("NFKC", x or "").lower()))
+
+
 NUMBER = re.compile(r"(?<![\w.])[-+]?\d+(?:[.,]\d+)*")          # with its sign: −2 isn't +2
 
 
@@ -137,9 +155,251 @@ def faithful(quote: str, passage: str) -> Optional[str]:
     extra = nums(quote) - nums(passage)
     if extra:
         return f"the source doesn't have {', '.join(sorted(extra))} there"
-    neg = lambda x: sum(1 for w, _, _ in tokens(x) if w in NEGATIONS)
-    if neg(quote) != neg(passage):
-        return "the quote's negation (not, no, never…) doesn't match the source"
+    q, p = negations(quote), negations(passage)
+    if q < p:
+        return "the source's sentence has a negation (not, no, never…) the quote leaves out"
+    if q > p:
+        return "the quote has a negation (not, no, never…) the source's sentence doesn't"
+    return None
+
+
+# ---------------------------------------------------------------- the source's own words (gates version 5)
+# A source's text never changes (its sha256 is kept), so its sentences, numbered from 1, are the same every time: a
+# pointer ev_…#s12-14 names sentences 12 to 14 of that evidence. A run's output is numbered by its lines instead.
+POINTER = re.compile(r"^(ev_[0-9a-f]{10})#s(\d+)(?:-(\d+))?$")
+_BREAK = re.compile(r"\n[ \t]*\n\s*|(?<=[.!?])[\"'”’)\]]*\s+(?=[\"'“‘(\[]?[A-Z0-9]|[•▪◦])")
+_ABBR = {"al", "e.g", "i.e", "cf", "vs", "fig", "figs", "eq", "eqs", "sec", "tab", "no", "nos", "dr", "mr", "mrs", "ms",
+         "prof", "approx", "resp", "ref", "refs", "vol", "pp", "ch", "et", "st", "jr", "sr", "inc", "corp", "dept", "est"}
+_ELIDE = re.compile(r"\s*(?:\[\s*(?:…|\.{3,})\s*\]|\(\s*(?:…|\.{3,})\s*\)|…|\.{3,})\s*")     # where a quote leaves words out
+_CITE = re.compile(r"\[\s*\d+(?:\s*[,;–—-]\s*\d+)*\s*\]"                                 # [12], [3, 7-9]
+                   r"|(?<=[^\W\d_])[¹²³⁰⁴-⁹]+"                                             # a footnote mark¹
+                   r"|\((?:(?:e\.g\.|see|cf\.),?\s*)?[A-Z][^()\d]{0,80}?(?:19|20)\d\d[a-z]?"     # (Lo et al., 2020; Wang, 2019a)
+                   r"(?:\s*[;,]\s*[^()\d]{0,80}?(?:19|20)\d\d[a-z]?)*\)")
+_CJK = re.compile(r"[぀-ヿ㐀-䶿一-鿿豈-﫿가-힯]")
+_GREEK = dict(zip("αβγδεζηθικλμνξοπρστυφχψωϵϑϕς", "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi "
+                  "omicron pi rho sigma tau upsilon phi chi psi omega epsilon theta phi sigma".split()))
+_RUN = re.compile(r"[A-Za-z0-9]+|[%&]|[^\x00-\x7f]")
+_CACHE: "OrderedDict" = OrderedDict()   # the last few texts' sentences and letters: a task cites the same source many times
+CACHE_MAX = 6
+
+
+def _cached(kind: str, text: str, make):
+    key = (kind, text)
+    if key in _CACHE:
+        _CACHE.move_to_end(key)
+        return _CACHE[key]
+    out = make(text)
+    _CACHE[key] = out
+    while len(_CACHE) > CACHE_MAX:
+        _CACHE.popitem(last=False)
+    return out
+
+
+def _cut(text: str, s: int, e: int) -> list:
+    """A sentence longer than SENT_MAX (a table, a list with no full stops), cut at its line breaks, then between words."""
+    if e - s <= SENT_MAX:
+        return [(s, e)]
+    out, a = [], s
+    while e - a > SENT_MAX:
+        nl = text.rfind("\n", a + 1, a + SENT_MAX)
+        sp = nl if nl > a else text.rfind(" ", a + 1, a + SENT_MAX)
+        b = sp if sp > a else a + SENT_MAX
+        out.append((a, b))
+        a = b
+    out.append((a, e))
+    return out
+
+
+def _split(text: str, lines: bool) -> list:
+    if lines:
+        bounds, at = [], 0
+        for part in text.split("\n"):
+            bounds.append((at, at + len(part)))
+            at += len(part) + 1
+    else:
+        bounds, at = [], 0
+        for m in _BREAK.finditer(text):
+            tail = text[max(at, m.start() - 14):m.start()].rstrip("\"'”’)]")
+            if not re.search(r"\n[ \t]*\n", m.group()) and tail.endswith("."):
+                word = re.split(r"[\s(\[]", tail[:-1])[-1]
+                if word.lower() in _ABBR:
+                    continue                          # "et al. (2020)", "Fig. 2", "e.g. BERT": not a sentence's end
+            bounds.append((at, m.start()))
+            at = m.end()
+        bounds.append((at, len(text)))
+    out = []
+    for s, e in bounds:
+        raw = text[s:e]
+        lead, trail = len(raw) - len(raw.lstrip()), len(raw) - len(raw.rstrip())
+        if raw.strip():
+            out.extend(_cut(text, s + lead, e - trail))
+    return out
+
+
+def sentences(text: str, lines: bool = False) -> list:
+    """[(start, end)] of each sentence in the text, in order (sentence n is item n-1). `lines`: a run's output, by line."""
+    return _cached("lines" if lines else "sentences", text or "", lambda t: _split(t, lines))
+
+
+def _letters(text: str) -> tuple:
+    """The text as its letters and digits alone, for exact matching: (letters, where each came from in the text, where a
+    word starts). Case, accents and ligatures (ﬁ) are evened out, and spacing and punctuation dropped, so a word split
+    across lines by a hyphen, a small-caps word spaced out by a PDF (S UP PORTS) or a straight quote mark for a curly
+    one all read the same; footnote marks ([12], a raised ¹) are dropped; % reads "percent", & "and", α "alpha"."""
+    text = _CITE.sub(lambda m: " " * len(m.group()), text)
+    out, where, starts = [], array("l"), bytearray()
+    gap, prev = True, 0
+
+    def add(chars: str, i: int, own: bool = False):
+        nonlocal gap
+        for k, ch in enumerate(chars):
+            out.append(ch)
+            where.append(i)
+            starts.append(1 if (gap or own) and (k == 0 or own) else 0)
+            gap = False
+        if own:
+            gap = True
+    for m in _RUN.finditer(text):
+        if m.start() != prev:
+            gap = True
+        prev = m.end()
+        g = m.group()
+        if len(g) > 1 or (g.isalnum() and g.isascii()):
+            out.append(g.lower())
+            where.extend(range(m.start(), m.end()))
+            starts.extend(b"\x01" + b"\x00" * (len(g) - 1) if gap else b"\x00" * len(g))
+            gap = False
+            continue
+        i = m.start()
+        if g == "%":
+            gap = True
+            add("percent", i, own=False)
+            gap = True
+            continue
+        if g == "&":
+            gap = True
+            add("and", i)
+            gap = True
+            continue
+        if g == "\u00ad":                             # a soft hyphen sits inside a word
+            continue
+        for ch in unicodedata.normalize("NFKD", g):
+            if unicodedata.combining(ch):
+                continue
+            for n in ch.lower():
+                if n in _GREEK:
+                    gap = True
+                    add(_GREEK[n], i)
+                    gap = True
+                elif _CJK.match(n):
+                    add(n, i, own=True)
+                elif n.isalnum():
+                    add(n, i)
+                elif n == "%":
+                    gap = True
+                    add("percent", i)
+                    gap = True
+                else:
+                    gap = True
+    return "".join(out), where, starts
+
+
+def letters(text: str) -> tuple:
+    return _cached("letters", text or "", _letters)
+
+
+def pieces(quote: str) -> list:
+    """A quote's pieces, as letters: it leaves words out where it says … (or ...)."""
+    return [p for p in (_letters(x)[0] for x in _ELIDE.split(quote or "")) if p]
+
+
+def find_exact(quote: str, text: str) -> Optional[tuple]:
+    """(start, end) in the text from the quote's first piece to its last, each piece found exactly, in order, and each
+    starting and ending where a word of the text does; the shortest such stretch. None when it isn't there."""
+    ps = pieces(quote)
+    if not ps:
+        return None
+    s, where, starts = letters(text)
+    n = len(s)
+    at_word = lambda k, length: starts[k] and (k + length >= n or starts[k + length])
+
+    def next_at(p, frm):
+        k = s.find(p, frm)
+        while k != -1 and not at_word(k, len(p)):
+            k = s.find(p, k + 1)
+        return k
+    best, k0, tries = None, next_at(ps[0], 0), 0
+    while k0 != -1 and tries < 400:
+        tries += 1
+        end, ok = k0 + len(ps[0]), True
+        for p in ps[1:]:
+            k = next_at(p, end)
+            if k == -1:
+                ok = False
+                break
+            end = k + len(p)
+        if not ok:
+            break                                     # a later start can't find what an earlier one couldn't
+        if best is None or end - k0 < best[1] - best[0]:
+            best = (k0, end)
+        if len(ps) == 1:
+            break                                     # one piece: the first place it's found
+        k0 = next_at(ps[0], k0 + 1)
+    if best is None:
+        return None
+    return where[best[0]], where[best[1] - 1] + 1
+
+
+def span_of(text: str, start: int, end: int, lines: bool = False) -> tuple:
+    """(first, last) sentence numbers (from 1) that hold text[start:end]."""
+    ss = sentences(text, lines)
+    if not ss:
+        return 1, 1
+    starts = [a for a, _ in ss]
+    i = max(0, bisect.bisect_right(starts, start) - 1)
+    j = max(i, bisect.bisect_left(starts, end) - 1)
+    return i + 1, min(j, len(ss) - 1) + 1
+
+
+def passage(text: str, first: int, last: int, lines: bool = False) -> Optional[tuple]:
+    """(start, end) of sentences first..last (from 1), or None when the text has no such sentences."""
+    ss = sentences(text, lines)
+    if first < 1 or last < first or last > len(ss):
+        return None
+    return ss[first - 1][0], ss[last - 1][1]
+
+
+def pointer(eid: str, first: int, last: int) -> str:
+    return f"{eid}#s{first}" + (f"-{last}" if last != first else "")
+
+
+def words_of(text: str, start: int, end: int, cut: int = 0) -> str:
+    """The source's words between two places, on one line (a word a line break split with a hyphen joined again); cut
+    to `cut` characters (at a word) when given."""
+    w = " ".join(_JOIN.sub("", text[start:end]).split())
+    if cut and len(w) > cut:
+        w = w[:cut].rsplit(" ", 1)[0] + "…"
+    return w
+
+
+def _shown_words(x: str) -> list:
+    return re.findall(r"\d+(?:[.,]\d+)*[^\W_]*|[^\W_]+", unicodedata.normalize("NFKC", x).lower().replace("\u2212", "-"))
+
+
+def differs(quote: str, said: str) -> Optional[str]:
+    """The first place a quote's words part from the source's, said plainly: "the source says “improved” where the
+    quote says “hurt”", or None when the words are the same."""
+    q, t = _shown_words(" ".join(_ELIDE.split(quote))), _shown_words(said)
+    sm = difflib.SequenceMatcher(None, q, t, autojunk=False)
+    for op, i1, i2, j1, j2 in sm.get_opcodes():
+        if op == "equal" or (op == "insert" and i1 in (0, len(q))):
+            continue                                  # the source goes on before or after the quote: that's fine
+        a, b = " ".join(q[i1:i2][:6]), " ".join(t[j1:j2][:6])
+        if op == "replace":
+            return f"the source says “{b}” where the quote says “{a}”"
+        if op == "delete":
+            return f"the source doesn't have “{a}” there"
+        return f"the quote leaves out “{b}” (mark words left out with …)"
     return None
 
 
@@ -166,6 +426,9 @@ class Provenance:
                 c.execute("ALTER TABLE evidence ADD COLUMN retracted INTEGER NOT NULL DEFAULT 0")
             if "original" not in cols:                # the sha256 of the file itself (a PDF), kept as a blob
                 c.execute("ALTER TABLE evidence ADD COLUMN original TEXT")
+            if "span" not in {r["name"] for r in c.execute("PRAGMA table_info(claims)")}:
+                # the sentences a claim stands on (s12-14), from gates version 5: its quote is then the source's own words
+                c.execute("ALTER TABLE claims ADD COLUMN span TEXT")
 
     def record(self, c, lab: str, task: Optional[int], by: str, kind: str, ref: str, text: str, title: str = "",
                url: str = "", abstract_only: bool = False, retracted: bool = False, original: Optional[str] = None) -> str:
@@ -291,17 +554,17 @@ class Provenance:
                 continue
             if kind == "inference":
                 out.append({"text": text, "kind": kind, "evidence": None, "quote": None, "start": None, "end": None,
-                            "score": None, "status": "inference"})
+                            "score": None, "status": "inference", "span": None})
                 continue
             quote = " ".join(str(x.get("quote") or "").split())
-            ev = c.execute("SELECT * FROM evidence WHERE id=? AND lab=?", (ev_id, lab)).fetchone() if ev_id else None
-            if not ev and ev_id:
-                ancs = [a for a in self._ancestors(c, lab) if by and c.execute(       # only notebooks the claimant may open
-                    "SELECT 1 FROM labs WHERE id=? AND head=? UNION SELECT 1 FROM lab_members WHERE lab=? AND handle=?",
-                    (a, by, a, by)).fetchone()]
-                if ancs:
-                    ph = ",".join("?" * len(ancs))
-                    ev = c.execute(f"SELECT * FROM evidence WHERE id=? AND lab IN ({ph})", (ev_id, *ancs)).fetchone()
+            ptr = POINTER.match(ev_id) if ev_id else None
+            if ptr:
+                ev_id = ptr.group(1)
+            elif ev_id and "#" in ev_id:
+                problems.append(f"Claim {i}: {ev_id} isn't a pointer the hub knows. A pointer looks like ev_…#s12 or "
+                                "ev_…#s12-14, as find_in_source gives it.")
+                continue
+            ev = self.evidence_for(c, lab, ev_id, by) if ev_id else None
             if not ev:
                 problems.append(f"Claim {i}: {ev_id or 'no evidence id'} isn't evidence in this lab. Cite the ev_… id a tool gave "
                                 "you when you opened the source (fetch_url, search_papers, read_file, run_code, experiment_status).")
@@ -317,35 +580,150 @@ class Provenance:
                     problems.append(f"Claim {i}: {ev_id} is the output of a run that {failed}, so it can't back a claim. "
                                     "Fix the code and cite a run that finished cleanly.")
                     continue
-            if not quote:
-                problems.append(f"Claim {i}: quote the exact words from {ev_id} that back it.")
+            if not quote and not ptr:
+                problems.append(f"Claim {i}: quote the exact words from {ev_id} that back it, or cite its sentences by "
+                                f"pointer ({ev_id}#s12-14: find_in_source gives them).")
                 continue
             if self.is_retracted(c, lab, ev):
                 problems.append(f"Claim {i}: {ev['title'] or ev_id} was retracted, so it can't back a claim. Find another source.")
                 continue
-            score, s, e = match(quote, ev["text"])
-            if score < MATCH_MIN:
-                near = ev["text"][max(0, s - 40):e + 40].strip() if s is not None else ""
-                problems.append(f"Claim {i}: the quote isn't in {ev_id} ({ev['title'] or ev['ref']})"
-                                + (f"; the closest passage is “{' '.join(near.split())[:240]}”" if near else "")
-                                + ". Quote it as the source says it, or make it an inference.")
+            got = self.locate(ev, quote, ptr)
+            if isinstance(got, str):
+                problems.append(f"Claim {i}: {got}")
                 continue
-            wrong = faithful(quote, ev["text"][s:e])
-            if not wrong:
-                stray = numbers_in(text) - numbers_in(ev["text"])          # context from the same source is fine; invented numbers aren't
-                if stray:
-                    wrong = f"the claim says {', '.join(sorted(stray))}, which the source doesn't"
-            if wrong:
-                problems.append(f"Claim {i}: close to {ev_id}, but {wrong}: “{' '.join(ev['text'][s:e].split())[:240]}”. "
-                                "Quote it as the source says it.")
+            s, e, first, last = got
+            said = words_of(ev["text"], s, e)
+            if not ptr:
+                wrong = faithful(quote, ev["text"][s:e])       # numbers and negation, against the whole sentences
+                if wrong:
+                    problems.append(f"Claim {i}: the words are in {pointer(ev_id, first, last)}, but {wrong}. The whole "
+                                    f"passage: “{words_of(ev['text'], s, e, 400)}” Quote it so it says what the source says, "
+                                    f"or cite {pointer(ev_id, first, last)} as the evidence.")
+                    continue
+            # numbers in the claim: a source's must be in the passage it cites (or its title); a run's anywhere in its output
+            near = ev["text"] if kind == "run" else " ".join([said, ev["title"] or "", ev["ref"] or "", ev["url"] or ""])
+            stray = numbers_in(text) - numbers_in(near)
+            if stray:
+                where = "the run's output" if kind == "run" else f"the passage it cites ({pointer(ev_id, first, last)})"
+                problems.append(f"Claim {i}: the claim says {', '.join(sorted(stray))}, which {where} doesn't. Cite the "
+                                "sentence that says it, or leave the number out of the claim.")
                 continue
             status = "run" if kind == "run" else "abstract" if ev["abstract_only"] else "verified"
-            out.append({"text": text, "kind": kind, "evidence": ev_id, "quote": quote, "start": s, "end": e,
-                        "score": round(score, 3), "status": status})
+            out.append({"text": text, "kind": kind, "evidence": ev_id, "quote": said, "start": s, "end": e,
+                        "score": 1.0, "status": status, "span": pointer("", first, last)[1:]})
         if problems:
-            quotes = sum(1 for x in problems if "the quote isn't in" in x or ": close to " in x)
+            quotes = sum(1 for x in problems if "the quote isn't in" in x or "the words are in" in x or "the claim says" in x)
             offered = sum(1 for x in raw if isinstance(x, dict) and (x.get("evidence") or str(x.get("kind") or "") in ("source", "run")))
             raise ClaimError("Not finished: some claims don't hold up against their evidence.\n" + "\n".join(problems), quotes, offered)
+        return out
+
+    def evidence_for(self, c, lab: str, ev_id: str, by: Optional[str]):
+        """A piece of evidence this lab may cite: its own, or a parent notebook's that `by` may open. None otherwise."""
+        ev = c.execute("SELECT * FROM evidence WHERE id=? AND lab=?", (ev_id, lab)).fetchone()
+        if ev or not by:
+            return ev
+        ancs = [a for a in self._ancestors(c, lab) if c.execute(       # only notebooks the claimant may open
+            "SELECT 1 FROM labs WHERE id=? AND head=? UNION SELECT 1 FROM lab_members WHERE lab=? AND handle=?",
+            (a, by, a, by)).fetchone()]
+        if not ancs:
+            return None
+        ph = ",".join("?" * len(ancs))
+        return c.execute(f"SELECT * FROM evidence WHERE id=? AND lab IN ({ph})", (ev_id, *ancs)).fetchone()
+
+    @staticmethod
+    def locate(ev, quote: str, ptr=None):
+        """Where a claim's words sit in its evidence, as whole sentences: (start, end, first, last), or what's wrong (a
+        str). `ptr`, a pointer's match: its sentences. Else the typed quote, found exactly (find_exact)."""
+        text, eid, lines = ev["text"] or "", ev["id"], ev["kind"] == "run"
+        unit = "line" if lines else "sentence"
+        if ptr:
+            first = int(ptr.group(2))
+            last = int(ptr.group(3) or first)
+            got = passage(text, first, last, lines)
+            if not got:
+                n = len(sentences(text, lines))
+                return (f"{pointer(eid, first, last)} isn't there: {eid} has {n} {unit}{'s' if n != 1 else ''}"
+                        + (", and a span runs from the lower number to the higher." if last < first else "."))
+            if got[1] - got[0] > SPAN_MAX:
+                return (f"{pointer(eid, first, last)} is longer than one claim can cite ({SPAN_MAX:,} characters). "
+                        "Cite the sentences that back it, or split it into claims.")
+            return got[0], got[1], first, last
+        hit = find_exact(quote, text)
+        if hit is None:
+            return Provenance.miss(ev, quote)
+        first, last = span_of(text, hit[0], hit[1], lines)
+        s, e = passage(text, first, last, lines)
+        if e - s > SPAN_MAX:
+            return (f"the quote runs across {pointer(eid, first, last)}, longer than one claim can cite ({SPAN_MAX:,} "
+                    "characters). Quote one passage, or split it into claims.")
+        return s, e, first, last
+
+    @staticmethod
+    def miss(ev, quote: str) -> str:
+        """What to say when a quote isn't in its evidence: where it parts from the closest passage, and that passage's
+        pointer, so one more try gets it right."""
+        text, eid, lines = ev["text"] or "", ev["id"], ev["kind"] == "run"
+        name = ev["title"] or ev["ref"]
+        score, s, e = match(" ".join(_ELIDE.split(quote)), text)
+        if s is None or score < 0.5:
+            return (f"the quote isn't in {eid} ({name}) as written, and nothing in it comes close. Find the passage with "
+                    "find_in_source, or make it an inference.")
+        first, last = span_of(text, s, e, lines)
+        a, b = passage(text, first, last, lines)
+        said = words_of(text, a, b)
+        why = faithful(quote, said) or differs(quote, said)
+        return (f"the quote isn't in {eid} ({name}) as written" + (f": {why}" if why else "")
+                + f". The closest passage is {pointer(eid, first, last)}: “{words_of(text, a, b, 400)}” Cite "
+                f"{pointer(eid, first, last)} as the evidence (no quote needed), or quote the source's words exactly "
+                "(mark words left out with …).")
+
+    def find(self, c, lab: str, ev_id: str, query: str, by: Optional[str]) -> dict:
+        """find_in_source: the passages of one piece of evidence that best answer a query, each with its pointer. BM25
+        over the evidence's sentences with SQLite's FTS5, as search_lab does (memory.plan's searches), in memory."""
+        import sqlite3
+        from .memory import plan, words
+        ev = self.evidence_for(c, lab, (ev_id or "").split("#")[0].strip(), by)
+        if not ev:
+            raise ClaimError(f"{ev_id or 'No evidence id'} isn't evidence in this lab. Give the ev_… id a tool gave you "
+                             "when you opened the source.")
+        text, lines = ev["text"] or "", ev["kind"] == "run"
+        ss = sentences(text, lines)
+        out = {"evidence": ev["id"], "title": ev["title"] or ev["ref"], "sentences": len(ss), "passages": [],
+               "retracted": bool(self.is_retracted(c, lab, ev)), "abstract_only": bool(ev["abstract_only"])}
+        queries = plan(query or "")
+        if not queries or not ss:
+            return out
+        db = sqlite3.connect(":memory:")
+        try:
+            db.execute("CREATE VIRTUAL TABLE s USING fts5(t, tokenize='porter unicode61 remove_diacritics 2')")
+            fold = lambda x: _JOIN.sub("", unicodedata.normalize("NFKC", x))
+            db.executemany("INSERT INTO s(rowid, t) VALUES (?, ?)", ((i + 1, fold(text[a:b])) for i, (a, b) in enumerate(ss)))
+            hits = []
+            for q in queries:
+                try:
+                    rows = db.execute("SELECT rowid, bm25(s) FROM s WHERE s MATCH ? ORDER BY bm25(s) LIMIT 12", (q,)).fetchall()
+                except sqlite3.Error:
+                    continue
+                hits += [r for r in rows if r[0] not in {h[0] for h in hits}]
+                if len(hits) >= PASSAGES * 2:
+                    break
+        finally:
+            db.close()
+        ws = words(query)
+        enough = max(1, (len(ws) + 1) // 2)
+        has = lambda n: sum(1 for w in ws if w in fold(text[ss[n - 1][0]:ss[n - 1][1]]).lower()) >= enough
+        taken = set()
+        for n, _ in hits:
+            if n in taken or len(out["passages"]) >= PASSAGES:
+                continue
+            first = last = n                          # a neighbour that answers the query too joins it: a short run
+            while first > 1 and first - 1 not in taken and has(first - 1) and last - first < 2:
+                first -= 1
+            while last < len(ss) and last + 1 not in taken and has(last + 1) and last - first < 2:
+                last += 1
+            taken.update(range(first, last + 1))
+            a, b = ss[first - 1][0], ss[last - 1][1]
+            out["passages"].append({"pointer": pointer(ev["id"], first, last), "text": words_of(text, a, b, PASSAGE_SHOWN)})
         return out
 
     def _ancestors(self, c, lab_id: str, max_depth: int = 4) -> list:
@@ -383,10 +761,10 @@ class Provenance:
         ids = []
         for x in claims:
             cid = "cl_" + uuid.uuid4().hex[:10]
-            c.execute("INSERT INTO claims(id,lab,task,step,by,text,kind,evidence,quote,start,end,score,status,created)"
-                      " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            c.execute("INSERT INTO claims(id,lab,task,step,by,text,kind,evidence,quote,start,end,score,status,created,span)"
+                      " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                       (cid, lab, task, step, by, x["text"], x["kind"], x["evidence"], x["quote"], x["start"], x["end"],
-                       x["score"], x["status"], self.hub.now()))
+                       x["score"], x["status"], self.hub.now(), x.get("span")))
             ids.append(cid)
         return ids
 
@@ -464,22 +842,45 @@ class Provenance:
         cols = "id, kind, ref, title, url, abstract_only, created, original" + (", text" if context else "")
         for cl in c.execute("SELECT * FROM claims WHERE task=? ORDER BY rowid", (task,)):
             ev = c.execute(f"SELECT {cols} FROM evidence WHERE id=?", (cl["evidence"],)).fetchone() if cl["evidence"] else None
-            ctx = None
+            ctx, said = None, None
             if ev and context and cl["start"] is not None:
                 t = ev["text"]
-                ctx = {"before": " ".join(t[max(0, cl["start"] - CONTEXT):cl["start"]].split()),
-                       "match": " ".join(t[cl["start"]:cl["end"]].split()),
-                       "after": " ".join(t[cl["end"]:cl["end"] + CONTEXT].split()),
+                ctx = {"before": words_of(t, max(0, cl["start"] - CONTEXT), cl["start"]),
+                       "match": words_of(t, cl["start"], cl["end"]),
+                       "after": words_of(t, cl["end"], cl["end"] + CONTEXT),
                        "cut_before": cl["start"] > CONTEXT, "cut_after": cl["end"] + CONTEXT < len(t)}
+                said = ctx["match"]
+            elif ev and cl["start"] is not None and not _span(cl):
+                said = self._said(c, [cl["id"]]).get(cl["id"])
             checks = [{"by": k["by"], "verdict": k["verdict"], "task": k["task"], "evidence": k["evidence"]}
                       for k in c.execute("SELECT * FROM claim_checks WHERE claim=? ORDER BY created", (cl["id"],))]
-            out.append(self._claim(cl, ev, ctx, checks))
+            out.append(self._claim(cl, ev, ctx, checks, said))
         return out
 
     @staticmethod
-    def _claim(cl, ev, ctx, checks) -> dict:
+    def _said(c, ids: list) -> dict:
+        """{claim id: the source's own words where the claim matched}, for claims made before gates version 5, whose
+        quote is the agent's typing: the page shows the source's words instead. Cut in SQL, so no source's text is read."""
+        out = {}
+        for k in range(0, len(ids), 400):
+            part = ids[k:k + 400]
+            ph = ",".join("?" * len(part))
+            for r in c.execute(f"SELECT cl.id, substr(e.text, cl.start + 1, min(cl.end - cl.start, 3000)) AS said FROM claims cl "
+                               f"JOIN evidence e ON e.id=cl.evidence WHERE cl.id IN ({ph}) AND cl.start IS NOT NULL "
+                               f"AND cl.end > cl.start", part):
+                if (r["said"] or "").strip():
+                    out[r["id"]] = " ".join(r["said"].split())
+        return out
+
+    @staticmethod
+    def _claim(cl, ev, ctx, checks, said: Optional[str] = None) -> dict:
+        span = _span(cl)
         return {"id": cl["id"], "text": cl["text"], "kind": cl["kind"], "status": cl["status"],
-                "status_words": STATUS_WORDS.get(cl["status"], cl["status"]), "quote": cl["quote"], "score": cl["score"],
+                "status_words": STATUS_WORDS.get(cl["status"], cl["status"]),
+                # the source's own words, never the agent's typing: kept that way from gates version 5, cut from the
+                # source for claims made before it (said)
+                "quote": cl["quote"] if span or not said else said, "score": cl["score"],
+                "pointer": f"{cl['evidence']}#{span}" if span and cl["evidence"] else None,
                 "evidence": {"id": ev["id"], "kind": ev["kind"], "ref": ev["ref"], "title": ev["title"], "url": ev["url"],
                              "opened": ev["created"], "abstract_only": bool(ev["abstract_only"]),
                              "original": bool(ev["original"])} if ev else None,
@@ -487,7 +888,7 @@ class Provenance:
 
     def of_lab(self, c, lab_id: str) -> dict:
         """Every claim of a lab's tasks, by task, as of_task gives them without context (and each source's `retracted`
-        beside its evidence): in three reads, not three per claim. The notebook shows every task's claims at once."""
+        beside its evidence): in four reads, not three per claim. The notebook shows every task's claims at once."""
         under = "SELECT id FROM lab_tasks WHERE lab=?"
         checks = {}
         for k in c.execute(f"SELECT k.claim, k.by, k.verdict, k.task, k.evidence FROM claim_checks k JOIN claims cl ON cl.id=k.claim "
@@ -499,10 +900,12 @@ class Provenance:
             evs[e["id"]] = e
         lab_names = {}
         has_labs = bool(c.execute("SELECT 1 FROM sqlite_master WHERE name='labs'").fetchone())
+        rows = c.execute(f"SELECT * FROM claims WHERE task IN ({under}) ORDER BY task, rowid", (lab_id,)).fetchall()
+        said = self._said(c, [cl["id"] for cl in rows if cl["start"] is not None and not _span(cl)])
         out = {}
-        for cl in c.execute(f"SELECT * FROM claims WHERE task IN ({under}) ORDER BY task, rowid", (lab_id,)):
+        for cl in rows:
             ev = evs.get(cl["evidence"]) if cl["evidence"] else None
-            x = self._claim(cl, ev, None, checks.get(cl["id"], []))
+            x = self._claim(cl, ev, None, checks.get(cl["id"], []), said.get(cl["id"]))
             if ev:
                 x["evidence"]["retracted"] = bool(ev["retracted"])
                 if ev["lab"] and ev["lab"] != lab_id:
@@ -515,31 +918,58 @@ class Provenance:
         return out
 
 
+def _span(cl) -> Optional[str]:
+    return cl["span"] if "span" in cl.keys() else None
+
+
+RULE = ("each piece of the quote (pieces split by …) letter for letter and in order, once case, spacing, punctuation, "
+        "ligatures, line-end hyphens and footnote marks are evened out; its numbers and negation as the whole sentences "
+        "it sits in have them (gates version 5)")
+
+
 def quote_check(quote: str, text: str) -> dict:
-    """The quote gate, without a lab: does this quote appear in this text (words in order, MATCH_MIN of them, exactly when
-    it's short)? The text's sha256 says which text was checked. Stateless."""
-    import hashlib
+    """The quote gate, without a lab: is this quote in this text, by the rule a lab's claims follow (RULE)? Where it was
+    found, the source's own words from its first piece to its last (matched) and the whole sentences around them
+    (passage, sentences s3-4); else the closest passage and how the quote parts from it. The text's sha256 says which
+    text was checked. Stateless."""
     if not isinstance(quote, str) or not isinstance(text, str) or not quote.strip() or not text.strip():
         raise ValueError("quote and text: the words to find, and the text to find them in.")
     if len(quote) > OPEN_QUOTE_MAX or len(quote.split()) > OPEN_QUOTE_WORDS:
         raise ValueError(f"quote: at most {OPEN_QUOTE_WORDS} words ({OPEN_QUOTE_MAX:,} characters).")
     if len(text) > OPEN_TEXT_MAX:
         raise ValueError(f"text: at most {OPEN_TEXT_MAX:,} characters.")
-    score, start, end = match(quote, text)
-    wrong = faithful(quote, text[start:end]) if score >= MATCH_MIN else None
-    ok = score >= MATCH_MIN and not wrong
-    return {"found": ok, "score": round(score, 3), "start": start if ok else None, "end": end if ok else None,
-            "matched": text[start:end] if ok else None, "problem": wrong, "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
-            "rule": f"at least {MATCH_MIN:.0%} of the quote's words, in order (under {SHORT} words, exactly), with its numbers "
-                    "and negation exactly as the text has them"}
+    out = {"found": False, "score": 0.0, "start": None, "end": None, "matched": None, "passage": None, "sentences": None,
+           "problem": None, "closest": None, "text_sha256": hashlib.sha256(text.encode()).hexdigest(), "rule": RULE}
+    hit = find_exact(quote, text)
+    if hit is not None:
+        first, last = span_of(text, hit[0], hit[1])
+        a, b = passage(text, first, last)
+        wrong = faithful(quote, text[a:b])
+        if b - a > SPAN_MAX:
+            wrong = f"the quote runs across more than {SPAN_MAX:,} characters of the text"
+        if not wrong:
+            return {**out, "found": True, "score": 1.0, "start": hit[0], "end": hit[1], "matched": text[hit[0]:hit[1]],
+                    "passage": words_of(text, a, b), "sentences": pointer("", first, last)[1:]}
+        return {**out, "problem": wrong, "closest": {"sentences": pointer("", first, last)[1:], "text": words_of(text, a, b, 400)}}
+    score, s, e = match(" ".join(_ELIDE.split(quote)), text)
+    if s is None or score < 0.5:
+        return {**out, "score": round(score, 3), "problem": "the quote isn't in the text, and nothing in it comes close"}
+    first, last = span_of(text, s, e)
+    a, b = passage(text, first, last)
+    said = words_of(text, a, b)
+    why = faithful(quote, said) or differs(quote, said) or "the quote isn't in the text as written"
+    return {**out, "score": round(score, 3), "problem": why,
+            "closest": {"sentences": pointer("", first, last)[1:], "text": words_of(text, a, b, 400)}}
 
 
 def claims_note() -> str:
     """How an agent backs its findings, for its instructions."""
     return ("Back what you find with claims in finish_task: kind source with the evidence id (ev_…) a tool gave you and the "
-            "exact words from it, kind run with a run's evidence id and the output line, or kind inference for your own "
-            "reasoning (shown as unverified). The hub checks every quote against what was opened and sends back any that "
-            "aren't there. To say a check holds, open each cited source yourself in the check first.")
+            "source's words exactly as it has them (mark words left out with …), or no quote and a passage's pointer "
+            "(ev_…#s12-14) from find_in_source; kind run with a run's evidence id and the output line; or kind inference "
+            "for your own reasoning (shown as unverified). The hub checks every quote against what was opened and sends "
+            "back any that aren't there, with the closest passage. To say a check holds, open each cited source yourself "
+            "in the check first.")
 
 
 def as_json(x) -> str:
