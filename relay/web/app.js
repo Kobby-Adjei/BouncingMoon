@@ -1768,7 +1768,9 @@ function faces() {
       return [a, ...st.filter(([p]) => whose(p) === f.handle).slice(0, 4).map(face)]; }));
 }
 // ------------------------------------------------------------------ autopilot: the head's one switch (relay/autopilot.py)
-const LONG_RUN = 30;                          // minutes: a longer run asks, autopilot or not (autopilot.LONG_MINUTES)
+// and its limits, set once per notebook: GPU minutes in any 24 hours, the longest run, the internet (autopilot.LIMITS)
+const AP_LIMITS = { gpu_day: 60, run_max: 120, internet: false };
+const apLimits = (lab) => ({ ...AP_LIMITS, ...((lab && lab.autopilot_limits) || {}) });
 const setAutopilot = (lab, on) => api("PUT", `/labs/${enc(lab)}`, { autopilot: on });
 // what turning it on would start: the steps, hand-offs, runs and model choices that wait now
 const waitingNow = () => !NB ? 0 : NB.cells.filter((c) => c.kind === "experiment" && c.status === "proposed").length
@@ -1794,9 +1796,25 @@ function autopilotSheet() {
     if (under) under.addEventListener("change", () => { const raw = String(under.value).replace(/[$,\s]/g, ""), v = raw === "" ? null : Number(raw);
       if (v !== null && !(v >= 0)) { err.textContent = "Type a price, like 1, or leave it empty."; return; }
       save(async () => { KEYS.ok_under = (await api("PUT", "/me/keys/ok-under", { under: v })).ok_under; }, under); });
+    // autopilot's limits: plain numbers, the defaults filled in, saved when one changes (only the head's)
+    const L = apLimits(lab);
+    const num = (k, label, max) => { const el = input({ inputmode: "numeric", value: String(L[k]), disabled: !head, style: "width:4.5em", "aria-label": label, "data-k": `ap-${k}` });
+      el.addEventListener("change", () => { const v = Number(String(el.value).trim());
+        if (!Number.isInteger(v) || v < (k === "run_max" ? 1 : 0) || v > max) { err.textContent = `${label}: a whole number from ${k === "run_max" ? 1 : 0} to ${max}.`; el.value = String(L[k]); return; }
+        if (v !== L[k]) save(() => api("PUT", `/labs/${enc(id)}`, { autopilot_limits: { [k]: v } }), el); });
+      return el; };
+    const limit = (k, label, line, el) => h("label", { class: "srow", for: el.id || (el.id = `f${++uid}`), "data-k": `ap-row-${k}` },
+      h("span", { class: "sgap", "aria-hidden": "true" }), h("span", { class: "grow" }, h("b", { text: label }), h("span", { class: "sline", text: line })), h("span", { class: "sv" }, el, " min"));
+    const used = L.gpu_used || 0;
+    const net = h("input", { type: "checkbox", id: `f${++uid}`, checked: !!L.internet, disabled: !head, "data-k": "ap-internet" });
+    net.addEventListener("change", () => save(() => api("PUT", `/labs/${enc(id)}`, { autopilot_limits: { internet: net.checked } }), net));
     fill(body,
       pick(false, "Off", "Each step, task handed from one agent to another, run and model choice waits for your approval. Tasks you assign start right away."),
-      pick(true, "On", `Agents can start work and choose models on their own. Runs that need a GPU or internet access, take more than ${LONG_RUN} minutes, or exceed a limit still ask for approval.`),
+      pick(true, "On", "Agents start work, choose models and start runs on their own, inside these limits and the notebook's budget. A run past a limit waits for you, with one tap to raise it."),
+      limit("gpu_day", "GPU minutes a day", used ? `${used} used in the last 24 hours` : "None used in the last 24 hours", num("gpu_day", "GPU minutes a day", 10000)),
+      limit("run_max", "Longest run", "A longer run waits for you", num("run_max", "Longest run, in minutes", 360)),
+      h("label", { class: "srow", for: net.id, "data-k": "ap-row-internet" }, net, h("span", { class: "grow" }, h("b", { text: "Internet" }),
+        h("span", { class: "sline", text: "Off: runs stay offline. On: a run that needs the internet starts too" }))),
       cloud ? tick("quick-checks", "Quick checks", "≤ 10 min", !!lab.runtime.rule, !head || on, "With autopilot off: sealed cloud cells, up to 10 minutes, no internet, run without asking",
         (v) => api("PUT", `/labs/${enc(id)}`, { cloud_rule: v })) : null,
       under ? h("label", { class: "srow", for: under.id, title: "A model your agents choose is approved without asking under this price. Empty: you're asked every time. Claude Code and Codex count at their company's price for the same model." },
@@ -6898,8 +6916,11 @@ const DRAFT = {
     const lab = NB.lab, left = Math.max(0, (lab.budget || 0) - (lab.spent || 0));
     const until = select([5, 6, 7, 8, 9, 10].map((x) => [String(x), `${String(x).padStart(2, "0")}:00`]), "7", { "aria-label": "Until" });
     const n = (v, label, w = "5.5em") => input({ value: String(v), inputmode: "decimal", "aria-label": label, style: `width:${w}` });
-    const spend = n(Math.min(8, Math.floor(left * 100) / 100) || 8, "Spend on models, in dollars"), cloud = n(60, "Cloud minutes"), gpu = n(0, "GPU minutes");
-    const ask = select([5, 10, 15, 30, 60].map((x) => [String(x), `${x}m`]), "15", { "aria-label": "Runs longer than this wait for you" });
+    // on autopilot, GPU minutes (what's left of its 24 hours: night and day share them) and the longest run start from its
+    // limits; off, no GPU and 15 minutes, as before (relay/campaigns.py)
+    const L = apLimits(lab), ap = !!lab.autopilot, runMax = ap ? L.run_max : 15, asks = [...new Set([5, 10, 15, 30, 60, 120, 180, 240, 360, runMax])].sort((a, b) => a - b);
+    const spend = n(Math.min(8, Math.floor(left * 100) / 100) || 8, "Spend on models, in dollars"), cloud = n(60, "Cloud minutes"), gpu = n(ap ? Math.max(0, L.gpu_day - (L.gpu_used || 0)) : 0, "GPU minutes");
+    const ask = select(asks.map((x) => [String(x), x >= 60 && x % 60 === 0 ? `${x / 60}h` : `${x}m`]), String(runMax), { "aria-label": "Runs longer than this wait for you" });
     const rounds = select([1, 2, 3, 4, 5, 6].map((x) => [String(x), String(x)]), "3", { "aria-label": "Rounds" }), per = select([2, 3, 4, 5, 6, 8].map((x) => [String(x), String(x)]), "4", { "aria-label": "Ideas per round" });
     const val = (el) => { const v = Number(String(el.value).replace(/[$,\s]/g, "")); if (!Number.isFinite(v) || v < 0) throw new Error("Limits are numbers."); return v; };
     const endAt = (hr) => { const at = new Date(), e = new Date(at); e.setHours(hr, 0, 0, 0); if (e <= at) e.setDate(e.getDate() + 1); return e.getTime() / 1000; };
@@ -7002,6 +7023,10 @@ function limitAct(text) {
   const f = kind && limitFix(kind);
   return f && f.label ? { label: f.label, run: f.run } : null;
 }
+// a run past one of autopilot's limits: raise that limit to what the button says and start the run, in one tap. The hub
+// does it only while the limits are still what the button saw (relay/autopilot.py raise_for)
+const raiseRun = (lab, run, ap) => here(lab, press(async () => { const x = await api("POST", `/labs/${enc(lab)}/autopilot/raise`, { run, was: ap.was, to: ap.fix });
+  loadNeeds(true); return x.started ? x.said : { text: x.said, grey: true }; }));      // the row's word is the hub's ("Raised, it runs")
 const approve = (lab, id) => here(lab, press(async () => { const x = await api("POST", `/experiments/${enc(id)}/approve`, {}); return x.said || "Approved: it runs next"; }));
 async function reviewRun(lab, id, run, offer) {
   const from = lastHit && lastHit.el, title = run?.title || "this run";     // the row's button: the word goes back beside it
@@ -9127,9 +9152,13 @@ function nextSteps() {
     if (p.kind === "approval" && lockable.has(p.run)) continue;      // its one approval is locking its idea, above
     if (p.kind === "approval") { const run = p.run, info = NB.cells.find((k) => k.id === run);
       const yours = p.text.replace(`for ${ME.handle}'s OK`, "for your OK");      // the agent's question, then the run it asks about
-      add(folded.has(run) ? `${asksOf(run)} ${yours}` : yours, p.by === ME.handle ? approveWords(info, "Review run") : "Go to it", p.by === ME.handle ? here(id, () => reviewRun(id, run, info)) : () => jump(run), "approve"); out[out.length - 1].uid = "r" + run;
-      Object.assign(out[out.length - 1], { at: run, runApproval: p.by === ME.handle, counts: countsLine(info), done: "Approved, queued to run", ...(folded.has(run) ? { full: `${asksOf(run, true)} ${yours}`, asks: folded.get(run).ask } : {}) });
-      if (p.by === ME.handle && can) out[out.length - 1].alt = [autoOffer() ? { label: AUTO_WORDS, k: "auto", run: approveAuto(id, run) } : null,
+      // on autopilot, past one of its limits: the row names the limit, and its one button raises it just enough and starts the run
+      const ap = p.ap && p.by === ME.handle && isHead() ? p.ap : null;
+      add(folded.has(run) ? `${asksOf(run)} ${yours}` : yours, ap ? ap.label : p.by === ME.handle ? approveWords(info, "Review run") : "Go to it",
+        ap ? raiseRun(id, run, ap) : p.by === ME.handle ? here(id, () => reviewRun(id, run, info)) : () => jump(run), ap ? "raise" : "approve"); out[out.length - 1].uid = "r" + run;
+      Object.assign(out[out.length - 1], { at: run, runApproval: p.by === ME.handle && !ap, counts: countsLine(info), done: ap ? null : "Approved, queued to run", ...(folded.has(run) ? { full: `${asksOf(run, true)} ${yours}`, asks: folded.get(run).ask } : {}) });
+      if (p.by === ME.handle && can) out[out.length - 1].alt = [ap ? { label: approveWords(info, "Approve this run only"), k: "review", run: here(id, () => reviewRun(id, run, info)) } : null,
+        autoOffer() ? { label: AUTO_WORDS, k: "auto", run: approveAuto(id, run) } : null,
         ...(isHead() ? taken() : []).map((o) => ({ label: `Review run on ${o.name}`, k: "on-" + o.machine, run: here(id, () => reviewRun(id, run, info, o)) })),
         { label: "Decline run", k: "decline", run: here(id, press(async () => { await api("POST", `/experiments/${enc(run)}/decline`); loadNeeds(true); return { text: "Declined", grey: true }; })) }]; }
     else if (p.kind === "budget" || p.kind === "cloud_limit") { if (NB.blocked && NB.blocked.limit === p.kind) continue; const f = limitFix(p.kind); out.push({ why: f.label ? p.text : `${p.text} ${f.text}`, label: f.label, run: f.run, k: p.kind }); }
@@ -9214,7 +9243,7 @@ function nextSteps() {
   return out.map((x, i) => [x, i]).sort((a, b) => first(a[0]) - first(b[0]) || a[1] - b[1]).map(([x]) => x);
 }
 // what blocks on you (a run or a question waiting, a limit, a key, stuck work) comes before what would only help
-const NEEDS_YOU = new Set(["stopped", "hub-address", "budget", "cloud_limit", "chain-limit", "key", "fetch", "held", "approve", "lock-run", "model", "question", "proposal", "join", "offer", "note", "signoff", "step-stuck", "stuck", "repeat", "quiet", "asleep", "helper-old", "machine"]);
+const NEEDS_YOU = new Set(["stopped", "hub-address", "budget", "cloud_limit", "chain-limit", "key", "fetch", "held", "approve", "raise", "lock-run", "model", "question", "proposal", "join", "offer", "note", "signoff", "step-stuck", "stuck", "repeat", "quiet", "asleep", "helper-old", "machine"]);
 // A decision as a row: its words, one main button, the rest behind ⋯, and for a stuck task the faces to give it to.
 // The main button is the one marked first among its choices, else its own action. "Go to it" is the row's words.
 function rowOf(x) {
@@ -9233,7 +9262,7 @@ function rowOf(x) {
 function barPick() {
   if (!NB || !isPerson()) return null;
   const all = nextSteps();
-  const order = ["stopped", "hub-address", "budget", "cloud_limit", "chain-limit", "fetch", "key", "question", "held", "model", "proposal", "approve", "lock-run", "join", "offer", "note", "signoff", "step-stuck", "stuck", "repeat", "quiet", "asleep", "helper-old", "machine"];
+  const order = ["stopped", "hub-address", "budget", "cloud_limit", "chain-limit", "fetch", "key", "question", "held", "model", "proposal", "approve", "raise", "lock-run", "join", "offer", "note", "signoff", "step-stuck", "stuck", "repeat", "quiet", "asleep", "helper-old", "machine"];
   const needs = all.filter((x) => NEEDS_YOU.has(x.k)).map((x, i) => [x, i]).sort((a, b) => order.indexOf(a[0].k) - order.indexOf(b[0].k) || a[1] - b[1]).map(([x]) => rowOf(x));
   return { all, needs, ideas: all.filter((x) => !NEEDS_YOU.has(x.k)) };
 }

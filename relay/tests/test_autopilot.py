@@ -1,13 +1,13 @@
 """Autopilot: the head's one switch. On, agents run code, get their models and start the runs they propose without
-asking, inside the notebook's caps; a GPU, the internet, a long run or a cap still asks; every step is said in the
-activity, and spending past half and 90% of the budget is a notification. Off is the approvals as they were."""
+asking, inside the notebook's caps and autopilot's limits (GPU minutes a day, the longest run, the internet); past a
+limit or a cap it asks; every step is said in the activity, and spending past half and 90% of the budget is a
+notification. Off is the approvals as they were."""
 import time
 
 import pytest
 from fastapi.testclient import TestClient
 
 from relay import sandbox
-from relay.autopilot import LONG_MINUTES
 from relay.experiments import ExperimentIn
 from relay.hub import create_app
 from relay.tests.test_hosted import ADMIN, H, SCRIPT, SEEN, FakeChat, until
@@ -68,18 +68,18 @@ def test_off_a_run_waits_and_on_it_starts_and_is_logged(lab):
     until(lambda: app.state.experiments.get({"handle": "kobby", "role": "human"}, e["id"])["status"] == "done")
 
 
-def test_a_gpu_the_internet_a_long_run_and_a_person_still_ask(lab):
+def test_past_a_limit_and_a_person_still_ask(lab):
     c, app, kobby, x = lab
     c.put(f"/labs/{x['id']}", headers=H(kobby), json={"autopilot": True})
-    gpu = propose(app, x, title="Train", preset="pytorch-gpu")
+    gpu = propose(app, x, title="Train", preset="pytorch-gpu", minutes=70)
     net = propose(app, x, title="Download", network=True)
-    long_ = propose(app, x, title="Sweep", minutes=LONG_MINUTES + 15)
+    long_ = propose(app, x, title="Sweep", minutes=150)
     mine = c.post("/experiments", headers=H(kobby), json={"lab": x["id"], "title": "Mine", "code": "print(1)"}).json()
     assert [r["status"] for r in (gpu, net, long_, mine)] == ["proposed"] * 4
     said = " ".join(events(app, x["id"]))
-    assert "Autopilot left “Train” for kobby: it runs on a GPU." in said
-    assert "Autopilot left “Download” for kobby: it needs the internet." in said
-    assert f"Autopilot left “Sweep” for kobby: it asks for {LONG_MINUTES + 15} minutes, over {LONG_MINUTES}." in said
+    assert "Autopilot left “Train” for kobby: it needs 70 GPU minutes, and 60 of its 60 a day are left." in said
+    assert "Autopilot left “Download” for kobby: it needs the internet, and autopilot keeps runs offline." in said
+    assert "Autopilot left “Sweep” for kobby: it asks for 150 min, and autopilot starts runs up to 2 h." in said
     assert "Autopilot left “Mine”" not in said                                       # a person's own run is theirs to run
 
 
@@ -112,7 +112,7 @@ def test_agents_are_told_in_their_card(lab):
     c.put(f"/labs/{x['id']}", headers=H(kobby), json={"autopilot": True})
     assert "Autopilot is on: for work you were given, submit runs; they start without approval within the caps" in card()
     assert "When the person only asked or wondered, answer first" in card()
-    assert f"over {LONG_MINUTES} minutes" in card()
+    assert "60 GPU minutes in any 24 hours (60 left now), runs up to 2 h each, no internet" in card()
 
 
 def _card(app, x):

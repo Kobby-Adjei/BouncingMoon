@@ -5,7 +5,8 @@ The hub owns the loop. Models only do bounded tasks inside it: propose hypothese
 another's. Everything else is code:
 
 - The lease. Before bed the head sets: until when, the AI budget, cloud and GPU minutes, the longest single run, and
-  how many rounds of how many hypotheses. While it runs, a proposed experiment that fits (on the lab's own machine,
+  how many rounds of how many hypotheses. On autopilot, GPU minutes and the longest run default to its limits (what's left
+  of its GPU minutes: night and day share them). While it runs, a proposed experiment that fits (on the lab's own machine,
   no internet, short enough, within the minutes left) is approved under the lease; anything else waits for the head,
   as always.
 - Rounds. Round N takes up to K untested hypotheses (or gives one agent a task to propose them, with every dead end
@@ -59,8 +60,9 @@ class CampaignIn(BaseModel):
     ends: Optional[float] = None                                # the moment it stops, as the person picked it
     budget: float = Field(default=8, gt=0, le=1000)            # dollars of AI spend for the night
     cloud_minutes: int = Field(default=60, ge=0, le=1440)
-    gpu_minutes: int = Field(default=0, ge=0, le=1440)
-    run_minutes: int = Field(default=15, ge=1, le=120)         # the longest single run approved without the head
+    gpu_minutes: Optional[int] = Field(default=None, ge=0, le=10_000)   # left out: autopilot's GPU minutes a day (autopilot.py)
+    run_minutes: Optional[int] = Field(default=None, ge=1, le=360)      # the longest single run approved without the head; left
+                                                                         # out: autopilot's longest run, so the two agree
     rounds: int = Field(default=3, ge=1, le=ROUNDS_MAX)
     per_round: int = Field(default=4, ge=1, le=PER_ROUND_MAX)
 
@@ -225,6 +227,13 @@ class Campaigns:
                 raise CampaignError("An overnight run is already going in this lab.")
             if not self.workers(c, lab["id"]):
                 raise CampaignError("No one in this lab works on their own yet. Add Claude, GPT, Gemini or Grok, or Claude Code or Codex.")
+            from .autopilot import gpu_used, limits, on
+            # what the head left out: on autopilot, its limits (GPU minutes: what's left of its 24 hours, one pool with the
+            # day's runs, autopilot.gpu_used); autopilot off, no GPU and runs up to 15 min, as before
+            lim = limits(lab)
+            gpu0 = max(0, lim["gpu_day"] - gpu_used(c, lab["thread"], hub.now())) if on(lab) else 0
+            body = body.model_copy(update={"gpu_minutes": gpu0 if body.gpu_minutes is None else body.gpu_minutes,
+                                           "run_minutes": (lim["run_max"] if on(lab) else 15) if body.run_minutes is None else body.run_minutes})
             left = lab["budget"] - hub.hosted.spent(c, lab["id"])
             if body.budget > left + 1e-9:
                 raise CampaignError(f"The lab has ${left:.2f} left of its ${lab['budget']:.2f} limit. Raise the lab's limit, or ask for less.")

@@ -158,6 +158,13 @@ def ended(hub, c, row, status: str, said: str) -> None:
     hook = getattr(hub, "on_run_end", None)
     if hook:
         hook(c, row, status, said)
+    auto = getattr(hub, "autopilot", None)
+    if auto and row["preset"] == "pytorch-gpu" and status in FINISHED and hasattr(hub, "store"):
+        # a GPU run is over, maybe early: GPU minutes it didn't use are free again, and a run waiting on them may go now
+        lab = c.execute("SELECT id FROM labs WHERE thread=?", (row["thread"],)).fetchone() \
+            if c.execute("SELECT 1 FROM sqlite_master WHERE name='labs'").fetchone() else None
+        if lab:
+            hub.store.after_commit(lambda lab_id=lab["id"]: auto.waiting(lab_id))
     if "again_of" in row.keys() and row["again_of"]:     # a run again: say plainly whether it came out the same
         verdict = compare(c, c.execute("SELECT * FROM experiments WHERE id=?", (row["id"],)).fetchone())
         if verdict and verdict["verdict"] != "waiting":
@@ -1068,6 +1075,8 @@ class Experiments:
         bad = [x for x in reqs if not PACKAGE_RE.match(x) or x.startswith("-")]
         if bad:
             raise ExperimentError(f"Not a package name: {bad[0][:60]}. List packages like pandas or numpy==2.1.")
+        if body.runner and body.runner.strip().lower() == CLOUD_RUNNER and body.runner != CLOUD_RUNNER:
+            body = body.model_copy(update={"runner": CLOUD_RUNNER})     # "Cloud", as the notebook's machines list shows it
         models = self.models_of(body)
         self.fetch_listing(body)                       # any network first: the transaction below holds the hub's writes
         if body.network and again_of is None and not body.replaces:
@@ -1905,11 +1914,14 @@ class Experiments:
             for r in self.stranded(c, lab):
                 models = "models" in r.keys() and bool(json.loads(r["models"] or "[]"))
                 why = auto.blocks(c, lab, {**dict(r), "runner": CLOUD_RUNNER}) if auto and ap.on(lab) else "autopilot is off."
+                if not why and r["preset"] == ap.GPU_PRESET:  # the head's GPU run, for their machine: the cloud's GPU is the head's call
+                    why = "it needs a GPU, and only the head sends a GPU run to the cloud's"
                 if not why:
                     self.to_cloud(c, lab, r, ", on autopilot: only the cloud runs model calls" if models else
                                   f", on autopilot: {r['runner']} isn't connected")
                 elif models:
                     now = self.hub.now()
+                    ap.forget(c, "id=? AND status='approved' AND started IS NULL", (r["id"],))
                     c.execute("UPDATE experiments SET status='proposed', runner=NULL, approved_by=NULL, decided=NULL, updated=?"
                               " WHERE id=? AND status='approved' AND started IS NULL", (now, r["id"]))
                     self.hub.labs.event_in(c, r["thread"], "run", f"“{r['title']}” calls AI models, which only the cloud runs, "

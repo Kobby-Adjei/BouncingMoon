@@ -6,8 +6,9 @@ why it's worth asking. A question an agent's work couldn't answer (finish_task's
 fail?" child by itself, so a dead end becomes the next thing to look at instead of a stop.
 
 States: queued, working (its task is open; "running now" while its task has a run going), answered, failed ("didn't
-work"), asks (waits on you: it needs a GPU, a long run or real money, so it waits for Yes, run it / Not yet), stuck (its
-task is stuck on the person), parked (Not yet), dropped.
+work"), asks (waits on you: it needs a GPU, a long run or real money, so it waits for Yes, run it / Not yet; on autopilot
+it is queued like the rest, and its runs start inside autopilot's limits, autopilot.py), stuck (its task is stuck on the
+person), parked (Not yet), dropped.
 
 Who works on what is code, not a prompt:
 - Autopilot on: when a task ends and nothing in the chain is being worked on, the hub gives the top queued question
@@ -84,8 +85,8 @@ RULE = ("Close every question with `lesson`: what it teaches, in one plain sente
         "could answer it, and don't load more than the question needs. Dig with code. Before you settle on an answer, probe the data and models with short exploring scripts (run_code "
         "in the cloud, else run_experiment): look at the data's shape, a few examples, a quick baseline, a plot. Each finding "
         "raises the next questions: when you finish, give finish_task `raises`, up to 3 next questions ranked best first, each "
-        "with `why` it's worth asking, and `needs` when answering it needs a GPU, a run over 30 minutes or real money (the "
-        "person then says Yes or Not yet). If your approach didn't work, say so with `dead_end`: a \"Why did that fail?\" "
+        "with `why` it's worth asking, and `needs` when answering it needs a GPU, a long run or real money (with "
+        "autopilot off the person then says Yes or Not yet; on autopilot its runs start inside autopilot's limits). If your approach didn't work, say so with `dead_end`: a \"Why did that fail?\" "
         "question follows by itself, so a dead end is the next thing to look at. Work on a question is exploring: its runs count "
         "toward no idea's verdict. A finding that should count becomes an idea with a declared test (propose_hypothesis).")
 TALK_RULE = ("Talk to your teammates in plain words when it helps the work (\"Can you check my matching isn't unfair to deep "
@@ -93,8 +94,8 @@ TALK_RULE = ("Talk to your teammates in plain words when it helps the work (\"Ca
 
 RAISES_SCHEMA = {"type": "array", "maxItems": RAISE_MAX, "description": (
     "Up to 3 questions this answer raises, best first: each {text, why, needs}. text: the question in plain words. why: "
-    "one line on why it's worth asking now. needs: only when answering it needs a GPU, a run over 30 minutes or real money "
-    "(\"the graphics card, about 20 minutes\"): the person says Yes or Not yet first."),
+    "one line on why it's worth asking now. needs: only when answering it needs a GPU, a long run or real money "
+    "(\"the graphics card, about 20 minutes\"): with autopilot off the person says Yes or Not yet first."),
     "items": {"type": "object", "properties": {"text": {"type": "string"}, "why": {"type": "string"}, "needs": {"type": "string"}},
               "required": ["text"], "additionalProperties": False}}
 LESSON_SCHEMA = {"type": "string", "description": (
@@ -580,8 +581,11 @@ class Chain:
         self.pick(c, t["lab"])
 
     # ------------------------------------------------------------ the next question
-    def top(self, c, lab_id: str):
-        return c.execute("SELECT * FROM questions WHERE lab=? AND state='queued' ORDER BY approved DESC, rank, id LIMIT 1", (lab_id,)).fetchone()
+    def top(self, c, lab_id: str, asks: bool = False):
+        """The next question to pick. `asks` (autopilot): one that needs a GPU, a long run or money is picked too, after
+        the queued ones: autopilot's limits and the budget hold its runs, and past one a run waits for the head."""
+        return c.execute("SELECT * FROM questions WHERE lab=? AND state IN (%s) ORDER BY approved DESC, state='asks', rank, id LIMIT 1"
+                         % ("'queued','asks'" if asks else "'queued'"), (lab_id,)).fetchone()
 
     def owner_for(self, c, lab, q) -> Optional[str]:
         agents = lambda roles: [r["handle"] for r in c.execute(
@@ -610,7 +614,7 @@ class Chain:
                 return None
             if c.execute("SELECT 1 FROM questions WHERE lab=? AND state='working'", (lab_id,)).fetchone():
                 return None                           # one at a time: two agents never take the same question
-            q = self.top(c, lab_id)
+            q = self.top(c, lab_id, asks=True)        # only on autopilot (blocked says so otherwise)
         else:
             q = c.execute("SELECT * FROM questions WHERE id=? AND lab=?", (qid, lab_id)).fetchone()
         if q is None or q["state"] not in ("queued", "asks", "parked"):
@@ -628,7 +632,9 @@ class Chain:
         what = f"Question {q['label']}: {q['text']}"
         brief = (f"This task answers question {q['label']} of the notebook's question chain"
                  + (f", raised by question {parent['label']} (“{clean(parent['text'], 120)}”: {clean(parent['answer'], 200) or 'no answer yet'})" if parent else "")
-                 + (f". Why it's asked: {q['why']}" if q["why"] else "") + (f". {lab['head']} said yes to what it needs: {q['needs']}" if q["approved"] and q["needs"] else "")
+                 + (f". Why it's asked: {q['why']}" if q["why"] else "") + (f". {lab['head']} said yes to what it needs: {q['needs']}" if q["approved"] and q["needs"] else
+                                                                            f". It needs {q['needs']}: on autopilot its runs start inside the notebook's limits, and a run past one waits for {lab['head']}"
+                                                                            if q["needs"] else "")
                  + ". " + RULE + (" " + LOOP_RULE if EXPLAINS.match(q["text"] or "") else "") + " " + SPLIT_RULE
                  + " Start the result with the plain answer and its key numbers.")
         from .tasks import TaskError
@@ -737,6 +743,8 @@ class Chain:
             u = self.used(c, lab["id"], lim)
             why = self.blocked(c, lab, lim, u)
             rows = self.rows(c, lab["id"])
+            from .autopilot import on as on_
+            auto = on_(lab)
             tasks = {}
             ids = {r["task"] for r in rows if r["task"]} | {n for r in rows for n in json.loads(r["tasks"] or "[]")}
             for n in ids:
@@ -759,6 +767,8 @@ class Chain:
             for r in rows:
                 ts = [n for n in json.loads(r["tasks"] or "[]") if n not in hidden]
                 state = r["state"]
+                if state == "asks" and auto:          # on autopilot it is picked like the rest: nothing to say yes to
+                    state = "queued"
                 t = tasks.get(r["task"]) if r["task"] not in hidden else None
                 runs = [x for n in ts for x in runs_of.get(n, [])]
                 if state == "working" and any(x["status"] == "running" for x in runs_of.get(r["task"], [])):
@@ -772,7 +782,8 @@ class Chain:
                             "since": (t["started"] or t["created"]) if t and state in ("working", "running") else None,
                             "runs": runs[-4:], "checks": [k for n in ts for k in checks.get(n, [])][-3:], "why_fail": bool(r["why_fail"]),
                             "rank": r["rank"], "approved": bool(r["approved"]), "progress": progress})
-            nxt = self.top(c, lab["id"])
+            from .autopilot import on as on_
+            nxt = self.top(c, lab["id"], asks=on_(lab))          # what pick takes next: on autopilot, an asking question too
             talk = self.talk(c, lab, me, hidden, {n: r["label"] for r in rows for n in json.loads(r["tasks"] or "[]")})
             live = [{"who": q["owner"], "label": q["label"], "state": q["state"]} for q in out if q["state"] in ("working", "running") and q["owner"]]
             from .autopilot import on

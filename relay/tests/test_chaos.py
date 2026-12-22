@@ -6,7 +6,9 @@ People here: give and check work (also work that isn't finished, was taken back,
 anything, take a task back or give it to another agent (also in the middle of a run), stop it,
 take an agent out (with or without someone taking over), bring it back in another role, make another agent the lead,
 move an agent to another key, remove a key, import work (with a licence or none) and share the notebook, have an agent use all its steps without finishing, let a key run out of credit or be refused or rate-limited, have a provider
-go down, pause and resume, switch autopilot, and let time pass. At the end everything is mended and time passes: every
+go down, pause and resume, switch autopilot, set autopilot's limits (GPU minutes a day, the longest run, the internet),
+have an agent propose runs (on a GPU or not, long or short, online or not) and raise a limit from a waiting run's one
+tap, and let time pass. At the end everything is mended and time passes: every
 task must then be finished, or stopped with a reason a person can see. Nothing may wait in silence.
 
 CHAOS_EXAMPLES=2000 runs a deeper search (default 40 sequences in the suite).
@@ -160,6 +162,42 @@ class Notebook(RuleBasedStateMachine):
     @rule(on=st.booleans())
     def autopilot(self, on):
         self.api("put", self.lab(), json={"autopilot": on})
+
+    @rule(gpu=st.sampled_from((None, 0, 30, 60, 240)), run_max=st.sampled_from((None, 5, 60, 120, 360)), internet=st.sampled_from((None, False, True)))
+    def autopilot_limits(self, gpu, run_max, internet):
+        """The head sets autopilot's limits in the notebook's settings: up, down, or only some of them."""
+        self.api("put", self.lab(), json={"autopilot_limits": {"gpu_day": gpu, "run_max": run_max, "internet": internet}})
+
+    def _cloud(self):
+        """The notebook runs in the cloud from the first run an agent proposes (approved runs don't start here)."""
+        if getattr(self, "clouded", False):
+            return
+        self.clouded = True
+        self.s.app.state.experiments.hub.on_cloud_run = lambda eid: None
+        self.api("post", "/cloud/key", json={"token_id": "ak-1", "token_secret": "as-2"})
+        self.api("put", self.lab(), json={"runs_on": ["cloud"]})
+
+    @rule(who=st.sampled_from(AGENTS), gpu=st.booleans(), minutes=st.sampled_from((5, 45, 150, 300)), network=st.booleans())
+    def agent_proposes_run(self, who, gpu, minutes, network):
+        """An agent proposes a run: on autopilot it starts inside the limits, else it waits for the head."""
+        from relay.experiments import ExperimentIn
+        self._cloud()
+        try:
+            self.s.app.state.experiments.propose(who, ExperimentIn(lab=self.s.labx["id"], title=f"Run {minutes} {gpu} {network}",
+                                                                   code=f"print({minutes}, {gpu}, {network}, {len(self.s.tasks())})",
+                                                                   preset="pytorch-gpu" if gpu else "python", minutes=minutes, network=network))
+        except Exception as e:                          # refused (an agent taken out, a twin): said to the agent, nothing made
+            if type(e).__name__ != "ExperimentError":
+                raise
+
+    @rule(i=st.integers(0, 20), stale=st.booleans())
+    def raise_from_a_waiting_run(self, i, stale):
+        """The head taps the one button on a run waiting past a limit, now or from a page drawn before a change."""
+        offers = [p for p in self.api("get", self.lab()).json().get("problems") or [] if p.get("kind") == "approval" and p.get("ap")]
+        if offers:
+            p = offers[i % len(offers)]
+            was = {k: (v + 1 if isinstance(v, int) and not isinstance(v, bool) else v) for k, v in p["ap"]["was"].items()} if stale else p["ap"]["was"]
+            self.api("post", f"{self.lab()}/autopilot/raise", json={"run": p["run"], "was": was, "to": p["ap"]["fix"]})
 
     @rule(paused=st.booleans())
     def pause(self, paused):

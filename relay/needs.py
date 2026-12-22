@@ -1,7 +1,8 @@
 """What needs a person, and a tap on the shoulder when something does.
 
 Only things a person has to do or decide, and only for the people it is about:
-- approval  a run waits for their OK (they are who may approve it: the lab's `approval` problem names them)
+- approval  a run waits for their OK (they are who may approve it: the lab's `approval` problem names them); on autopilot,
+            a run past one of autopilot's limits says which (its row raises it in one tap)
 - limit     a notebook they head reached its AI budget or its cloud time (the `budget` and `cloud_limit` problems)
 - task      a task given to them, a sign-off included
 - question  an agent asks them something on its task (talk.py: the giver, if they can see it, else the head)
@@ -197,7 +198,7 @@ class Needs:
                     cap = e["model_cap"] if models and "model_cap" in e.keys() else None
                     ids = json.loads(e["model_ids"]) if "model_ids" in e.keys() and e["model_ids"] else None
                     out.append(it("approval", f"approval:{e['id']}", cell=e["id"], at=e["created"], actor=e["proposed_by"],
-                                  title=e["title"], cap=cap, ids=ids))
+                                  title=e["title"], cap=cap, ids=ids, ap=q.get("ap")))
             elif q["kind"] == "join" and head:
                 out.append(it("join", f"join:{r['id']}:{q['who']}", fix="join", at=q.get("at"), who=name(q["who"])))
             elif q["kind"] == "offer" and head:
@@ -305,6 +306,8 @@ class Needs:
         if k == "approval":
             label = labels.get(x["cell"])
             what = label[:1].upper() + label[1:] if label else f"“{gist(x['title'])}”"
+            if x.get("ap"):                          # past one of autopilot's limits: which one (the row raises it in one tap)
+                return f"{what} {x['ap']['say']}"
             return f"{what} waits for your OK" + (f": calls {', '.join(x['ids'][:2])}{' and more' if len(x['ids']) > 2 else ''}" if x.get("ids") else "") \
                 + (f" ({dollars(x['cap'])} cap)" if x.get("cap") else "")
         if k == "note":
