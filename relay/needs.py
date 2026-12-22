@@ -39,6 +39,7 @@ OFF_UNLESS_ASKED = ("night",)
 OPEN = ("approval", "limit", "question", "task", "stuck", "join", "offer", "note")      # what waits for the person to act: the count the app shows
 QUIET_AFTER = 3 * 86400  # seconds: a notebook nothing happened in, and its person didn't open, for this long is one they left
 VISIT_EVERY = 600         # seconds: a person's visit to a notebook is written no finer than this
+LOOK_GAP = 1800           # seconds away from a notebook after which opening it is a new look: Catch me up counts from the last one
 COLLAPSE = 600            # seconds: the same thing back within this is the same notification
 PER_HOUR = 6              # notifications a person gets in an hour, at most
 DEBOUNCE = 2.0            # a burst of changes in a lab is read once, after it settles
@@ -55,8 +56,9 @@ CREATE TABLE IF NOT EXISTS needs_seen(
   handle TEXT NOT NULL, key TEXT NOT NULL, lab TEXT NOT NULL, at REAL NOT NULL, gone REAL, PRIMARY KEY(handle, key));
 CREATE INDEX IF NOT EXISTS needs_seen_by_lab ON needs_seen(lab);
 -- each notification that went, for the hourly limit
--- when a person last had a notebook open (the app asks for its needs with here=), so one they left can go quiet
-CREATE TABLE IF NOT EXISTS lab_visits(handle TEXT NOT NULL, lab TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(handle, lab));
+-- when a person last had a notebook open (the app asks for its needs with here=), so one they left can go quiet;
+-- prev: when their look before this one ended (Catch me up: "since you last looked", the same on every device)
+CREATE TABLE IF NOT EXISTS lab_visits(handle TEXT NOT NULL, lab TEXT NOT NULL, at REAL NOT NULL, prev REAL, PRIMARY KEY(handle, lab));
 CREATE TABLE IF NOT EXISTS needs_pushed(id INTEGER PRIMARY KEY AUTOINCREMENT, handle TEXT NOT NULL, at REAL NOT NULL, kind TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS needs_pushed_by ON needs_pushed(handle, at);
 """
@@ -140,6 +142,8 @@ class Needs:
             for stmt in SCHEMA.split(";"):
                 if stmt.strip():
                     c.execute(stmt)
+            if "prev" not in {r["name"] for r in c.execute("PRAGMA table_info(lab_visits)")}:     # a hub from before Catch me up
+                c.execute("ALTER TABLE lab_visits ADD COLUMN prev REAL")
             row = c.execute("SELECT value FROM meta WHERE key='needs_since'").fetchone()
             if not row:                              # what happened before this hub could tell anyone stays quiet
                 c.execute("INSERT INTO meta(key,value) VALUES ('needs_since', ?)", (str(hub.now()),))
@@ -392,7 +396,8 @@ class Needs:
         return self.line(x, {})
 
     def visited(self, p: str, lab_id: str) -> None:
-        """`p` has notebook `lab_id` open now. Written at most every VISIT_EVERY seconds, and never in the way of a read."""
+        """`p` has notebook `lab_id` open now. Written at most every VISIT_EVERY seconds, and never in the way of a read.
+        Back after LOOK_GAP or more away: a new look, and when the last one ended is kept as prev (last_look)."""
         now = self.hub.now()
         try:
             with self.hub.store.ro() as c:
@@ -402,11 +407,22 @@ class Needs:
                 if not c.execute("SELECT 1 FROM labs WHERE id=?", (lab_id,)).fetchone():
                     return
             with self.hub.store.tx(wait=0.25) as c:
-                c.execute("INSERT INTO lab_visits(handle, lab, at) VALUES (?,?,?) ON CONFLICT(handle, lab) DO UPDATE SET at=excluded.at",
-                          (p, lab_id, now))
+                c.execute("INSERT INTO lab_visits(handle, lab, at) VALUES (?,?,?) ON CONFLICT(handle, lab) DO UPDATE SET "
+                          "prev=CASE WHEN excluded.at - lab_visits.at >= ? THEN lab_visits.at ELSE lab_visits.prev END, at=excluded.at",
+                          (p, lab_id, now, LOOK_GAP))
         except Exception as e:                       # a visit can wait: a busy database never fails the read
             if "locked" not in str(e) and "busy" not in str(e):
                 raise
+
+    def last_look(self, p: str, lab_id: str) -> Optional[float]:
+        """When `p` last looked at notebook `lab_id`, before the look they're on now: the end of their last visit if they
+        have been away LOOK_GAP or more (this visit isn't written yet), else the end of the one before it (prev). None:
+        never looked before."""
+        with self.hub.store.ro() as c:
+            r = c.execute("SELECT at, prev FROM lab_visits WHERE handle=? AND lab=?", (p, lab_id)).fetchone()
+        if not r:
+            return None
+        return r["at"] if self.hub.now() - r["at"] >= LOOK_GAP else r["prev"]
 
     def left(self, c, r, p: str, here: Optional[str], now: float) -> bool:
         """Has `p` left notebook `r`: not the one open now, not opened by them, and nothing happened in it (a task moved,
@@ -626,6 +642,23 @@ def mount(app, hub, needs: Needs) -> None:
             quiet_by_lab[x["lab"]] = quiet_by_lab.get(x["lab"], 0) + 1
         return {"count": len(now_), "by_lab": by_lab, "items": now_[:50], "quiet_by_lab": quiet_by_lab,
                 "quiet": {"count": len(later), "labs": len(quiet_by_lab), "items": later[:50]}, "since": since}
+
+    @app.get("/labs/{lab_id}/catch-up")
+    def catch_up(lab_id: str, me: dict = Depends(auth)):
+        """Catch me up: since when (your last look at this notebook, on any device; null the first time). The app builds
+        the rest from the notebook it already has, the question chain and the costs: no task, no model."""
+        p = person(me)
+        with store.ro() as c:
+            try:
+                lab = needs.hub.labs.find(c, p, lab_id)
+            except Exception as e:
+                if type(e).__name__ == "LabError":
+                    raise HTTPException(404, str(e)) from None
+                raise
+        # asking is being here: the visit is written first (a new look keeps the old one's end as prev), so a tab whose
+        # needs never changed, and so never wrote a visit, can't start a new look on its own
+        needs.visited(p, lab["id"])
+        return {"lab": lab["id"], "since": needs.last_look(p, lab["id"])}
 
     @app.get("/push/key")
     def push_key():

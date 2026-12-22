@@ -1493,7 +1493,7 @@ def test_needs_you_is_one_row_per_decision_and_the_question_says_where_its_idea_
     assert "function briefCell()" not in js and '{ label: "Rules…", off: !NB, title: "What every agent reads before it works", run: rulesSheet }' in js and "See the steps" not in js
     # one notebook read per tap, and what needs you is read when the hub says something changed
     assert 'if (r.state !== nbState) refresh(false, r.state);' in js and 'r.headers.get("X-Relay-State")' in js
-    assert "if (force) showViewer(); loadNeeds(force);" not in js and "if (!document.hidden && !changesOk) loadNeeds(true);" in js
+    assert "if (force) showViewer(); loadNeeds(force);" not in js and "if (!document.hidden && (!changesOk || (LAB && NB && Date.now() - needsAt >= LOOK_PING))) loadNeeds(true);" in js
     from relay import notebook
     assert '{"X-Relay-State": state} if state else {}' in open(notebook.__file__).read()
 

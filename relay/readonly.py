@@ -548,6 +548,8 @@ class Page:
             return ("New", "ok") if nv == "new" else ("Holds, shown before", "warn") if nv == "already_shown" else ("Holds", "ok")
         if x["status"] == "falsified":
             return ("Failed", "no")
+        if ((x.get("gates") or {}).get("code") or {}).get("why") == "wrong_way" and x["status"] != "withdrawn":
+            return ("Didn't hold", "no")                 # it went the other way; a second opinion still checks it (the app's standing)
         if x.get("not_tested"):                       # stopped before any result (hypotheses.not_tested): not settled either way
             return ("Not tested yet", "dim")
         if x.get("replaced"):
@@ -1003,7 +1005,7 @@ class Page:
         rows = [f"<a href='#c-title'><span>{esc(self.lab.get('question') or self.lab['name'])}</span></a>"]
         a = lambda cid, cls, label, st=None, num=None: (f"<a class='{cls}' href='#c-{esc(cid)}'><span>{esc(label)}</span>"
                                                        + (f"<span class=num>{esc(num)}</span>" if num else "")
-                                                       + (f"<span class='st sw {st[1]}'>{esc(st[0])}</span>" if st else "") + "</a>")
+                                                       + (standing_mark(st) if st and len(st[0]) > 1 else f"<span class='st {st[1]}'>{esc(st[0])}</span>" if st else "") + "</a>")
         runs, by_step = self.marks(), {}
         for c in self.nb["cells"]:
             x = self.ideas.get(c.get("idea") or "")
@@ -1039,6 +1041,32 @@ class Page:
             head = f"<summary><span class=sn>{i + 1}</span><span class=sname>{esc(st['name'])}</span>{done}</summary>"
             rows.append(f"<details class='tstep{'' if items else ' bare'}'{' open' if i == at else ''}>{head}{''.join(items)}</details>")
         return "".join(rows)
+
+
+# ---------------------------------------------------------------- an idea's standing as one mark (web/app.js standingIcon)
+# the same mark the app's contents and Catch me up draw: the word is its title and label, never text in the narrow column
+_ICON = {"check": "<path d='M3 8.6l3.2 3.1L13 4.6'/>", "x": "<path d='M4 4l8 8M12 4l-8 8'/>",
+         "turned": "<path d='M11.5 13V6.5a3.5 3.5 0 0 0-7 0V13'/><path d='M2.2 10.7L4.5 13l2.3-2.3'/>", "dash": "<path d='M4 8h8'/>",
+         "wait": "<circle cx=8 cy=8 r=4 />", "work": "<circle cx=8 cy=8 r=5 stroke-dasharray='2.2 2.4'/>"}
+
+
+def standing_icon(word: str, tone: str) -> str:
+    if tone in ("ok", "warn"):
+        return "check"
+    if word == "Didn't hold":
+        return "turned"
+    if tone == "no":
+        return "x"
+    if word.startswith(("Testing", "Being tested")):
+        return "work"
+    return "wait" if word.startswith("Not tested") else "dash"
+
+
+def standing_mark(st) -> str:
+    word, tone = st
+    return (f"<span class='st {esc(tone)}' role=img title='{esc(word)}' aria-label='{esc(word)}'><svg class=i viewBox='0 0 16 16' width=15 height=15 "
+            f"aria-hidden=true focusable=false fill=none stroke=currentColor stroke-width=1.5 stroke-linecap=round stroke-linejoin=round>"
+            f"{_ICON[standing_icon(word, tone)]}</svg></span>")
 
 
 # ---------------------------------------------------------------- the plots, as the app draws them (web/app.js)
@@ -1794,11 +1822,11 @@ def show_block(b: dict, page=None) -> str:
     if t == "compare":
         side = lambda x: f"<div class=sb-col><p class=sb-ctitle>{esc(x['title'])}</p><ul>" + "".join(f"<li>{esc(i)}</li>" for i in x["items"]) + "</ul></div>"
         return "<div class='sb sb-compare'>" + title(b.get("title")) + "<div class=sb-cols>" + side(b["left"]) + side(b["right"]) + "</div></div>"
-    if t == "metric":
+    if t == "metric":                                # as the app draws it: ink, the arrow and sign say the way, "better" or "worse" in words
         d = b.get("delta")
-        good = "" if d is None or not b.get("better") or d == 0 else "ok" if (d > 0) == (b["better"] == "up") else "no"
-        delta = (f"<span class='sb-delta {good}'>{'+' if d > 0 else '−' if d < 0 else '±'}{_numtxt(abs(d))}"
-                 f"{(' ' + esc(b['delta_label'])) if b.get('delta_label') else ''}</span>") if d is not None else ""
+        way = "" if not d or not b.get("better") else ", better" if (d > 0) == (b["better"] == "up") else ", worse"
+        delta = (f"<span class=sb-delta>{'↑ +' if d > 0 else '↓ −' if d < 0 else '±'}{_numtxt(abs(d))}"
+                 f"{(' ' + esc(b['delta_label'])) if b.get('delta_label') else ''}{way}</span>") if d is not None else ""
         return (f"<div class='sb sb-metric'><span class=sb-mlabel>{esc(b['label'])}</span><span class=sb-mvalue><b>{_numtxt(b['value'])}</b>"
                 + (f"<span class=sb-unit>{esc(b['unit'])}</span>" if b.get("unit") else "") + f"</span>{delta}</div>")
     if t == "chart":
