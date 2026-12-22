@@ -2287,7 +2287,16 @@ function toolbar() {
     h("button", { class: "tool cmdk", type: "button", "data-k": "cmdk", "aria-haspopup": "dialog", "aria-keyshortcuts": "Meta+K Control+K", "aria-label": "Commands", title: "Commands (⌘ or Ctrl + K)", onclick: openCmd }, "⌘K"),
     runtimeButton(), budgetChip());
 }
-const jump = (id) => { if (NB && !$("c-" + id) && drawnAt(id, winStart()) >= 0 && drawnAt(id, winStart()) < winStart()) return reveal(id).then((ok) => { if (ok) jump(id); });   // earlier work: the window widens to it
+// a jump somewhere else lets go of a reply nothing is typed in yet (Dec 22: the Ask box still said "Replying to
+// open-run on cell [275]" while [344] was read). With words in the box, it stays, and its cell is a link
+function letGoOfReply(id) {
+  const p = askState.pin;
+  if (!p || p.cid === id || !askNode || askLab !== LAB || askNode.ta.value.trim()) return;
+  askState.pin = null; askState.lock = null; ui.reply = null;
+  draw(); askNode.paint();
+}
+const jump = (id) => { letGoOfReply(id);
+  if (NB && !$("c-" + id) && drawnAt(id, winStart()) >= 0 && drawnAt(id, winStart()) < winStart()) return reveal(id).then((ok) => { if (ok) jump(id); });   // earlier work: the window widens to it
   const ch = NB && !$("c-" + id) && NB.cells.find((c) => c.id === id && c.chore);
   if (ch) { ui.open.add("chores-" + (ch.step || 0)); draw(); }
   const dg = NB && !$("c-" + id) && dcGroups().find((g) => g.some((k) => k.id === id));      // a check folded in its batch
@@ -2418,7 +2427,11 @@ const TOC_MARK = { ok: ["check", "ok", "done"], fail: ["x", "no", "failed"], nee
 const tmark = (k, word) => { const [icon, cls, says] = TOC_MARK[k]; return h("span", { class: "st " + cls, role: "img", title: word || says, "aria-label": word || says }, IC[icon]()); };
 // a title and its mark, no bare number: a run's result belongs on its cell, with its word (Dec 19: "Δ +55.93", "74.40")
 const anchor = (id, cls, label, st) => h("a", { class: cls, href: "#c-" + id, title: label, onclick: (e) => { e.preventDefault(); jump(id); } },
-  h("span", { text: label }), !st ? null : st.nodeType ? st : h("span", { class: "st sw " + st[1], text: st[0] }));
+  h("span", { text: label }), !st ? null : st.nodeType ? st : standingMark(st));
+// an idea's standing in the contents: its mark only, the word its title and label (a word in that narrow column wrapped
+// to three lines and was cut at the edge: "Not / sted / yet")
+const standingMark = ([word, tone]) => h("span", { class: "st " + tone, role: "img", title: word, "aria-label": word },
+  IC[tone === "ok" ? "check" : tone === "no" ? "x" : /^Testing/.test(word) ? "work" : /^Not tested/.test(word) ? "wait" : tone === "warn" ? "check" : "dash"]());
 // The contents: the question, then each step as a heading that folds (the current one open, the past ones shut), with
 // only what the research is under it: ideas and where they stand, papers, runs with ✓/✕ (their numbers are on their cells), what an agent
 // found, what waits for you, your notes. The lead's chores (handing a step out, wrapping it up) and the checks under a
@@ -7365,10 +7378,10 @@ function showBlock(c, x, b, i) {
   if (b.type === "compare") return h("div", { class: "sb sb-compare" }, title(b.title), h("div", { class: "sb-cols" },
     ...["left", "right"].map((side) => h("div", { class: "sb-col" }, h("p", { class: "sb-ctitle", text: b[side].title }), h("ul", null, ...b[side].items.map((t) => h("li", { text: t })))))));
   if (b.type === "metric") {
-    const d = b.delta, good = d == null || !b.better || d === 0 ? "" : (d > 0) === (b.better === "up") ? "ok" : "no";
+    const d = b.delta;          // which way it moved, in ink: the arrow and the sign say it (red is for what failed, and a delta didn't)
     return h("div", { class: "sb sb-metric" }, h("span", { class: "sb-mlabel", text: b.label }),
       h("span", { class: "sb-mvalue" }, h("b", { text: typeof b.value === "number" ? shownum(b.value) : b.value }), b.unit ? h("span", { class: "sb-unit", text: b.unit }) : null),
-      d != null ? h("span", { class: "sb-delta " + good, text: `${d > 0 ? "+" : d < 0 ? "−" : "±"}${shownum(Math.abs(d))}${b.delta_label ? " " + b.delta_label : ""}` }) : null);
+      d != null ? h("span", { class: "sb-delta", text: `${d > 0 ? "↑ +" : d < 0 ? "↓ −" : "±"}${shownum(Math.abs(d))}${b.delta_label ? " " + b.delta_label : ""}` }) : null);
   }
   if (b.type === "chart") return showChart(b, { key: `${x.id}:${i}` });
   if (b.type === "picture") return showPicture(b);
@@ -9263,10 +9276,14 @@ function rowOf(x) {
   const opts = (x.opts || []).filter(goes), first = opts.find((o) => o.primary) || opts[0] || null;
   const tag = x.uid || x.at || "";
   const suf = tag ? `-${tag}` : "";
+  // a question of two short answers has both in view, one press each: Dec 22, "A100 or T4?" showed A100 and hid T4
+  // behind ⋯. Three or more keep the recommended one in view and the rest behind ⋯ (one press and one ⋯ fit a phone)
+  const rest = opts.filter((o) => o !== first);
+  const few = x.k === "question" && rest.length === 1 && opts.every((o) => o.label.length <= 24);
   const main = first ? { label: first.label, run: first.run, k: `next-${x.k}-${first.k}${suf}` } : goes(x) ? { label: x.label, run: x.run, k: `next-${x.k}${x.k2 ? "-" + x.k2 : ""}${suf}`, icon: x.icon } : null;
-  const more = [...opts.filter((o) => o !== first), first && goes(x) ? { label: x.label, run: x.run, k: "words" } : null, ...[].concat(x.alt || [])].filter(Boolean)
+  const more = [...(few ? [] : rest), first && goes(x) ? { label: x.label, run: x.run, k: "words" } : null, ...[].concat(x.alt || [])].filter(Boolean)
     .map((a) => ({ label: a.label, k: `next-${x.k}-${a.k || "alt"}${suf}`, run: a.run }));
-  const shown = (x.shown || []).filter(goes).map((a) => ({ label: a.label, k: `next-${x.k}-${a.k}${suf}`, run: a.run }));   // a question's other answers, in view
+  const shown = [...(few ? rest : []), ...(x.shown || []).filter(goes)].map((a) => ({ label: a.label, k: `next-${x.k}-${a.k}${suf}`, run: a.run }));   // a question's other answers, in view
   return { ...x, main, more, shown, faces: x.faces || [] };
 }
 // what the top of the notebook shows: every decision that waits on you, most pressing first; what would only help is
@@ -11362,12 +11379,206 @@ function runtimeMenu() {
 }
 // a helper's version, as its person needs it: up to date, or an update on its way (it updates itself)
 const versionWord = (a) => { const l = a && a.listener; return !l || !l.version ? null : l.version === "current" ? "up to date" : "update waiting"; };
-const catchUp = () => { const lab = LAB, lead = leadOf(); return here(lab, press(async () => { const x = await api("POST", `/labs/${enc(lab)}/tasks`, { to: lead, what: "Catch me up" });
+// ------------------------------------------------------------------ Catch me up: where we are, what we've done, where we're going
+// Built at once from the record, with no task and no model call: the notebook the app already has (the plan, the ideas,
+// the cells, the lead's three moon-strip lines), the Needs you rows, and two reads the hub already serves (the question
+// chain, the costs), counted from your last look at this notebook on any device (GET /labs/{id}/catch-up, relay/needs.py
+// last_look). Each row goes to its cell and has one ⋯. Asking the lead for a fresh story (catchUpAsk, a task) stays an
+// option at its foot. A wide sheet from the right; the notebook stays still behind it.
+const CU_FOLD = 6;                       // rows a group shows before "n more"
+// how an idea stands, as one mark and one word (the words of its cell: standing)
+const cuIdea = (x) => { const [word, tone] = standing(x);
+  return { word, tone, icon: tone === "ok" ? "check" : tone === "no" ? "x" : x.status === "testing" ? "work" : /^Not tested/.test(word) ? "wait" : "dash" }; };
+const cuMark = (icon, tone, word) => h("span", { class: "cu-st " + tone }, IC[icon](), h("span", { text: word }));
+const sig2 = (v) => Number(Math.abs(v).toPrecision(2));
+const signWord = (v) => (v > 0 ? "+" : v < 0 ? "−" : "±");
+// an idea's difference, said one way: a share (both means between 0 and 1) in points, as people and the lead's update
+// say it ("+3.8 points"); anything else in the metric's own units. The exact difference is in its title.
+function cuDiff(x) {
+  const s = x.stats, t = x.test;
+  if (!s || s.diff == null || !t) return null;
+  const arms = Object.values(s.arms || {}).map((a) => a.mean).filter((v) => v != null);
+  const share = arms.length > 0 && arms.every((v) => v >= 0 && v <= 1);
+  const big = share ? `${signWord(s.diff)}${sig2(s.diff * 100)} points` : `${signWord(s.diff)}${sig2(s.diff)}`;
+  const a = s.arms && s.arms[t.arm], b = s.arms && s.arms[t.baseline];
+  const p = /p = ([\d.e-]+)/.exec((((x.gates || {}).code) || {}).says || "");
+  const pct = (v) => `${Number((v * 100).toFixed(1))}%`, at = (v) => share ? pct(v) : shownum(v);     // a share's means as percents, as its points
+  const small = [a && b ? `${at(a.mean)} vs ${at(b.mean)}` : share ? null : t.metric, p ? `p ${sig2(Number(p[1]))}` : null].filter(Boolean).join(" · ");
+  return { big, small, title: `${t.metric}: ${t.arm} ${a ? shownum(a.mean) : "?"} against ${t.baseline} ${b ? shownum(b.mean) : "?"}, a difference of ${s.diff > 0 ? "+" : ""}${shownum(s.diff)}` };
+}
+// a run's number from its own METRIC lines (read as the run cell reads them): each arm's mean of one metric, the higher first
+function cuRunNumber(c) {
+  const ms = metricsOf([c.kept, c.log, c.out].filter(Boolean).join("\n"));
+  if (!ms.length) return null;
+  const want = c.idea && idea(c.idea) && idea(c.idea).test ? idea(c.idea).test.metric : ms[0].name, by = {};
+  for (const m of ms) if (m.name === want) (by[m.arm || want] = by[m.arm || want] || []).push(m.value);
+  const arms = Object.entries(by).map(([a, v]) => [a, mean(v)]).sort((p, q) => q[1] - p[1]);
+  if (!arms.length) return null;
+  return arms.length === 1 ? [shownum(arms[0][1]), arms[0][0]] : [`${shownum(arms[0][1])} vs ${shownum(arms[1][1])}`, `${arms[0][0]} vs ${arms[1][0]}`];
+}
+// the lead's three moon-strip lines (narrate.py WHERE_DESCRIPTION), each at the head of its own part
+function cuStory() {
+  const w = NB.where && NB.where.say ? NB.where : null;
+  if (!w) return {};
+  const lines = briefLines(w.say), up = (t) => AGENTS[t.split(/\s/)[0]] || t.split(/\s/)[0] === ME.handle ? t : t.replace(/^\p{Ll}/u, (ch) => ch.toUpperCase());   // a name keeps its own case
+  const out = lines ? { "where we are": up(lines[0]), "who did what": up(lines[1]), "what happens next": up(lines[2]) } : { "where we are": w.say.trim() };
+  return { ...out, by: w.by, at: w.said_at };
+}
+async function catchUpSheet() {
+  if (!NB || !LAB) return;
+  const lab = LAB;
+  const [look, chain, spend] = await Promise.all([api("GET", `/labs/${enc(lab)}/catch-up`).catch(() => null), api("GET", `/labs/${enc(lab)}/chain`).catch(() => null),
+    isHead() ? api("GET", `/labs/${enc(lab)}/spend`).catch(() => null) : null]);
+  if (LAB !== lab || !NB) return;
+  // since: your last look, as the hub keeps it; the first time on this hub, what this browser remembers; else everything
+  const since = (look && look.since) || (ui.since && ui.since.lab === lab && ui.since.at) || 0;
+  const open = new Set();
+  const titleId = `cu-title-${++uid}`;
+  const d = h("dialog", { class: "sheet yq cu", "aria-labelledby": titleId, "data-k": "catchup-sheet" });
+  const body = h("div", { class: "cu-body", "data-k": "cu-body" });
+  const go = (cell) => () => { d.close(); requestAnimationFrame(() => jump(cell)); };
+  const num = (cell) => ui.nums && ui.nums.get(cell);
+  const when = (t) => !t ? "" : t > since ? (Date.now() / 1000 - t < 20 * 3600 ? hhmm(t) : day(t)) : "earlier";
+  const whoBox = (handle, ring) => handle ? h("span", { class: "cu-who" }, avatar(handle, "sm " + (ring || "")), h("span", { text: nm(handle) })) : h("span");
+  const dots = (label, items, k) => h("button", { class: "x", type: "button", "data-k": "cu-more-" + k, "aria-haspopup": "menu", "aria-expanded": "false", title: "More", "aria-label": `More for ${label}`,
+    onclick: (e) => { e.stopPropagation(); menu(e.currentTarget, items, { label }); } }, IC.more());
+  // one row: mark and word, its number (when it has one), its words and one plain line, who, when, ⋯
+  function row({ mark, number, text, sub, who, ring, at, cell, items = [], acts, k }) {
+    const label = short(text, 60), go_ = cell ? go(cell) : null, n = cell && num(cell);
+    const all = [...(cell ? [{ label: n ? `Go to cell [${n}]` : "Go to its cell", run: go_ }] : []), ...items];
+    return h("div", { class: "cu-row" + (acts ? " cu-need" : number === undefined ? " nonum" : ""), role: cell ? "link" : null, tabindex: cell ? "0" : null, "data-k": "cu-" + k, "data-to": cell || null,
+      onclick: (e) => { if (go_ && !e.target.closest("button")) go_(); }, onkeydown: (e) => { if (go_ && e.key === "Enter" && e.target === e.currentTarget) go_(); } },
+      mark, number === undefined ? null : h("span", { class: "cu-num" }, ...[].concat(number || "")),
+      h("span", { class: "cu-txt" }, h("span", { text }), sub ? h("span", { class: "cu-sub", text: sub }) : null),
+      acts ? h("span", { class: "cu-acts" }, ...acts) : whoBox(who, ring), h("span", { class: "cu-when", text: when(at) }), all.length ? dots(label, all, k) : h("span"));
+  }
+  function group(key, head, rows, hint) {
+    if (!rows.length) return null;
+    const shut = rows.length > CU_FOLD && !open.has(key), shown = shut ? rows.slice(0, CU_FOLD) : rows;
+    return h("div", { class: "cu-grp", "data-k": "cu-group-" + key }, head ? h("div", { class: "cu-gh" }, h("b", { text: head }), hint ? h("span", { text: hint }) : null) : null, ...shown,
+      rows.length > CU_FOLD ? h("button", { class: "cu-fold", type: "button", "data-k": "cu-fold-" + key, "aria-expanded": String(!shut),
+        onclick: () => { shut ? open.add(key) : open.delete(key); paint(); } }, h("span", { "aria-hidden": "true", text: shut ? "›" : "⌃" }),
+        shut ? `${rows.length - CU_FOLD} more` : "Fewer") : null);
+  }
+  const autopilotHint = (l) => l.autopilot ? "autopilot gives the top one out when the work in hand ends" : "each waits for your Go";
+  const looked = since ? `since you last looked, ${hhmm(since)}${Date.now() / 1000 - since < 20 * 3600 ? "" : ", " + day(since)}` : "";
+
+  function paint() {
+    if (LAB !== lab || !NB) { d.close(); return; }
+    const top = body.scrollTop, lab_ = NB.lab, cells = NB.cells, story = cuStory();
+    const storyLine = (key) => story[key] ? h("div", { class: "cu-story", "data-k": "cu-story-" + key.split(" ")[0] }, avatar(story.by, "sm"), h("p", { text: story[key] }),
+      h("span", { class: "cu-by", text: `${nm(story.by)}, ${ago(story.at) === "now" ? "just now" : ago(story.at) + " ago"}` })) : null;
+    // ---- where we are: the question, the step, what's running and who runs it
+    const working = cells.some((c) => c.status === "working" || (c.kind === "experiment" && ["approved", "running"].includes(c.status)));
+    const steps = (lab_.steps || []).length ? h("ol", { class: "cu-steps", "aria-label": "The plan" }, ...lab_.steps.map((s, i) => {
+      const past = i < lab_.step, now = i === lab_.step;
+      return h("li", { class: past ? "done" : now ? "now" : "", "aria-current": now ? "step" : null },
+        past ? h("span", { class: "ok", role: "img", title: "Done", "aria-label": "done" }, IC.check()) : now && working ? h("span", { class: "wk", role: "img", title: "Agents are working here", "aria-label": "working" }, IC.work()) : null,
+        h("span", null, h("span", { class: "n", text: `${i + 1} ` }), s.name, now ? h("span", { class: "cu-now", text: `The step it's on, ${i + 1} of ${lab_.steps.length}` }) : null));
+    })) : null;
+    const running = [];
+    for (const c of cells) {
+      const n = c.narration || {};
+      if ((c.kind === "task" || c.kind === "check") && c.status === "working" && n.state !== "need")
+        running.push(row({ mark: cuMark("work", "wk", "Working"), text: c.what, sub: n.progress || (n.intent_given && n.intent !== c.what ? n.intent : null), who: c.by, ring: "busy", at: c.started, cell: c.id, k: c.id,
+          items: c.task && mayReply(c) ? [{ label: `Write to ${nm(c.by)}…`, run: () => { d.close(); requestAnimationFrame(() => openReply(c)); } }] : [] }));
+      else if (c.kind === "experiment" && ["approved", "running"].includes(c.status))
+        running.push(row({ mark: cuMark("work", "wk", c.status === "running" ? "Running" : "Starting"), text: c.title, sub: c.gpu ? "On a GPU" : null, who: c.by, ring: "busy", at: c.started, cell: c.id, k: c.id }));
+    }
+    const where = h("section", { class: "cu-sec", "data-k": "cu-where" }, h("h3", null, "Where we are"),
+      storyLine("where we are"),
+      h("div", { class: "cu-q" }, h("span", { class: "cu-lab", text: "The question" }), h("span", { class: "cu-qtext", text: lab_.question || lab_.name })),
+      steps,
+      group("running", running.length ? `Running now · ${running.length}` : null, running) || h("p", { class: "cu-none", text: "Nothing is running." }));
+
+    // ---- what we've done: every idea and where it stands, the runs and findings since you looked, the money
+    const ideaRows = (NB.ideas || []).filter((x) => x.status !== "withdrawn").map((x) => {
+      const st = cuIdea(x), code = (x.gates || {}).code || {}, df = cuDiff(x);
+      const number = df ? [h("span", { text: df.big, title: df.title }), df.small ? h("small", { text: df.small }) : null] : null;
+      // with a number in its column, the line under it says the test in words: the code check's own line repeats the raw difference
+      // ("Δ = +0.0310") the number column already says in points
+      const sub = x.reason && x.decided_by ? x.reason : df && x.test.words ? `Its test: ${x.test.words}` : code.says ? code.says.split(/(?<=\.)\s/)[0] : x.test ? "Its test is locked; no run yet." : "No test locked yet.";
+      const cell = (cells.find((c) => c.kind === "verdict" && c.idea === x.id) || cells.find((c) => c.kind === "idea" && c.idea === x.id) || {}).id;
+      const at = x.updated || x.created;
+      return { at, el: row({ mark: cuMark(st.icon, st.tone, st.word), number, text: `${x.label} · ${iname(x)}`, sub, who: x.by, at, cell, k: x.id }) };
+    }).sort((a, b) => (b.at > since) - (a.at > since) || b.at - a.at).map((r) => r.el);
+    const changed = (NB.ideas || []).filter((x) => x.status !== "withdrawn" && (x.updated || x.created || 0) > since).length;
+    const runs = cells.filter((c) => (c.kind === "experiment" || c.kind === "run") && ["done", "failed"].includes(c.status) && (c.finished || c.time || 0) > since)
+      .sort((a, b) => (b.finished || b.time) - (a.finished || a.time)).map((c) => { const r = cuRunNumber(c), ok = c.status === "done" && !c.exit_code;
+        return row({ mark: ok ? cuMark("check", "ok", "Ran") : cuMark("x", "no", "Failed"), number: r ? [h("span", { text: r[0] }), h("small", { text: r[1] })] : null, text: c.title || runLabel(c.ref || c.id),
+          sub: c.idea && idea(c.idea) ? `For ${idea(c.idea).label} · ${iname(idea(c.idea))}` : c.pilot ? "A pilot: its numbers count toward no idea" : null,
+          who: c.by, at: c.finished || c.time, cell: c.id, k: c.id }); });
+    const found = cells.filter((c) => (c.kind === "task" || c.kind === "check") && c.status === "done" && !c.chore && (c.finished || 0) > since && c.by !== ME.handle)
+      .sort((a, b) => b.finished - a.finished).map((c) => row({ mark: cuMark("check", "ok", "Found"), number: undefined,
+        text: bareLine(c.result) || c.what, sub: c.what, who: c.by, at: c.finished, cell: c.id, k: c.id }));
+    let spendEl = null;
+    if (spend) {
+      const rows = (spend.rows || []).filter((r) => (r.time || 0) > since), sum = rows.reduce((t, r) => t + (r.cost || 0), 0), by = {};
+      for (const r of rows) if (r.by && r.cost > 0) by[r.by] = (by[r.by] || 0) + r.cost;
+      const costs = { label: "Every charge…", run: () => { d.close(); costsSheet(); } };
+      spendEl = h("div", { class: "cu-grp", "data-k": "cu-group-spend" }, h("div", { class: "cu-gh" }, h("b", { text: "Spent" })),
+        h("div", { class: "cu-row", role: "link", tabindex: "0", "data-k": "cu-spend", onclick: (e) => { if (!e.target.closest("button")) costs.run(); }, onkeydown: (e) => { if (e.key === "Enter" && e.target === e.currentTarget) costs.run(); } },
+          h("span", { class: "cu-st dim", text: since ? "Since you looked" : "So far" }), h("span", { class: "cu-num" }, h("span", { text: money(sum) }), h("small", { text: `of ${money(spend.spent || 0)} in all` })),
+          h("span", { class: "cu-spend" }, ...Object.entries(by).sort((a, b) => b[1] - a[1]).map(([k, v]) => h("span", { class: "cu-sw" }, avatar(k, "sm"), `${nm(k)} ${money(v)}`))),
+          h("span", { class: "cu-who", text: spend.budget != null ? `${cash(spend.budget)} limit` : "" }), h("span"), dots("Spent", [costs], "spend")));
+    }
+    const did = h("section", { class: "cu-sec", "data-k": "cu-done" }, h("h3", null, "What we've done", looked ? h("span", { class: "cu-hint", text: looked }) : null),
+      storyLine("who did what"),
+      group("ideas", (NB.ideas || []).length ? "Ideas" : null, ideaRows, !since ? null : changed ? `${changed} changed since you looked` : "none changed since you looked") || h("p", { class: "cu-none", text: "No ideas yet." }),
+      group("runs", "Runs", runs), group("found", "Findings", found),
+      !runs.length && !found.length ? h("p", { class: "cu-none", text: since ? "No runs or findings since you looked." : "No runs or findings yet." }) : null, spendEl);
+
+    // ---- where we're going: what waits on you (one tap each), the chain's next questions, the next step
+    const needs = (isPerson() && NB.me.member ? nextSteps() : []).filter((x) => NEEDS_YOU.has(x.k)).map(rowOf).map((x, i) => {
+      const btn = (o, primary) => h("button", { class: "btn small" + (primary ? " primary" : ""), type: "button", "data-k": "cu-" + o.k, onclick: (e) => { e.stopPropagation(); o.run(e); } }, o.label);
+      const acts = [x.main ? btn(x.main, true) : null, ...(x.shown || []).map((a) => btn(a, false))].filter(Boolean);
+      return row({ mark: cuMark("need", "need", "Needs you"), text: x.why, at: x.since, cell: x.at, k: "need-" + i, acts, items: x.more || [] });
+    });
+    const qs = chain && chain.questions ? chain.questions : [], lead = leadOf();
+    const queued = qs.filter((q) => ["queued", "asks", "parked"].includes(q.state)).sort((a, b) => (b.approved - a.approved) || (a.rank - b.rank) || (a.id - b.id))
+      .map((q) => row({ mark: cuMark("wait", "dim", q.state === "asks" ? "Asks first" : q.state === "parked" ? "Not yet" : "Queued"), number: undefined,
+        text: `Question ${q.label}: ${q.text}`, sub: q.why ? `Why: ${q.why}` : null, who: q.owner || lead, at: q.since, k: "q" + q.id,
+        items: [...(isHead() ? [{ label: "Go now", run: here(lab, press(async () => { await api("POST", `/questions/${q.id}/go`, {}); return `Question ${q.label} is given out`; })) },
+          q.state !== "parked" ? { label: "Not yet", run: here(lab, press(async () => { await api("POST", `/questions/${q.id}/not-yet`, {}); return `Question ${q.label}: not yet`; })) } : null, "-"] : []),
+          { label: "The question chain", run: () => { d.close(); location.hash = `#n/${enc(lab)}/chain`; } }].filter(Boolean) }));
+    const cur = (lab_.steps || [])[lab_.step], nextStep = (lab_.steps || [])[lab_.step + 1];
+    const stepRow = cur ? row({ mark: cuMark("dash", "dim", "Next step"), number: undefined, text: nextStep ? `${lab_.step + 2} · ${nextStep.name}` : `${cur.name} is the plan's last step`,
+      sub: nextStep ? nextStep.about : "After it, the notebook ends in its write-up, or you add a step.", k: "step", items: [{ label: "The plan…", run: () => { d.close(); stepsSheet(); } }] }) : null;
+    const going = h("section", { class: "cu-sec", "data-k": "cu-going" }, h("h3", null, "Where we're going"),
+      storyLine("what happens next"),
+      group("needs", needs.length ? `Waits on you · ${needs.length}` : null, needs) || h("p", { class: "cu-none", text: "Nothing waits on you." }),
+      group("chain", queued.length ? `Next in the question chain · ${queued.length}` : null, queued, autopilotHint(lab_)),
+      stepRow ? group("step", "The plan", [stepRow]) : null);
+    const busyLead = lead && cells.find((c) => c.by === lead && c.status === "working");
+    const foot = lead && isPerson() && NB.me.member ? h("div", { class: "cu-foot" },
+      h("button", { class: "btn", type: "button", "data-k": "cu-ask-lead", onclick: () => { d.close(); catchUpAsk(); } }, `Ask ${nm(lead)} for a fresh story`),
+      h("p", { class: "hint", text: busyLead ? `${nm(lead)} is on “${short(busyLead.what, 48)}”, so it waits until that's done, and it uses ${nm(lead)}'s model.` : `It uses ${nm(lead)}'s model. Everything above comes from the record.` })) : null;
+    fill(body, where, did, going, foot);
+    body.scrollTop = top;
+  }
+  d.append(h("div", { class: "yq-head" }, h("h2", { id: titleId, text: "Catch me up" }),
+    h("span", { class: "yq-sub", "data-k": "cu-since" }, since ? `Since you last looked, ${hhmm(since)} (${ago(since) === "now" ? "just now" : ago(since) + " ago"})` : "Everything so far", " · from the record, no model"),
+    h("span", { class: "grow" }),
+    h("button", { class: "x", type: "button", "aria-label": "Close", title: "Close", "data-k": "cu-close", onclick: () => d.close() }, IC.x())), body);
+  liveSheets.add(paint);
+  const opener = document.activeElement;
+  d.addEventListener("close", () => { liveSheets.delete(paint); d.remove(); document.documentElement.classList.remove("yqopen");
+    if (opener && opener.isConnected && opener.focus && !document.querySelector("dialog[open]")) opener.focus({ preventScroll: true }); });
+  d.addEventListener("click", (e) => { if (e.target === d) d.close(); });        // a press on the shade closes it
+  document.documentElement.classList.add("yqopen");      // the top bar stays in place above the shade (app.html)
+  document.body.append(d);
+  d.showModal();
+  paint();
+  const first = body.querySelector(".cu-row[tabindex]");
+  if (first) first.focus({ preventScroll: true });
+}
+const catchUp = () => catchUpSheet();
+const catchUpAsk = () => { const lab = LAB, lead = leadOf(); return here(lab, press(async () => { const x = await api("POST", `/labs/${enc(lab)}/tasks`, { to: lead, what: "Catch me up" });
   if (x && x.task) setTimeout(() => jump(`t${x.task.id}`), 200); return `Asked ${nm(lead)}`; }))(); };
 function agentsMenu() {
   const n = NB ? agentsIn().length : 0, lead = NB && leadOf();
   return [{ label: "Now", cmd: "Now: what each agent is doing", off: !NB, run: agentsSheet },
-    { label: "Catch me up", off: !(NB && isPerson() && NB.me.member && lead), title: lead ? `${nm(lead)} answers from the notebook's records` : "Add a lead agent first", run: catchUp }, "-",
+    { label: "Catch me up", off: !(NB && isPerson()), title: "Where we are, what we've done and where we're going, from the record", run: catchUp }, "-",
     { label: "Agents in this notebook…", about: n ? String(n) : "", off: !NB, run: agentsSheet }, { label: "Rules…", off: !NB, title: "What every agent reads before it works", run: rulesSheet }, { label: "All agents…", run: () => allAgentsSheet() }, { label: "Keys…", off: !isPerson(), run: () => openKeys() }, "-",
     { head: "Add an agent" }, ...addAgentItems()];
 }
