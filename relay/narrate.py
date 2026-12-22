@@ -6,7 +6,8 @@ module keeps those lines, and works out the rest from the record:
 
 - an intent: the `say` an agent gives when it starts a piece of work (run_code, run_experiment, give_task,
   inspect_data), kept with the record it made;
-- an outcome: the `say` on finish_task (the task's line), or narrate's line on the run it last made;
+- an outcome: the `say` on finish_task (the task's line), or narrate's line on the run it last made, kept whole (a
+  short view cuts it at a sentence end, and the whole of it is one press away);
 - when an agent gave none, a line worked out from the record itself ("Done in 1 min", "Failed: data/21070.wav isn't on
   the run machine (FileNotFoundError)"), so no step is ever left without words;
 - the plan: the notebook's steps with the work in the current one (done, working, failed with why, waiting), taken
@@ -29,21 +30,27 @@ CREATE TABLE IF NOT EXISTS narration(
   lab TEXT NOT NULL, ref TEXT NOT NULL, by TEXT NOT NULL, say TEXT, outcome TEXT, said_at REAL, outcome_at REAL,
   PRIMARY KEY(lab, ref));
 """
-SAY_MAX = 200                 # characters in one line
+SAY_MAX = 200                 # characters in one line: what an agent is about to do (an outcome is kept whole)
+OUTCOME_MAX = 2000            # characters in an outcome: kept whole up to this, past it cut at a sentence end, never mid-word
 WHERE_MAX = 500               # characters in the lead's three lines: asked for under 400, kept whole up to this, never cut
 SAY_TOOLS = ("run_code", "run_experiment", "give_task", "inspect_data")      # tools that start work: they take `say`
 PLAN_ITEMS = 8                # items listed under the current step
 SAY_DESCRIPTION = ("One short line to the person, before this runs: what you're doing for them and why, said to them as "
                    "\"you\", like a colleague at their desk (\"Checking your 40 clips are usable\"). No IDs, no jargon.")
-OUTCOME_DESCRIPTION = ("One short line to the person on how it went, said to them as \"you\" (\"38 of your clips are fine; 2 are mostly "
-                       "silence, swapping them\"). No IDs.")
+OUTCOME_DESCRIPTION = ("How it went, said to the person as \"you\". Lead with the number in one short sentence (\"38 of your 40 "
+                       "clips are fine.\"), then at most one more sentence on what it means or what's next (\"The other 2 are "
+                       "mostly silence, so I'm swapping them.\"). No IDs.")
+FINISH_SAY_DESCRIPTION = ("How this task went, said to the person as \"you\". Lead with the number or the finding in one short sentence "
+                          "(\"I found 3 papers for you.\"), then at most one more (\"None tested a 1B model.\"). It heads your cell; "
+                          "`result` sits under it.")
 WHERE_DESCRIPTION = ("Lead only. Update the moon strip above the typing box after a meaningful change. Use three short lines, "
                      "under 400 characters total: 'Where we are: …', 'Who did what: …', and 'What happens next: …'. "
                      "Use a newline between lines. The notebook already shows its research question above them. Write in plain "
                      "English for someone joining now. Name the people or agents whose work mattered and explain why the next "
                      "step matters, who will take it, and whether it needs the person's decision.")
-NARRATE_DESCRIPTION = ("Tell the person in one short line what the run or check you just did showed, said to them as \"you\" "
-                       "(\"38 of your clips are fine; 2 are mostly silence, so I'm swapping them\"). It's written under that step in the notebook. "
+NARRATE_DESCRIPTION = ("Tell the person what the run or check you just did showed, said to them as \"you\": the number first, in one "
+                       "short sentence, then at most one more (\"38 of your 40 clips are fine. The other 2 are mostly silence, so I'm "
+                       "swapping them.\"). It's written under that step in the notebook, whole. "
                        "Use it after a run whose result matters; `of` names the run (code_run:N or ex_…) when it isn't your last one. "
                        "For a result, blocker, change of plan, or upcoming decision, record what changed in `say` so the lead "
                        "can use it. The lead publishes `where` from the recorded findings before advancing the plan or asking for a decision.")
@@ -69,13 +76,24 @@ RULE = ("Talk to the person, not about them: everything you write for them (say,
         "![what it shows](its file name). If they add or drop something, do that.")
 
 
+def _plain(text) -> str:
+    t = " ".join(str(text or "").split()).replace("**", "").replace("`", "").strip()
+    return re.sub(r"^#{1,6}\s+", "", t)
+
+
 def line(text) -> Optional[str]:
     """One plain line: whitespace folded, markdown marks gone, cut at SAY_MAX."""
-    t = " ".join(str(text or "").split()).replace("**", "").replace("`", "").strip()
-    t = re.sub(r"^#{1,6}\s+", "", t)
+    t = _plain(text)
     if not t:
         return None
     return t if len(t) <= SAY_MAX else t[:SAY_MAX - 1].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+
+
+def whole(text) -> Optional[str]:
+    """An outcome, kept whole: whitespace folded and markdown marks gone like a line, but not cut at SAY_MAX. Past
+    OUTCOME_MAX it ends at a sentence end (sentences); a short view of it does the same, and the whole stays here."""
+    t = _plain(text)
+    return (t if len(t) <= OUTCOME_MAX else sentences(t, OUTCOME_MAX)) if t else None
 
 
 def first_line(text) -> Optional[str]:
@@ -560,7 +578,7 @@ def attach(cells: list, said: dict, lab: Optional[dict] = None) -> None:
             if not ref:
                 continue
             s = said.get(ref) or {}
-            given_i, given_o = line(s.get("say")), line(s.get("outcome"))
+            given_i, given_o = line(s.get("say")), whole(s.get("outcome"))
             st = state_of(v)
             out = given_o
             if v["kind"] == "experiment" and v.get("status") in ("approved", "running", "proposed"):
@@ -649,8 +667,9 @@ def _item(x: dict, label: dict) -> dict:
         waits = (x.get("asking") or {}).get("to") or (q or {}).get("to")
         if q:
             why = line(q.get("text"))
+    # why: an outcome is kept whole now (whole), so the plan's row keeps it to its first sentences
     return {"cell": x["id"], "kind": x["kind"], "by": x.get("by"), "text": line(words) or "", "state": n.get("state") or "plain",
-            "why": why, "next": n.get("next"), "waits_on": waits, "time": x.get("time") or 0}
+            "why": sentences(why, SAY_MAX) if why else why, "next": n.get("next"), "waits_on": waits, "time": x.get("time") or 0}
 
 
 def plan(nb: dict) -> dict:
@@ -731,7 +750,7 @@ def catch_up(nb: dict, viewer: str, ask: bool = True) -> str:
     found = [x for x in nb["cells"] if x["kind"] in ("task", "check") and x.get("status") == "done" and not x.get("chore")]
     found.sort(key=lambda x: x.get("finished") or 0)
     for x in found[-3:]:
-        known.append(f"{x['by']}: {(x.get('narration') or {}).get('outcome') or first_line(x.get('result')) or 'done'}")
+        known.append(f"{x['by']}: {sentences((x.get('narration') or {}).get('outcome'), 300) or first_line(x.get('result')) or 'done'}")
     if known:
         out.append("Known so far:")
         out += [f"- {k}" for k in known]
@@ -774,8 +793,9 @@ class Narration:
             return {}
         return {r["ref"]: dict(r) for r in c.execute("SELECT * FROM narration WHERE lab=?", (lab_id,))}
 
-    def put(self, c, lab_id: str, ref: str, by: str, say=None, outcome=None) -> None:
-        say, outcome, now = line(say), line(outcome), self.hub.now()
+    def put(self, c, lab_id: str, ref: str, by: str, say=None, outcome=None, whole_say: bool = False) -> None:
+        """say: one line (cut at SAY_MAX), or the whole of it when whole_say (an outcome said live); outcome: whole."""
+        say, outcome, now = whole(say) if whole_say else line(say), whole(outcome), self.hub.now()
         if not say and not outcome:
             return
         c.execute("INSERT INTO narration(lab,ref,by,say,outcome,said_at,outcome_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(lab,ref) DO UPDATE SET "
@@ -981,7 +1001,7 @@ class Narration:
     def narrate(self, me: str, task, say, of: Optional[str] = None, where: Optional[str] = None) -> str:
         """narrate: the outcome line of the run or check the agent just did (or the one `of` names) in this task; with
         none, the task's own line for now."""
-        say, where = line(say), (str(where).strip() or None) if where else None
+        say, where = whole(say), (str(where).strip() or None) if where else None
         if where and len(where) > WHERE_MAX:        # cut, it would end mid-word on the person's screen: the lead says it shorter
             raise ValueError(f"where: {len(where)} characters. Say it in under 400: one short sentence per line.")
         if not say and not where:
@@ -1027,7 +1047,7 @@ class Narration:
                 ref = max(last, key=lambda x: x[0])[1] if last else f"task:{int(task)}"
             for r_ in (ref if isinstance(ref, list) else [ref]):
                 self.put(c, lab, r_, me, outcome=say)
-            self.put(c, lab, f"live:{int(task)}", me, say=say)
+            self.put(c, lab, f"live:{int(task)}", me, say=say, whole_say=True)
             self._changed(c, lab)
         return "Noted under that step in the notebook."
 

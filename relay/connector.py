@@ -229,7 +229,7 @@ TOOLS = [
             "stuck": {"type": "boolean", "description": "True if you can't do it without the person: then give ask and options"},
             "ask": {"type": "string", "description": "With stuck: the one question the person answers to unblock you, in plain words (\"Measure the other 27 clips?\")"},
             "options": {"type": "array", "items": {"type": "string"}, "description": "With stuck: 2 or 3 short answers they can tap, your recommendation first"},
-            "say": {"type": "string", "description": "One short line to the person on how this task went, said to them as \"you\" (\"I found 3 papers for you; none tested 1B\"). It heads your cell; `result` sits under it."},
+            "say": {"type": "string", "description": NARRATE.FINISH_SAY_DESCRIPTION},
             "files": {"type": "array", "description": "Documents you wrote: each {name, content}. Each becomes a file in the lab", "items": {"type": "object"}},
             "attach": {"type": "array", "description": "Files to add with it: ids of files in a lab of yours (m_…), or of bytes you uploaded to the hub", "items": {"type": "string"}},
             "then": {"type": "array", "description": "Up to 3 next tasks: {to, what, checks}", "items": {"type": "object"}},

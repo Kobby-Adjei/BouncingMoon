@@ -4513,7 +4513,7 @@ function sayBlock(c, side, held) {
       h("span", null, h("span", { class: "vh", text: !shown && word ? word + ": " : "" }),
         shown ? h("b", { class: "sword", text: word + (out ? (st === "need" && word === "Waiting" ? " " : ": ") : "") }) : null,
         ...(() => { const m = /^(Failed|Paused|Stopped|Stuck|Held):\s*/.exec(out);           // its own first word, in the state's colour
-          return m ? [h("b", { class: "sword", text: m[0] }), ...tidy(out.slice(m[0].length))] : tidy(out); })(),
+          return m ? [h("b", { class: "sword", text: m[0] }), ...tidy(out.slice(m[0].length))] : moreText(out, "say-" + c.id); })(),     // a long outcome: its first sentence, the rest in place
         held ? h("span", { class: "heldup" }, " · ", h("button", { class: "link", type: "button", "data-k": "held-" + c.id, onclick: () => toBar(c.id) }, held)) : null,
         st === "work" ? h("span", { class: "keepon", text: ` · ${KEEP_GOING}` }) : null)) : null,
     n.next && !held ? h("p", { class: "nextline", text: n.next }) : null,
@@ -4631,7 +4631,7 @@ function dcGroupCell(g, n, side) {
       h("table", { class: "t rtab dctab" }, h("thead", null, h("tr", null, h("th", { text: "What" }), h("th", { class: "num", text: "Files" }), h("th", { text: "Check" }))),
         h("tbody", null, ...rows.map((r) => h("tr", null, h("td", { text: r.label }), h("td", { class: "num", text: String(r.n) }),
           h("td", null, h("span", { class: "rstate" }, h("span", { class: "rdot " + r.tone, "aria-hidden": "true" }), r.word), r.said ? ` · ${r.said}` : ""))))),
-      given ? h("p", { class: "rcap", text: given.narration.outcome }) : null,
+      given ? h("p", { class: "rcap" }, ...moreText(given.narration.outcome, "dcsay-" + first.id)) : null,
       h("div", { class: "rlinks" },
         h("button", { class: "link", type: "button", "data-k": key, "aria-expanded": String(open), onclick: () => { open ? ui.open.delete(key) : ui.open.add(key); draw(); } }, open ? "Hide every file" : "Show every file"),
         h("button", { class: "link", type: "button", "data-k": "dcraw-" + first.id, "aria-expanded": String(raw), onclick: () => { raw ? ui.open.delete("dcraw-" + first.id) : ui.open.add("dcraw-" + first.id); draw(); } }, raw ? "Hide the raw check output" : "Raw check output")),
@@ -5231,9 +5231,7 @@ function countsLine(r) {
   return r.explore ? "Counts toward no test: it explores a question of the chain" : "Counts toward no locked test";
 }
 function resultsBox(res, key) { return res.length ? h("pre", { class: "out res", "data-k": "res-" + key, text: res.join("\n") }) : null; }
-// ---- a run that ended shows its result, not its output: a state dot and word with the agent's one line (else its own
-// SUMMARY line), the numbers it reported as METRIC lines in a small table, a caption in the run's own words, then Code
-// and Printout one press away. METRIC lines are read as the hub reads them (relay/hypotheses.py parse_metrics).
+// METRIC lines are read as the hub reads them (relay/hypotheses.py parse_metrics).
 const PY_FLOAT = /^[+-]?(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:[eE][+-]?\d(?:_?\d)*)?$/;
 const METRIC_RX = /^[^\S\n]*METRIC\s+(.+)$/gm, PAIR_RX = /(\w+)=("[^"]*"|\S+)/g, METRIC_KEYS = new Set(["name", "value", "seed", "arm", "group"]);
 function metricsOf(text) {
@@ -5306,21 +5304,64 @@ function runCharts(c) {
     onclick: () => { open ? ui.open.delete(k) : ui.open.add(k); draw(); } }, open ? "Fewer charts" : plural(extra, "more chart")) : null;
   return { box: elsewhere ? h("div", null, elsewhere, box) : box, more };
 }
+// an agent's whole outcome (narrate.py keeps it whole): when it's long, its first sentence and "more" in place, so nothing
+// is cut and the cell stays short. A sentence ends at . ! ? before a space and a capital or digit: "2.6%" and "e.g. the" don't.
+const SENT_END = /[.!?…]["'”’)\]]*\s+(?=["'“‘(\[]?[A-Z0-9])/;
+function firstSentence(t) { const m = SENT_END.exec(t = String(t || "")); return m ? t.slice(0, m.index + m[0].trimEnd().length) : t; }
+function moreText(text, key, n = 200) {
+  const t = String(text || ""), one = firstSentence(t);
+  if (t.length <= n || one === t) return tidy(t);
+  const k = "more-" + key, open = ui.open.has(k);
+  return [...tidy(open ? t : one), " ", h("button", { class: "link rmore", type: "button", "data-k": k, "aria-expanded": String(open),
+    onclick: () => { open ? ui.open.delete(k) : ui.open.add(k); draw(); } }, open ? "less" : "more")];
+}
+// a finished run's figure: the number it's about, set in type above its sentence. Only numbers the hub read make one: its
+// METRIC lines (read as the checks read them), else a "from A to B" in the agent's sentence whose two numbers are both in
+// the printout as printed. The line under it says which. Prose alone never makes a figure: its numbers aren't checked.
+const NUM_RX = /[-+−]?\d+(?:[.,]\d+)*(?:%|×|x\b)?/g;
+function runFigure(ms, said, printed) {
+  if (ms.length) {
+    const first = new Map(); for (const m of ms) { const k = JSON.stringify([m.name, m.arm || "", m.seed]); if (!first.has(k)) first.set(k, m); }
+    const rows = [...first.values()], names = uniq(rows.map((m) => m.name)), arms = uniq(rows.map((m) => m.arm || ""));
+    if (names.length !== 1 || arms.length > 2) return null;          // more to compare than one figure holds: the table says it
+    const of = (a) => rows.filter((m) => (m.arm || "") === a).map((m) => m.value), n = Math.max(...arms.map((a) => of(a).length));
+    const from = n > 1 ? `the mean of ${n} seeds${arms.length > 1 ? " each" : ""}, from its METRIC lines` : "from its METRIC lines";
+    const dp = Math.max(0, ...rows.map((m) => (String(m.value).split(".")[1] || "").length));      // a mean, to the places the run printed
+    return { nums: arms.map((a) => shownum(Number(mean(of(a)).toFixed(Math.min(dp, 6))))), what: wordy(names[0]) + (arms.length > 1 ? `, ${arms[0] || "–"} → ${arms[1] || "–"}` : arms[0] ? `, ${arms[0]}` : ""), from };
+  }
+  const m = said && /\bfrom\s+([-+−]?\d[\d.,]*(?:%|×|x\b)?)\s+(?:to|→)\s+([-+−]?\d[\d.,]*(?:%|×|x\b)?)/i.exec(said);
+  if (!m || !printed) return null;
+  const ls = printed.split("\n"), at = (x) => ls.findIndex((l) => (l.match(NUM_RX) || []).includes(x)) + 1;
+  const [a, b] = [m[1].replace(/[.,]$/, ""), m[2].replace(/[.,]$/, "")], la = at(a), lb = at(b);
+  if (!la || !lb) return null;                                       // a number the printout doesn't hold: no figure
+  const before = said.slice(0, m.index), after = said.slice(m.index + m[0].length);
+  const noun = /(?:^|\s)(?:its|the|their|your|our)\s+([A-Za-z][\w-]*(?:\s+[A-Za-z][\w-]*){0,2})\s*$/i.exec(before);
+  const over = /^\s*(?:on|across|over|for|in)\s+([^,.;:]{1,40}?)(?=[,.;:]|\s+(?:and|but|so)\b|$)/i.exec(after);
+  const what = noun ? noun[1][0].toUpperCase() + noun[1].slice(1) + (over ? `, ${over[1]}` : "") : null;
+  return { nums: [a, b], what, from: la === lb ? `both numbers are in its printout, line ${la}` : `both numbers are in its printout, lines ${Math.min(la, lb)} and ${Math.max(la, lb)}` };
+}
+// ---- a run that ended shows its result, not its output: its figure when the hub read one, then a state dot and word
+// with the agent's whole outcome (else its own SUMMARY line), the numbers it reported as METRIC lines in a small table, a
+// caption in the run's own words, then Code and Printout one press away (folded until pressed).
 function runResult(c, { out, err, code, ok, word, failed }) {
   const n = c.narration, said = n && n.outcome_given ? n.outcome : null;
   const all = [c.kept, out].filter(Boolean).join("\n");        // kept: the result lines of a printout too long to carry whole (notebook.py)
   const lines = all.split("\n"), summ = lines.map((l) => /^\s*(?:SUMMARY|RESULT)\b[:\s-]*(.*)$/i.exec(l)).filter(Boolean).map((m) => m[1].trim()).filter(Boolean);
-  const head = failed ? `Failed: ${errLine([err, out].filter(Boolean).join("\n"), c.error) || (c.exit_code != null ? `exit code ${c.exit_code}` : "it says why in the printout")}`
-    : word + (said || summ[0] ? `. ${said || summ[0]}` : "");
-  const mt = metricTable(metricsOf(all), c.id);
+  const head = failed ? tidy(`Failed: ${errLine([err, out].filter(Boolean).join("\n"), c.error) || (c.exit_code != null ? `exit code ${c.exit_code}` : "it says why in the printout")}`)
+    : said || summ[0] ? [`${word}. `, ...moreText(said || summ[0], "rhead-" + c.id)] : tidy(word);     // the state word, then the whole outcome
+  const ms = metricsOf(all), mt = metricTable(ms, c.id);
   const cap = [said ? summ[0] : summ[1], mt && mt.averaged ? "Where a run printed a number more than once, its mean." : null].filter(Boolean).join(" ");
   const printed = [out, err].filter((t) => String(t || "").trim()).join("\n").replace(/\n+$/, "");
   const nLines = printed ? printed.split("\n").length : 0;
+  const fig = failed ? null : runFigure(ms, said || summ[0], [c.kept, printed].filter(Boolean).join("\n"));
   const kc = "rcode-" + c.id, ko = "rout-" + c.id, oc = ui.open.has(kc), oo = ui.open.has(ko);
   const tone = failed ? "fail" : ok ? "ok" : "dim";
   const ch = runCharts(c);
   return [h("div", { class: "runres", "data-lift": "", "data-k": "runres-" + c.id },
-    h("p", { class: "rhead" }, h("span", { class: "rdot " + tone, "aria-hidden": "true" }), h("span", null, ...tidy(head))),
+    fig ? h("div", { class: "rfig", "data-k": "rfig-" + c.id },
+      h("p", { class: "rnum" }, h("span", { text: fig.nums[0] }), fig.nums[1] != null ? h("span", { class: "rarrow", "aria-label": " to ", text: "→" }) : null, fig.nums[1] != null ? h("span", { text: fig.nums[1] }) : null),
+      h("p", { class: "rwhat" }, fig.what ? h("span", { text: fig.what }) : null, h("span", { class: "rfrom", text: (fig.what ? " · " : "") + fig.from[0].toUpperCase() + fig.from.slice(1) }))) : null,
+    h("p", { class: "rhead" }, h("span", { class: "rdot " + tone, "aria-hidden": "true" }), h("span", null, ...head)),
     mt ? mt.table : null,
     cap ? h("p", { class: "rcap" }, ...tidy(cap)) : null,
     ch ? ch.box : null,
@@ -8580,7 +8621,7 @@ function liveAgents(skip, every) {
     if (c.id === skip || !isAgent(c.by)) continue;
     if ((c.kind === "task" || c.kind === "check") && c.status === "working") {
       const text = c.quiet ? "Gone quiet on it" : c.asking ? `Waiting for ${c.asking.to === ME.handle ? "your" : nm(c.asking.to) + "'s"} answer`
-        : (c.live && c.live.text) || c.doing || (c.narration && c.narration.intent) || tname(c);
+        : (c.live && firstSentence(c.live.text)) || c.doing || (c.narration && c.narration.intent) || tname(c);     // an outcome said live is whole: its first sentence here, all of it on the cell
       all.push({ c, text, at: (c.live && c.live.at) || c.started || c.time, state: c.quiet ? "stuck" : "work" });
     } else if ((c.kind === "task" || c.kind === "check") && c.status === "stuck" && !c.on_run && !(c.narration && c.narration.state === "paused"))
       all.push({ c, text: stuckSay(c), at: c.finished || c.time, state: c.narration && c.narration.state === "need" ? "need" : "stuck" });

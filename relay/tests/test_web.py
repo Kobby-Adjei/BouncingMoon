@@ -1324,7 +1324,7 @@ def test_each_agent_at_work_says_what_it_is_doing_in_a_faint_line_above_the_ask_
     js, html = app_files()
     live = _live_block(js)
     assert "const LIVE_MAX = 3;" in live and ".slice(0, LIVE_MAX)" in live and "b.at - a.at" in live          # newest first, three at most
-    assert "(c.live && c.live.text) || c.doing" in live and "(c.live && c.live.at) || c.started" in live        # the agent's own words
+    assert "(c.live && firstSentence(c.live.text)) || c.doing" in live and "(c.live && c.live.at) || c.started" in live        # the agent's own words
     assert 'avatar(r.face, "lvav " + r.ring)' in live and 'ring: a.state === "work" ? "busy" : a.state === "stuck" ? "stuck" : "need"' in live
     assert "go: () => jump(cid)" in live and "setInterval" not in live and "setTimeout" not in live
     assert "askNode.live = () => liveLines(lines);" in js and "try { askNode.paint(); askNode.live(); askNode.drawn(); } catch (e) { askNode.failed(e); } return askNode;" in js
