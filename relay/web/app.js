@@ -9989,24 +9989,26 @@ function keyPick(gid, current) {
   if (gid !== "own") rows.unshift(["", "First in Keys", keyTitle(g, g.keys[0])]);
   return select(rows, current || (gid === "own" ? g.keys[0].key : ""), { "aria-label": gid === "own" ? "Server" : "Key", "data-k": "agent-key-pick" });
 }
-// a model server on Modal: a 46-second video of where its Address and Key come from, played in place under the form
+// a model server on Modal: a 57-second video of where its address and key come from in Modal and where they go in Keys,
+// played in place under the form
 function howTo() {
   let shown = null;
+  const about = "How to connect a model on Modal: its address and proxy token, then Check and save.";
   const flip = (v) => { if (v.paused) v.play().catch(() => {}); else v.pause(); };
   const btn = h("button", { class: "link howto", type: "button", "aria-expanded": "false", "data-k": "own-howto", onclick: () => {
     if (shown) { shown.remove(); shown = null; btn.setAttribute("aria-expanded", "false"); return; }
     shown = h("video", { class: "howvid", src: "/static/modal-guide.mp4", autoplay: "", muted: "", loop: "", playsinline: "", preload: "metadata", tabindex: "0",
-      role: "button", "aria-pressed": "true", title: "Pause", "aria-label": "Where a Modal model's Address and Key come from. Playing",
+      role: "button", "aria-pressed": "true", title: "Pause", "aria-label": `${about} Playing`,
       // no player bar: it would sit over the captions at the bottom of each step; a click pauses or plays
       onclick: (e) => flip(e.currentTarget),
       onkeydown: (e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); flip(e.currentTarget); } } });
     const said = (v) => { v.title = v.paused ? "Play" : "Pause"; v.setAttribute("aria-pressed", String(!v.paused));
-      v.setAttribute("aria-label", `Where a Modal model's Address and Key come from. ${v.paused ? "Paused" : "Playing"}`); };
+      v.setAttribute("aria-label", `${about} ${v.paused ? "Paused" : "Playing"}`); };
     shown.addEventListener("play", () => said(shown)); shown.addEventListener("pause", () => said(shown));
     shown.addEventListener("error", () => { const gone = h("p", { class: "err", role: "alert", text: "The video didn't load. Try again later." });
       shown.replaceWith(gone); shown = gone; });
     shown.muted = true; btn.closest("form").append(shown); btn.setAttribute("aria-expanded", "true");
-  } }, IC.play(), "On Modal? Watch how · 46 s");
+  } }, IC.play(), "On Modal? Watch how · 57 s");
   return btn;
 }
 function focusKey(id, sel) { requestAnimationFrame(() => { const r = keysBox && keysBox.querySelector(`[data-key="${CSS.escape(id)}"]`); if (!r) return; const f = (sel && r.querySelector(sel)) || [...r.querySelectorAll("form input")].find((i) => !i.value) || r.querySelector("form input") || r; f.focus(); }); }
