@@ -300,3 +300,26 @@ def test_a_declined_run_answers_its_question_at_the_press_and_never_at_start(lab
     assert app.state.talk.tidy_run_asks() == 0
     cell = next(y for y in c.get(f"/labs/{thread}/notebook", headers=H(t["kobby"])).json()["cells"] if y.get("task") == n and y["kind"] == "task")
     assert [y["open"] for y in cell["thread"] if y["kind"] == "ask"] == [True]
+
+
+def test_code_python_cant_read_is_refused_before_anyone_approves(lab):
+    """Four GPU runs in one night failed on a syntax error after their packages installed: the hub reads the code
+    first, so a broken script never reaches the Approve button."""
+    c, app, t, thread = lab
+    bad = "def main():\n    x = gen(\n    ) if False else None\n    return x)\n"
+    res = tool(c, t["claude"], "run_experiment", {"lab": thread, "title": "Broken", "code": bad})
+    words = res["content"][0]["text"]
+    assert res["isError"] and "Python can't read this code" in words and "line 4" in words
+    assert "Nothing was sent for approval" in words
+    with app.state.store.ro() as db:
+        assert not db.execute("SELECT 1 FROM experiments WHERE title='Broken'").fetchone()
+    nb = '{"cells":[{"cell_type":"markdown","source":"# not code ("},' \
+         '{"cell_type":"code","source":["!pip install x\\n","%time y = 1\\n","await f()\\n"]},' \
+         '{"cell_type":"code","source":"%%bash\\necho ((("},' \
+         '{"cell_type":"code","source":"print(1"}],"metadata":{},"nbformat":4,"nbformat_minor":5}'
+    res = tool(c, t["claude"], "run_experiment", {"lab": thread, "title": "Nb", "code": nb, "filename": "a.ipynb"})
+    words = res["content"][0]["text"]
+    assert res["isError"] and "code cell 4" in words, words   # magics, %% cells and top-level await read fine
+    assert X.syntax_problem("print(1)\n") is None
+    assert X.syntax_problem("await f()\n") and X.syntax_problem("x = 1\x00\n")
+    assert X.syntax_problem(nb.replace('print(1', 'print(1)'), "a.ipynb") is None

@@ -117,6 +117,38 @@ def imports_of(code: str, filename: str = "main.py") -> list:
     return out
 
 
+def syntax_problem(code: str, filename: str = "main.py") -> Optional[str]:
+    """Why Python can't read a run's code, in words for the agent that wrote it, or None when it reads. A run that
+    can't be read would only fail on its machine after its packages install, and on a GPU that's paid minutes for
+    nothing, so it is refused before anyone is asked to approve it. A notebook's code cells are read one by one, as
+    Jupyter runs them: its ! and % lines and its %% cells are left out, and await may stand at the top of a cell. The
+    hub reads with Python 3.12, which reads all that the run machines' Pythons do."""
+    import ast
+    cells = [(None, code)]
+    if filename.endswith(".ipynb"):
+        try:
+            cells = [(i, "".join(x.get("source") or "") if isinstance(x.get("source"), list) else str(x.get("source") or ""))
+                     for i, x in enumerate((json.loads(code).get("cells") or []), 1)
+                     if isinstance(x, dict) and x.get("cell_type") == "code"]
+        except (ValueError, AttributeError, TypeError):
+            return None                                  # not a notebook's JSON: propose says so itself
+    flags = ast.PyCF_ALLOW_TOP_LEVEL_AWAIT if filename.endswith(".ipynb") else 0   # a full compile: "return outside function" too
+    for n, src in cells:
+        if n is not None:
+            if src.lstrip().startswith("%%"):
+                continue
+            src = "\n".join("" if l.lstrip().startswith(("!", "%")) else l for l in src.splitlines())
+        try:
+            compile(src, filename, "exec", flags=flags, dont_inherit=True)
+        except SyntaxError as e:
+            where = (f"code cell {n}, " if n is not None else "") + (f"line {e.lineno}" if e.lineno else "somewhere")
+            text = " ".join((e.text or "").split())[:120]
+            return f"{where}: {e.msg}" + (f" (in “{text}”)" if text else "")
+        except (ValueError, RecursionError, MemoryError) as e:
+            return (f"code cell {n}: " if n is not None else "") + (str(e)[:160] or "it can't be read")
+    return None
+
+
 def packages_missing(code: str, filename: str, requirements: list, preset: str, cloud: bool) -> list:
     """The modules a run imports that its machine won't have: not Python's own, not on the machine already (the
     cloud's packages, or its preset's image), and not in its requirements (Dec 18: v7b stopped at its first line
@@ -1067,6 +1099,11 @@ class Experiments:
                 assert isinstance(nb, dict) and isinstance(nb.get("cells"), list)
             except (ValueError, AssertionError):
                 raise ExperimentError("A .ipynb must be a notebook's JSON (with its cells). For plain code, use main.py.")
+        broken = syntax_problem(body.code, body.filename)
+        if broken:
+            raise ExperimentError(f"Python can't read this code, so it would fail on the machine before doing anything: {broken}. "
+                                  "Nothing was sent for approval. Fix it and submit the run again. Before you do, check the "
+                                  "whole script compiles (python -m py_compile), not just the part you changed.")
         if body.preset not in PRESETS:
             raise ExperimentError(f"preset must be one of: {', '.join(PRESETS)}.")
         if not 1 <= body.minutes <= MINUTES_MAX:
