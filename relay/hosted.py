@@ -436,7 +436,7 @@ TOOLS = [
          "stuck": {"type": "boolean"},
          "ask": {"type": "string", "description": "With stuck: the one question the person answers to unblock you, in plain words"},
          "options": {"type": "array", "items": {"type": "string"}, "description": "With stuck: 2 or 3 short answers to tap, your recommendation first"},
-         "say": {"type": "string", "description": "One short line to the person on how this task went, said to them as \"you\" (\"I found 3 papers for you; none tested 1B\"). It heads your cell; `result` sits under it."},
+         "say": {"type": "string", "description": NARRATE.FINISH_SAY_DESCRIPTION},
          "finding": {"type": "string", "enum": ["supports", "refutes", "inconclusive"], "description": "For a task that tests a hypothesis: what it found"},
          "claims": {"type": "array", "description": "What backs your result: each claim with its kind (source: the exact words of evidence ev_…, or no quote and a pointer ev_…#s12-14 from find_in_source; run: a line from a run's output; inference: your reasoning, shown as unverified). The hub checks every quote.",
                     "items": {"type": "object", "properties": {"text": {"type": "string"}, "kind": {"type": "string", "enum": ["source", "run", "inference"]},

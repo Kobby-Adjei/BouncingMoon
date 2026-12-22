@@ -1488,7 +1488,15 @@ p.bbody.dim { border-left-color: var(--line); font-size: 15px; }
 /* a result in one line: a state dot and its word, the numbers in a small table, a caption, then the detail a press away
    (a run's code and printout, a data check's every file and raw words) */
 .rhead { display: flex; gap: 9px; align-items: baseline; margin: 4px 0 0; font: 400 18px/1.45 var(--serif); color: var(--ink); }
-.said .rhead, .said .rtab, .said .rcap, .said .rlinks, .said .runopen { margin-left: 12px; }     /* under the face, as the say line is */
+/* a run's figure: the number the hub read, set in type (no box), what it is and where it came from beneath, then the sentence */
+.rfig { margin: 6px 0 2px; }
+.rnum { margin: 0; font: 400 32px/1.15 var(--serif); color: var(--ink); font-variant-numeric: tabular-nums; }
+.rarrow { margin: 0 0.3em; color: var(--ink2); }
+.rwhat { margin: 2px 0 0; font: 400 15px/1.45 var(--sans); color: var(--ink); }
+.rfrom { font-size: 13.5px; color: var(--ink2); }
+.rmore { font: 400 13.5px/1 var(--sans); color: var(--ink2); white-space: nowrap; }
+.rmore:hover { color: var(--ink); }
+.said .rfig, .said .rhead, .said .rtab, .said .rcap, .said .rlinks, .said .runopen { margin-left: 12px; }     /* under the face, as the say line is */
 .said table.t.rtab { width: calc(100% - 12px); }
 .rdot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--mute); transform: translateY(-2px); }
 .rdot.ok { background: var(--green); } .rdot.fail { background: var(--red); } .rdot.work { background: var(--amber); } .rdot.need { background: var(--blue); }
