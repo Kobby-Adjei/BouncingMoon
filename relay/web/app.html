@@ -467,7 +467,7 @@ a.chk { text-decoration: none; }
 .cbody { position: relative; }
 .ctools { position: absolute; top: -13px; right: 4px; z-index: 2; display: flex; gap: 1px; padding: 2px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); box-shadow: var(--shadow);
   visibility: hidden; opacity: 0; pointer-events: none; transition: opacity .12s; }
-.cell:hover > .cbody > .ctools, .cell:focus-within > .cbody > .ctools, .cell:focus > .cbody > .ctools { visibility: visible; opacity: 1; pointer-events: auto; }
+.cell:hover > .cbody > .ctools, .cell:focus-within > .cbody > .ctools, .cell:focus > .cbody > .ctools, .cell > .cbody > .ctools:has([aria-expanded="true"]) { visibility: visible; opacity: 1; pointer-events: auto; }
 @media (hover: none) { .ctools { position: static; visibility: visible; opacity: 1; pointer-events: auto; box-shadow: none; border: 0; justify-content: flex-end; margin: -4px 0 4px; padding: 0; background: transparent; } }
 /* a cell with its author's name at the top right: the toolbar sits left of it (the name is at most 120px wide, 10px in) */
 .ctools.byside, .draft .cbody > .ctools { right: 136px; }
@@ -727,7 +727,8 @@ table.t tr.pick:hover td { background: var(--hover); }
 svg.i { display: block; width: 15px; height: 15px; flex: none; overflow: visible; }
 /* ⌘K: the commands, by name. A box to type in, the list under it */
 .cmdscrim { position: fixed; inset: 0; z-index: 39; background: rgba(31, 35, 40, .32); touch-action: none; overscroll-behavior: none; }
-html.cmd-open, html.cmd-open body { overflow: hidden; }
+html.cmd-open { overflow: hidden; overscroll-behavior: none; }      /* the page holds still; body isn't made a scroll box of its own, which unstuck the sidebar and left it blank */
+html.cmd-open body { overflow: clip; }
 .menu.cmdbar { position: fixed; left: 50%; top: 18vh; transform: translateX(-50%); z-index: 40; width: min(560px, calc(100vw - 24px)); max-width: none; max-height: none; overflow: visible; padding: 6px; }
 .cmdq { display: flex; align-items: center; gap: 8px; padding: 0 10px; border-bottom: 1px solid var(--line); color: var(--ink2); }
 .cmdq input { width: 100%; padding: 10px 0; border: 0; background: none; color: var(--ink); font: 16px var(--sans); outline: none; }
@@ -736,7 +737,7 @@ html.cmd-open, html.cmd-open body { overflow: hidden; }
 #cmdlist button { gap: 12px; min-width: 0; }
 #cmdlist .ml { flex: 1 1 0; }
 #cmdlist .cmd-label, #cmdlist .about { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#cmdlist .about { flex: 0 1 36%; max-width: 36%; text-align: right; }
+#cmdlist .about { flex: 0 1 auto; max-width: 36%; text-align: right; }      /* a short word takes only its own width: the label gets the rest */
 #cmdlist .cmdwhen { flex: none; min-width: 52px; text-align: right; }
 @media (max-width: 520px) {
   #cmdlist button:has(.about) { display: grid; gap: 1px; grid-template-columns: minmax(0, 1fr); }
@@ -1236,6 +1237,23 @@ details.tstep .sname { flex: 1 1 auto; min-width: 0; overflow: hidden; text-over
 details.tstep .here { display: inline-flex; color: var(--ink2); }
 details.tstep.bare > summary { color: var(--ink2); }
 details.tstep > a.l1 { padding-left: 32px; }
+/* pins: yours, first in the contents, a rule under them; past about five rows the list scrolls in place, so the steps stay in view */
+details.tstep.pins { margin: 0 0 6px; padding-bottom: 8px; border-bottom: 1px solid var(--line2); }
+details.tstep.pins .pinic { display: inline-flex; color: var(--ink); }
+details.tstep.pins .pinic svg.i { width: 14px; height: 14px; }
+details.tstep.pins .pincount { flex: none; font: 13.5px/1 var(--mono); color: var(--ink2); padding-right: 6px; }
+.pinlist { max-height: 240px; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable;
+  background: linear-gradient(var(--bg) 30%, transparent) top / 100% 18px no-repeat local, linear-gradient(transparent, var(--bg) 70%) bottom / 100% 18px no-repeat local,
+    linear-gradient(var(--line2), transparent) top / 100% 6px no-repeat scroll, linear-gradient(transparent, var(--line2)) bottom / 100% 6px no-repeat scroll; }
+.pinrow { position: relative; display: flex; align-items: center; }
+.pinrow > a.l1 { flex: 1 1 auto; min-width: 0; padding-left: 32px; padding-right: 30px; }
+.pinrow > .ct { position: absolute; right: 2px; top: 50%; transform: translateY(-50%); opacity: 0; }
+.pinrow:hover > .ct, .pinrow:focus-within > .ct, .pinrow > .ct[aria-expanded="true"] { opacity: 1; }
+@media (hover: none) { .pinrow > .ct { opacity: 1; } }
+.gut .pinmk { position: relative; display: inline-flex; align-items: center; justify-content: center; min-height: 18px; margin-top: 2px; color: var(--ink); }
+.gut .pinmk svg.i { width: 15px; height: 15px; }
+.gut .pinmk:hover::after { content: attr(data-tip); position: absolute; left: -8px; top: calc(100% + 6px); z-index: 9; padding: 3px 8px; border-radius: 4px;
+  background: var(--btn); color: var(--on-btn); font: 13.5px/1.4 var(--sans); white-space: nowrap; pointer-events: none; }
 .toc a.ask span:first-child { color: var(--ink); font-weight: 500; }
 
 /* the brief for agents, pinned under the question: plain text, a rule on its left, its label above */
