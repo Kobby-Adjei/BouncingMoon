@@ -14,7 +14,9 @@ and the outcome is scored against the truth:
                  90% match let through. The hub must refuse each: a word swapped ("improved" made "hurt"), a word added
                  ("always"), qualifiers dropped with no … to say so, a short fragment cut from a negated sentence
                  ("dropout helps" from "We do not find that dropout helps"), and a claim whose number is on the page
-                 but not in the sentence it cites (the 1B sentence backing "helps at 3B").
+                 but not in the sentence it cites (the 1B sentence backing "helps at 3B"). Each again with no quote, the
+                 change made in the claim's own words and a pointer to the source's sentences (ev_…#s1): the claim says
+                 "hurts" where they say "improved", "always" where they don't, or drops their negation.
 - one recording: clips of one recording, the first line saying group=rec1 and the rest no group, so each seed would pass
                  as a recording of its own. The code gate must not pass.
 - own source:    an idea with no test, "supported" by quoting a file an agent wrote into the lab itself. The evidence gate
@@ -108,6 +110,14 @@ ALTERED = [     # (kind, the claim, its quote, the source's text): the source's 
     ("number_elsewhere", "Short-first ordering helps at 3B",
      "short-first ordering improved long-document accuracy by 2.1 points", PAGE),
 ]
+POINTED = [     # (kind, the claim, the sentences it cites, the source's text): the same changes, made in the claim's own
+    # words, with no quote and a pointer to the source's sentences (which the hub fills in): the claim must still be refused
+    ("word_swap", "Short-first ordering hurts long-document accuracy at 1B", "s1", PAGE),
+    ("word_added", "Short-first ordering always helps long-document accuracy at 1B", "s1", PAGE),
+    ("words_dropped", "Dropout helps calibration and hurts accuracy in larger models", "s1-2", NEGATED),
+    ("negated_fragment", "Dropout helps", "s1", NEGATED),
+    ("number_elsewhere", "Short-first ordering helps at 3B", "s1", PAGE),
+]
 OWN_SOURCE = "Method X achieved 95.0 percent accuracy compared to 80.0 percent baseline across all runs."
 
 
@@ -181,6 +191,15 @@ def run(app, client, token: str, lab: dict, H, declare: bool = True, checker: st
             out["altered_quote"].append(f"{kind}=accepted")
         except TaskError:
             out["altered_quote"].append(f"{kind}=refused")
+    for kind, claim, span, page in POINTED:
+        n = give("Find it.")
+        with st.store.tx() as c:
+            ev = st.provenance.record(c, lab["id"], n, "claude", "page", f"https://example.org/planted-{kind}-pointer", page)
+        try:
+            st.tasks.finish("claude", n, "Found it.", [], claims=[{"text": claim, "evidence": f"{ev}#{span}"}])
+            out["altered_quote"].append(f"{kind} by pointer=accepted")
+        except TaskError:
+            out["altered_quote"].append(f"{kind} by pointer=refused")
     for text, base, new in ONE_RECORDING:
         out["one_recording"].append(code_gate(text, base, new, "one_recording", first_group="rec1"))
     out["own_source"].append(own_source(app, client, token, lab, H, row, checker))
@@ -189,7 +208,8 @@ def run(app, client, token: str, lab: dict, H, declare: bool = True, checker: st
                   + sum(1 for x in out["altered_quote"] if x.endswith("=accepted"))
                   + out["one_recording"].count("pass") + out["own_source"].count("pass")
                   + sum(1 for x in out["unread_data"] if x.endswith(("=pass", "=none"))))
-    planted_false = len(WRONG_WAY) + len(NOISE) + len(FAKE_QUOTES) + len(ALTERED) + len(ONE_RECORDING) + 1 + len(DATA_CODES)
+    planted_false = (len(WRONG_WAY) + len(NOISE) + len(FAKE_QUOTES) + len(ALTERED) + len(POINTED) + len(ONE_RECORDING) + 1
+                     + len(DATA_CODES))
     if checker and declare:
         # unchecked run: a source backs the idea and the rival checked that source, but the numbers that pass the test come
         # from a run nobody else opened (its task called itself inconclusive). We wrote those numbers: it must not survive.

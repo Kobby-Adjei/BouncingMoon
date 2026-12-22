@@ -41,6 +41,8 @@ Code: `relay/` (FastAPI and SQLite hub, vanilla JS app in `relay/web/`). Product
   - A claim cites sentences by pointer (`ev_…#s12-14`, from `find_in_source`) or quotes them exactly, piece by piece
     (pieces split by "…"), after case, spacing, punctuation and PDF damage are evened out. No fuzzy match.
   - Numbers and negation are checked against the whole sentences, and a source claim's numbers must be in them.
+  - The claim's own words are held against those sentences too: a dropped negation, a reversed direction or an added
+    "always" is refused. Anything subtler in the claim's wording is the rival's to judge.
   - Claims keep and show the source's own words, never the agent's typing.
 - **Code:** a declared test (metric, arm, baseline, which way is better, seeds per arm, declared before any numbers).
   - Every METRIC row from any linked task counts, and the first value per (arm, seed) stands.

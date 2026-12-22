@@ -117,6 +117,125 @@ def test_each_change_version_4_let_through_is_refused(env, kind, claim, quote, p
     assert not r["found"] if kind != "number_elsewhere" else r["found"]    # (that one is about the claim, not the quote)
 
 
+# ------------------------------------------------------------------ a pointer's claim is checked against its sentences
+@pytest.mark.parametrize("kind,claim,span,page", PL.POINTED, ids=[a[0] for a in PL.POINTED])
+def test_each_change_made_in_the_claims_own_words_is_refused_by_pointer(env, kind, claim, span, page):
+    c, app, head, cc, lab = env
+    n, ev = task_with(app, lab, page=page)
+    why = refused(app, lab, [{"text": claim, "evidence": f"{ev}#{span}"}])
+    assert f"{ev}#s" in why
+    want = {"word_swap": "the claim says the opposite of what they say (they say “improved”)",
+            "word_added": "the claim says “always”, and they don't",
+            "words_dropped": "they say “We do not find that dropout helps”, with a negation",
+            "negated_fragment": "they say “We do not find that dropout helps”, with a negation",
+            "number_elsewhere": "the claim says 3"}[kind]
+    assert want in why, why
+
+
+def test_honest_claims_by_pointer_still_pass(env):
+    c, app, head, cc, lab = env
+    n, ev = task_with(app, lab)
+    m, neg = task_with(app, lab, page=PL.NEGATED, ref="https://example.org/dropout")
+    for text, cite in (("Short-first ordering improves long-document accuracy at 1B", f"{ev}#s1"),
+                       ("Short-first ordering helps at 1B, by 2.1 points", f"{ev}#s1"),
+                       ("The gain is within noise at 3B", f"{ev}#s2"),
+                       ("Short-first ordering doesn't help at 3B", f"{ev}#s2"),          # a negation of its own, said its way
+                       ("Dropout hurts accuracy in larger models", f"{neg}#s2"),
+                       ("The authors do not find that dropout helps", f"{neg}#s1"),
+                       ("Dropout does not help, except calibration in the smallest model", f"{neg}#s1-2")):
+        assert check(app, lab, [{"text": text, "evidence": cite}]), text
+    t = "The model is robust and cannot be attributed to chance. It is not only faster but also better."
+    assert P.agrees("The model is robust", t) is None                       # the negation is another part's
+    assert P.agrees("It is faster", t) is None                              # "not only X" says X
+    assert P.agrees("It does not hurt accuracy", "It hurts accuracy.")      # the claim negates what they say
+    assert P.agrees("Ordering reduces the error", "Ordering improves accuracy.") is None   # a quantity's direction isn't a reversal
+
+
+def test_a_typed_quote_that_is_right_still_cant_carry_a_reversed_claim(env):
+    c, app, head, cc, lab = env
+    n, ev = task_with(app, lab)
+    why = refused(app, lab, [{"text": "Short-first ordering hurts at 1B", "evidence": ev,
+                              "quote": "short-first ordering improved long-document accuracy by 2.1 points at 1B"}])
+    assert "the claim says the opposite" in why
+
+
+def test_a_pointer_with_a_huge_number_is_refused_plainly(env):
+    c, app, head, cc, lab = env
+    n, ev = task_with(app, lab)
+    why = refused(app, lab, [{"text": "x", "evidence": f"{ev}#s" + "9" * 5000}])
+    assert "isn't a pointer the hub knows" in why and len(why) < 600
+    assert "isn't there" in refused(app, lab, [{"text": "x", "evidence": f"{ev}#s9999999"}])
+
+
+def test_signs_symbols_and_negating_words_count():
+    t = ("The difference was significant (p < 0.05) on every task. Here x ≠ y. Results: a ≥ 3 for all runs. "
+         "The learning rate was 1e-5 and the change −2.1 points, or − 0.4 on the second. We saw a non-significant gain. "
+         "Plots of 10 m² gave results³ that held.")
+    for q in ("significant (p > 0.05) on every task", "Here x = y", "a ≤ 3 for all runs", "a 3 for all runs",
+              "The learning rate was 1e+5", "The learning rate was 1e5", "the change 2.1 points", "or 0.4 on the second",
+              "We saw a significant gain", "Plots of 10 m gave"):
+        assert not P.quote_check(q, t)["found"], q
+    for q in ("significant (p<0.05) on every task", "Here x != y", "a >= 3 for all runs", "The learning rate was 1e−5",
+              "the change -2.1 points", "We saw a non-significant gain", "Plots of 10 m2 gave results that held"):
+        assert P.quote_check(q, t)["found"], (q, P.quote_check(q, t)["problem"])
+    assert P.numbers_in("1e-5 1e+5 1e-05 2.1e3") == {"1e-5", "1e5", "2.1e3"} and P.numbers_in("by − 2.1") == {"-2.1"}
+    assert P.negations("non-significant, insignificant, ineffective, not only, non-rationale") == 3
+
+
+def test_only_citations_shaped_like_names_and_years_are_left_out():
+    t = ("Method X beats Y (Except on ImageNet, where it lost in 2021) on all benchmarks. "
+         "Prior work (Lo et al., 2020; Wiesler & Ney, 2011a) and (see Hyva\u0308rinen and Oja, 2000) agree.")
+    assert not P.quote_check("Method X beats Y on all benchmarks", t)["found"]       # a parenthetical that says something
+    assert P.quote_check("Prior work and agree", t)["found"]
+    assert P.quote_check("Prior work (Lo et al., 2020; Wiesler & Ney, 2011a) and", t)["found"]
+    assert P.quote_check("al., 2020; Wiesler & Ney, 2011a) and", t)["found"]          # starts inside one: as printed
+
+
+def test_each_part_between_dots_needs_two_words(env):
+    c, app, head, cc, lab = env
+    t = "Method A wins on task one. Filler sentence number words here. Method B loses everywhere."
+    r = P.quote_check("Method A wins … everywhere", t)
+    assert not r["found"] and "one word between" in r["problem"]
+    assert P.quote_check("Method A wins … loses everywhere", t)["found"]
+    assert P.quote_check("by B = {x1...m }", "We want to preserve it, by B = {x1...m }. Next.")["found"]   # the source's own dots
+    n, ev = task_with(app, lab, page=t)
+    why = refused(app, lab, [{"text": "A wins", "evidence": ev, "quote": "Method A wins … everywhere"}])
+    assert "one word between" in why and f"{ev}#s1-3" in why
+
+
+def test_every_refused_quote_hands_back_a_pointer(env):
+    c, app, head, cc, lab = env
+    long = " ".join(f"Sentence {i} is about nothing much." for i in range(30)) + " " + PAGE
+    n, ev = task_with(app, lab, page=long)
+    why = refused(app, lab, [{"text": "x", "evidence": ev, "quote": "the zebra herd crossed long-document rivers at dawn"}])
+    assert "nothing in it comes close" in why and f"{ev}#s31" in why
+    why = refused(app, lab, [{"text": "x", "evidence": ev, "quote": "zebra quokka"}])
+    assert "none of its words are" in why
+
+
+def test_the_word_cache_holds_under_many_threads():
+    import threading
+    texts = [f"Text {i} says the gain was {i}.1 points. " * 50 for i in range(20)]
+    errors = []
+
+    def work(k):
+        try:
+            for j in range(40):
+                t = texts[(k + j) % len(texts)]
+                assert P.find_exact(f"the gain was {(k + j) % len(texts)}.1 points", t) is not None
+                P.sentences(t)
+        except Exception as e:                                  # noqa: BLE001 - any error is the failure
+            errors.append(repr(e))
+    threads = [threading.Thread(target=work, args=(k,)) for k in range(8)]
+    for x in threads:
+        x.start()
+    for x in threads:
+        x.join()
+    assert errors == [] and len(P._CACHE) <= P.CACHE_MAX
+    assert all(isinstance(k[1], bytes) and len(k[1]) == 32 for k in P._CACHE)    # keyed by sha256, not by the text
+    assert P.letters(texts[0])[1].typecode == "i"
+
+
 def test_honest_quotes_read_the_same_however_the_pdf_mangled_them():
     pdf = ("We find that the curric-\nulum eﬀect is small: the ﬁnal improvement (0.3 ± 0.1)\n  is within one standard\n"
            "deviation. This S UP PORTS the claim[12] made earlier¹. Prior work (Lo et al., 2020; Wang, 2019a) used α = 0.5 "
@@ -209,6 +328,43 @@ def test_version_5_receipts_verify_and_older_ones_still_do(tmp_path):
                           "quote": PAGE.split(" Gains")[0], "start": 0, "end": 91}]}
     for v in (3, 4, 5):
         assert RC.verify(json.loads(json.dumps(signer.sign({**body, "gates_version": v}))), signer.public.hex()) == []
+
+
+def test_a_receipt_says_which_rule_each_quote_was_matched_under(env, tmp_path, capsys):
+    from relay import receipt as RC
+    c, app, head, cc, lab = env
+    h = c.post(f"/labs/{lab['id']}/hypotheses", headers=H(head), json={"text": "Short-first ordering helps at 1B"}).json()
+    st = app.state
+    with st.store.tx() as conn:
+        row = conn.execute("SELECT * FROM labs WHERE id=?", (lab["id"],)).fetchone()
+        a = st.tasks.give(conn, row["head"], lab["id"], "cc", "Find it.", hypothesis=h["id"])["task"]["id"]
+        b = st.tasks.give(conn, row["head"], lab["id"], "cc", "Find more.", hypothesis=h["id"])["task"]["id"]
+        ev = st.provenance.record(conn, lab["id"], a, "cc", "page", "https://example.org/paper", PAGE)
+    st.tasks.finish("cc", a, "Found it.", [], finding="supports", claims=[{"text": "It helps at 1B", "evidence": f"{ev}#s1"}])
+    with st.store.tx() as conn:                       # a claim matched under version 4, in an idea judged again since
+        conn.execute("UPDATE lab_tasks SET status='done', finding='supports' WHERE id=?", (b,))
+        conn.execute("INSERT INTO claims(id,lab,task,step,by,text,kind,evidence,quote,start,end,score,status,created) "
+                     "VALUES ('cl_v4',?,?,0,'cc','It helps','source',?,'short-first ordering improved accuracy',0,90,0.92,'verified',1.0)",
+                     (lab["id"], b, ev))
+    r = c.get(f"/hypotheses/{h['id']}/receipt", headers=H(head)).json()
+    rules = {e["claim"]: e.get("quote_rule") for e in r["evidence"]}
+    assert rules == {"It helps at 1B": 5, "It helps": 4}, rules
+    key = c.get("/v1/receipt-key").json()["key"]
+    assert RC.verify(r, key) == []
+    f = tmp_path / "r.json"
+    f.write_text(json.dumps(r, ensure_ascii=False))
+    assert RC.main(["verify", str(f), "--key", key]) == 0
+    assert "1 of its quotes was matched before gates version 5" in capsys.readouterr().out
+
+
+def test_a_checker_and_the_notebook_see_a_long_passage_cut(env):
+    from relay import tasks as T
+    long = "word " * 900
+    text = T.checking_text({"id": 1, "owner": "cc", "what": "x", "result": "r", "claims": [
+        {"text": "t", "status_words": "Verified", "kind": "source", "quote": long, "pointer": "ev_0123456789#s1-4",
+         "evidence": {"title": "P", "url": "u"}}]})
+    line = next(x for x in text.splitlines() if "ev_0123456789#s1-4" in x)
+    assert len(line) < T.QUOTE_SHOWN + 200 and line.endswith("…”")
 
 
 # ------------------------------------------------------------------ PDFs in reading order

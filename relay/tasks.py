@@ -334,6 +334,13 @@ def first_line(text: str, n: int = 240) -> str:
     return line if len(line) <= n else line[: n - 1].rstrip() + "…"
 
 
+QUOTE_SHOWN = 400        # characters of each claim's quote a checker is shown: its pointer says where the rest is
+
+
+def _cut(text: str, n: int) -> str:
+    return text if len(text) <= n else text[:n].rsplit(" ", 1)[0] + "…"
+
+
 def checking_text(k: dict, read_tool: str = "read_file") -> str:
     """The task a checker checks, whole: its result with every source in it, and what its files say."""
     out = [f"You're checking task {k['id']} by {k['owner']} ({k['what']}).",
@@ -347,8 +354,8 @@ def checking_text(k: dict, read_tool: str = "read_file") -> str:
         for i, x in enumerate(cl, 1):
             ev = x.get("evidence") or {}
             out.append(f"{i}. {x['text']} [{x['status_words']}]" + (f" — {ev.get('title') or ev.get('ref')} ({ev.get('url') or ev.get('ref')})"
-                                                                    + (f", the source's words ({x['pointer']}): “{x['quote']}”" if x.get("quote") and x.get("pointer")
-                                                                       else f", quoted: “{x['quote']}”" if x.get("quote") else "") if ev else ""))
+                                                                    + (f", the source's words ({x['pointer']}): “{_cut(x['quote'], QUOTE_SHOWN)}”" if x.get("quote") and x.get("pointer")
+                                                                       else f", quoted: “{_cut(x['quote'], QUOTE_SHOWN)}”" if x.get("quote") else "") if ev else ""))
         if any(x["kind"] == "source" for x in cl):
             out.append("To say it holds, open each cited source yourself first (fetch_url for a page or DOI, search_papers for an "
                        "abstract, read_file for a lab file).")

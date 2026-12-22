@@ -20,7 +20,7 @@ def test_quotes_are_found_the_way_pdfs_mangle_them():
     assert P.match("the curriculum effect is small", pdf)[0] == 1.0                      # hyphen split, ligature
     score, s, e = P.match("the final improvement (0.3 ± 0.1) is within one standard deviation", pdf)
     assert score == 1.0 and pdf[s:e].startswith("the ﬁnal") and pdf[s:e].endswith("deviation")
-    assert P.match("the effect is huge at 1B", pdf)[0] < P.MATCH_MIN
+    assert P.match("the effect is huge at 1B", pdf)[0] < 0.9           # under version 4's 90% bar too
     assert P.match("0.3", pdf)[0] == 1.0 and P.match("0.4", pdf)[0] == 0.0                # short quotes match exactly
     src = "the curriculum did not improve accuracy on long documents; the gain was 0.3 points"
     assert P.faithful("the curriculum did improve accuracy on long documents; the gain was 0.3 points", src)   # "not" dropped

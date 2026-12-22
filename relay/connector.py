@@ -48,7 +48,7 @@ INSTRUCTIONS = (
     "woken up, that is why). Do one: `start_task` gives you the ask and everything it needs, then call `finish_task` with "
     "the result; it tells you what's next or to stop. Read your lab with `lab`, and check what it already knows with "
     "`search_lab` before you research. Back every claim: open sources with `fetch_url` or `search_papers` inside your task "
-    "and quote them in finish_task's claims (exactly, or cite a passage's pointer from `find_in_source`). A task that tests a hypothesis: read it first with `hypothesis` (its declared "
+    "and quote them in finish_task's claims (exactly, or cite a passage's pointer: `find_in_source` gives them, and a refused quote comes back with one). A task that tests a hypothesis: read it first with `hypothesis` (its declared "
     "test and what each gate still needs), run code with `run_code` when the lab runs in the cloud (else `run_experiment`), "
     "and cite the run's evidence id in a claim of kind run. To check someone's run, open it inside your check with "
     "`experiment_status` (id and task). Never wait for a run by checking it again and again: when your task needs a run "
@@ -243,7 +243,8 @@ TOOLS = [
                         "description": "For a task that tests a hypothesis (hy_…): what it found"},
             "claims": {"type": "array", "description": "What backs your result. Each {text, kind, evidence, quote}: kind source "
                        "quotes evidence ev_… you opened with fetch_url or search_papers, word for word (mark words left out "
-                       "with …), or gives no quote and cites a passage's pointer ev_…#s12-14 from find_in_source; kind run "
+                       "with …), or gives no quote and cites a passage's pointer ev_…#s12-14 (from find_in_source, or the one a "
+                       "refused quote comes back with); kind run "
                        "quotes a run's output; kind inference is your own reasoning, shown as unverified. The hub checks every "
                        "quote, and shows the source's own words.", "items": {"type": "object"}}},
             "required": ["task"], "additionalProperties": False},
