@@ -184,6 +184,8 @@ class Cells:
                 raise CellError(f"Only {n['by']} or the notebook's head can delete this text cell.")
             c.execute("DELETE FROM lab_notes WHERE id=?", (nid,))
             c.execute("DELETE FROM lab_hidden WHERE lab=? AND cell=?", (lab["id"], nid))
+            from .cellnotes import drop_pins
+            drop_pins(c, lab["id"], nid)                  # anyone's pin on it goes quietly with it
             if not n["to_"]:                             # its time goes with it, so the notebook keeps when it last changed
                 c.execute("UPDATE labs SET updated=? WHERE id=?", (self.hub.now(), lab["id"]))   # (a note for one person: not shown)
             self.hub.labs.event(c, lab, "note", f"{me} removed a text cell" + (f" by {n['by']}." if n["by"] != me else "."), by=me, ref=nid)
