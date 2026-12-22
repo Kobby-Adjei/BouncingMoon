@@ -326,8 +326,9 @@ def test_sign_in_and_adding_agents_are_kept():
     assert "!!openMenu || ui.sending.size > 0 || [...(ui.doneRows || new Map()).values()].some((v) => v.until > Date.now())" in sw
     assert "!held && Date.now() - activeAt > 30000" in sw and "setTimeout(() => { if (stale && !busy()" not in sw
     html = open(os.path.join(WEB, "app.html")).read()
-    assert "html:has(dialog:modal), html:has(dialog:modal) body, html:has(.reader), html:has(.reader) body { overflow: hidden;" in html   # nothing scrolls beneath a sheet
-    assert "html:has(.viewer.cmpv), html:has(.viewer.cmpv) body { overflow: hidden;" in html
+    assert "html:has(dialog:modal), html:has(.reader) { overflow: hidden;" in html   # nothing scrolls beneath a sheet
+    assert "html:has(dialog:modal) body, html:has(.reader) body { overflow: clip; }" in html   # and the sidebar stays stuck
+    assert "html:has(.viewer.cmpv) { overflow: hidden;" in html and "html:has(.viewer.cmpv) body { overflow: clip; }" in html
 
 
 def test_adding_an_agent_labels_its_name_and_sends_server_addresses_to_keys():
@@ -500,7 +501,7 @@ def test_drop_downs_and_tick_boxes_are_the_apps_own():
     assert "if (gone(r, vp)) return close(false);" in js
     # a phone's sheet: placed on what is on screen when pinch-zoomed, the page under it still, a tap (not a swipe) closes it
     assert "window.visualViewport" in js and 'visualViewport.addEventListener("scroll", follow)' in js
-    assert ".lbscrim {" in html and "touch-action: none" in html and "html.lbopen, html.lbopen body { overflow: hidden;" in html
+    assert ".lbscrim {" in html and "touch-action: none" in html and "html.lbopen { overflow: hidden;" in html and "html.lbopen body { overflow: clip; }" in html
     assert "Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 10" in js
     # high contrast keeps the highlighted row; a word at the bottom never covers an option
     assert "@media (forced-colors: active)" in html and ".lbo.on { forced-color-adjust: none; background: Highlight;" in html
@@ -843,7 +844,7 @@ def test_nothing_pops_up_unasked():
                  'toast("Deleted")', 'toast(`Made ', 'toast(`Asked ', '"This run waits for your OK."'):
         assert gone not in js, gone
     # toasts left: errors, Undo, and why nothing happened (96 before, every success among them)
-    assert js.count("toast(") <= 61, js.count("toast(")      # +1: your private notes not loaded yet (editing then would hide what is saved); +1: an idea field that failed to save (it saves quietly now); +1: a copy the browser refused
+    assert js.count("toast(") <= 62, js.count("toast(")      # +1: your private notes not loaded yet (editing then would hide what is saved); +1: an idea field that failed to save (it saves quietly now); +1: a copy the browser refused; +1: a pin the hub refused (it was shown at once, and is put back)
     assert "const PUSH_EVERY = 7 * 86400000" in js.replace("askedKey = \"relay-push-asked\", ", "const ")
     assert "if (ui.pushAsk !== true || !NEEDS.count) return null;" in js and "needsSeen !== null && NEEDS.count > needsSeen" in js
     assert "if (document.activeElement === document.body) ta.focus();" not in js
@@ -1326,7 +1327,7 @@ def test_each_agent_at_work_says_what_it_is_doing_in_a_faint_line_above_the_ask_
     js, html = app_files()
     live = _live_block(js)
     assert "const LIVE_MAX = 3;" in live and ".slice(0, LIVE_MAX)" in live and "b.at - a.at" in live          # newest first, three at most
-    assert "(c.live && c.live.text) || c.doing" in live and "(c.live && c.live.at) || c.started" in live        # the agent's own words
+    assert "(c.live && firstSentence(c.live.text)) || c.doing" in live and "(c.live && c.live.at) || c.started" in live        # the agent's own words
     assert 'avatar(r.face, "lvav " + r.ring)' in live and 'ring: a.state === "work" ? "busy" : a.state === "stuck" ? "stuck" : "need"' in live
     assert "go: () => jump(cid)" in live and "setInterval" not in live and "setTimeout" not in live
     assert "askNode.live = () => liveLines(lines);" in js and "try { askNode.paint(); askNode.live(); askNode.drawn(); } catch (e) { askNode.failed(e); } return askNode;" in js

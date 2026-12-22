@@ -459,9 +459,10 @@ def mount(app, hub) -> None:
         if done:
             lines.append("")
             lines.append("Latest results:")
+            from .narrate import sentences         # whole sentences: the notebook keeps each whole
             for k in reversed(done):
                 said = (k.get("narration") or {}).get("outcome") or k.get("summary") or ""
-                lines.append(f"- Task {k['task']} by {k['by']} “{gist(k.get('what'), 8)}”: {gist(said, 30)}")
+                lines.append(f"- Task {k['task']} by {k['by']} “{gist(k.get('what'), 8)}”: {sentences(said, 240) or ''}")
         data = {"lab": {k: x[k] for k in ("id", "name", "head", "step", "paused", "autopilot", "question")},
                 "step": x["current"]["name"], "needs_you": mine, "held": [dict(t) for t in held], "waiting_on": waiting,
                 "stuck": [{"task": k["task"], "by": k["by"], "what": k.get("what"), "card": (k.get("narration") or {}).get("stuck")} for k in stuck],

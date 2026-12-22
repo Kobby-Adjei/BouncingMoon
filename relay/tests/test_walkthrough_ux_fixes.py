@@ -57,7 +57,7 @@ def test_app_ux_walkthrough_fixes_stay():
     # Command palette scrim + scroll lock
     assert 'class: "cmdscrim"' in js
     assert 'document.documentElement.classList.add("cmd-open")' in js
-    assert "html.cmd-open, html.cmd-open body { overflow: hidden; }" in html
+    assert "html.cmd-open { overflow: hidden;" in html and "html.cmd-open body { overflow: clip; }" in html     # held still, sidebar still stuck
 
     # Where code runs wording & full-width single column
     assert "A run goes to whichever is idle" in js and "A run goes to whichever is free" not in js

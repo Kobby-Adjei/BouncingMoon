@@ -1959,7 +1959,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                    "me.json is your account, agents.json the agents that work for you, devices.json your passkeys (by name). "
                    "labs.json is every lab you are in: its question, method and members, its tasks with their results, its "
                    "hypotheses with their verdicts, the names of its files, and its conversation from before the notebook. "
-                   "private-notes.json is the notes you wrote on cells, which no one else ever sees.\n\n"
+                   "private-notes.json is the notes you wrote on cells, and pins.json the cells you pinned. No one else ever sees either.\n\n"
                    "The files themselves are not in this download, only their names. Save the ones you want from "
                    "BouncingMoon before you delete your account.\n")
 
@@ -2027,6 +2027,9 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                     z.writestr("private-notes.json", json.dumps([
                         {"notebook": r["lab"], "cell": r["cell"], "text": r["text"], "created": when_iso(r["created"]), "updated": when_iso(r["updated"])}
                         for r in c.execute("SELECT * FROM cell_notes WHERE person=? ORDER BY lab, created", (h,))], indent=1))
+                if c.execute("SELECT 1 FROM sqlite_master WHERE name='cell_pins'").fetchone():       # their pins: theirs alone
+                    z.writestr("pins.json", json.dumps([{"notebook": r["lab"], "cell": r["cell"], "pinned": when_iso(r["created"])}
+                        for r in c.execute("SELECT * FROM cell_pins WHERE person=? ORDER BY lab, created", (h,))], indent=1))
                 z.writestr("devices.json", json.dumps({
                     "passkeys": [{"name": r["name"], "added": r["created"], "last_used": r["last_used"]}
                                  for r in c.execute("SELECT name, created, last_used FROM passkeys WHERE handle=?", (h,))],
@@ -2098,7 +2101,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                ("prefs", "handle"), ("marks", "handle"), ("push_actions", "handle"),
                                ("needs_seen", "handle"), ("needs_pushed", "handle"), ("vault_calls", "owner"), ("vault_keys", "owner"),
                                ("email_codes", "handle"), ("email_change_asks", "handle"), ("handoffs", "handle"),
-                               ("teams", "person"), ("cell_notes", "person"), ("person_keys", "handle"), ("agents", "handle")):
+                               ("teams", "person"), ("cell_notes", "person"), ("cell_pins", "person"), ("person_keys", "handle"), ("agents", "handle")):
                 if table in have:
                     c.execute(f"DELETE FROM {table} WHERE {col} IN ({q})", hs)
             for table in ("oauth_tokens", "oauth_codes"):

@@ -562,3 +562,49 @@ def test_a_finished_tasks_cell_shows_how_it_ended_not_its_last_line_from_while_i
     call(c, lead, "finish_task", {"task": n, "result": "Both papers agree: early layers match.\nNext: the pilot."})
     t = {v["id"]: v for v in notebook(c, head, x)["cells"]}[f"t{n}"]["narration"]
     assert t["outcome"] == "Both papers agree: early layers match." and t["state"] == "ok", t
+
+
+LONG = ("Your clean pilot finished: telling the tiny model the function name raises its pass rate from 2.6% to 26.7% "
+        "on 90 practice problems, ten times as many passes, and the gain is almost entirely the problems whose tests call "
+        "the function by name. Next I'd run the same comparison with a neutral name.")
+
+
+def test_an_outcome_is_kept_whole_not_cut_at_the_one_line_limit(lab):
+    """Dec 22: a run's outcome read "…and the gain is almost entirely the…" and the rest was gone for good, because only
+    the cut line was stored. Outcomes (narrate, finish_task's say) are kept whole; only a one-line say is cut at SAY_MAX."""
+    c, app, head, toks, x = lab
+    lead = toks["claude-lead"]
+    assert len(LONG) > narrate.SAY_MAX
+    n = c.post(f"/labs/{x['id']}/tasks", headers=H(head), json={"to": "claude-lead", "what": "Run the pilot."}).json()["task"]["id"]
+    call(c, lead, "start_task", {"task": n})
+    call(c, lead, "run_code", {"task": n, "code": "print('Without the name: 7/270 passed (2.6%)')", "say": "Checking the pilot " + "x" * 300})
+    call(c, lead, "narrate", {"task": n, "say": LONG})
+    nb = notebook(c, head, x)
+    run = next(v for v in nb["cells"] if v["kind"] == "run")
+    assert run["narration"]["outcome"] == LONG and run["narration"]["outcome_given"]
+    assert len(run["narration"]["intent"]) <= narrate.SAY_MAX                 # what it's about to do stays one line
+    assert next(v for v in nb["cells"] if v["id"] == f"t{n}")["live"]["text"] == LONG    # the chat box shortens it, at a sentence end
+    call(c, lead, "finish_task", {"task": n, "result": "Done.", "say": LONG})
+    nb = notebook(c, head, x)
+    assert next(v for v in nb["cells"] if v["id"] == f"t{n}")["narration"]["outcome"] == LONG
+    # the team's talk (chain.py) is a short view: whole sentences, the rest on the task one press away
+    with app.state.store.ro() as db:
+        row = dict(db.execute("SELECT * FROM labs WHERE id=?", (x["id"],)).fetchone())
+        talk = app.state.chain.talk(db, row, "kobby", set(), {})
+    said = [t["text"] for t in talk if t.get("task") == n and t["kind"] == "answer"]
+    assert said and not said[0].endswith("…") and LONG.startswith(said[0]) and len(said[0]) <= 280
+
+
+def test_a_very_long_outcome_ends_at_a_sentence_and_short_views_never_cut_mid_word():
+    big = " ".join(f"Sentence {i} says the pass rate went from 2.6% to 26.7% on run {i}." for i in range(80))
+    kept = narrate.whole(big)
+    assert len(kept) <= narrate.OUTCOME_MAX and kept.endswith(".") and big.startswith(kept)
+    assert narrate.whole("  **Found** it,\n  from 2.6% to 26.7%. ") == "Found it, from 2.6% to 26.7%."
+    assert narrate.sentences(LONG, 280).endswith("by name.")                  # "2.6%" isn't a sentence end
+    one = narrate.sentences("word " * 100, 60)
+    assert one.endswith("…") and len(one) <= 60 and one[:-1].split(" ")[-1] == "word"
+
+
+def test_agents_are_asked_to_lead_with_the_number_in_one_short_sentence():
+    for d in (narrate.OUTCOME_DESCRIPTION, narrate.FINISH_SAY_DESCRIPTION, narrate.NARRATE_DESCRIPTION):
+        assert "number" in d and "at most one more" in d

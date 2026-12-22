@@ -492,7 +492,7 @@ function menu(btn, items, opts) {
       return;
     }
     const r = btn.getBoundingClientRect();
-    const hr = host === document.body ? null : host.getBoundingClientRect();
+    const hr = opts && opts.within ? opts.within.getBoundingClientRect() : host === document.body ? null : host.getBoundingClientRect();      // within: a panel the menu stays inside
     const bounds = {
       left: Math.max(8, (hr ? hr.left : 0) + 8),
       right: Math.min(document.documentElement.clientWidth - 8, (hr ? hr.right : document.documentElement.clientWidth) - 8),
@@ -1190,7 +1190,7 @@ function signOut(message, was = KEY) {
     const at = [...app.querySelectorAll(".nb section.cell[data-cell]")].find((el) => el.getBoundingClientRect().bottom > 80);
     try { localStorage.setItem("bm_resume", JSON.stringify({ lab: LAB, cell: at ? at.dataset.cell : null })); } catch {}
   }
-  KEY = null; ME = null; NB = null; pnReset(); VOTES.clear();
+  KEY = null; ME = null; NB = null; pnReset(); pinsReset(); VOTES.clear();
   const saved = store.get(); if (!saved || !was || saved === was) { store.clear(); store.markOut(); }
   forgetKept(); stopLive(); clearInterval(timer); timer = null; clearInterval(needsTimer); needsTimer = null; clearTimeout(ui.needsLater); ui.needsLater = null; closeSheets();
   try { for (const k of Object.keys(localStorage)) if (k.startsWith("bm_ask_")) localStorage.removeItem(k); } catch {}
@@ -1479,7 +1479,7 @@ function openNotebook(id) {
 async function openNotebook_(id) {
   stopLive();
   nbSeq++; LAB = id; NB = null; lastJson = ""; WHOLE.clear(); wholeTried.clear(); wholeAsk = null; ui.winLab = null; nbState = ""; askedFor = null; again = false; ui.drafts = []; ui.said = {}; ui.editing = null; ui.editBrief = null; ui.reply = null; ui.find = ""; ui.fileFilter = ""; ui.data = []; ui.showHidden = false; ui.confirm = null; ui.sel = null; ui.ver = {};
-  ui.activityPerson = ""; pnReset();
+  ui.activityPerson = ""; pnReset(); pinsReset();
   restoreDrafts(); restoreNoteEdit(); sinceFrom(id); ui.trace = null;
   loadFiles(id);
   fill(app, shell(ICON.load("Opening notebook…", "boot notebook-load")));
@@ -1520,6 +1520,7 @@ async function refresh(force, woke) {
       if (ui.side === "files" || atLastStep()) loadFiles(id); if (ui.side === "activity" && ui.acts) { ui.acts.lab = null; } }      // something changed: Files and Activity again
     else if (pendingDraw) draw({ live: true });
     loadPnotes(id);                            // your private notes on its cells: one read, yours alone (it tries again on the next read if it failed)
+    loadPins(id);                              // your pins, the same way
     loadComments(id);                          // the comments: read again only when the notebook says they changed
   } catch (x) {
     if (id !== LAB || seq !== nbSeq || x.status === 401) return;
@@ -2486,7 +2487,7 @@ function tocPanel() {
           "aria-label": going ? "now, agents are working here" : "now" }, IC.work()) : null),
       ...items);
   });
-  return h("div", null, h("h2", { class: "vh", text: "Contents" }), h("div", { class: "toc" }, ...steps));
+  return h("div", null, h("h2", { class: "vh", text: "Contents" }), h("div", { class: "toc" }, pinsGroup(), ...steps));
 }
 // ---- Runs: an indented tree of where each run came from. idea → task → run, and under a run its versions, then the
 // variants, checks and runs built on it; ideas that refine an idea under it; the nights that ran them. Tick two to compare.
@@ -2760,7 +2761,7 @@ function draw(opts) {
   const pick = barPick();
   ui.pick = pick;                               // the need line above the Ask box shows its first decision
   ui.held = barHolds(pick);                     // what the Needs you bar holds: its cells say so in one line, without the controls
-  const look = JSON.stringify([[...ui.held], [...ui.open], ui.said.key || null, ui.confirm, ui.editNote ? ui.editNote.id : null, ui.ver, ui.reply ? [ui.reply.id, ui.reply.ask] : null, askState.pin ? askState.pin.cid : null, ui.change ? ui.change.id : null, PN.rev, CM.lab === LAB ? CM.rev : null]);   // what a cell's look depends on, besides its data
+  const look = JSON.stringify([[...ui.held], [...ui.open], ui.said.key || null, ui.confirm, ui.editNote ? ui.editNote.id : null, ui.ver, ui.reply ? [ui.reply.id, ui.reply.ask] : null, askState.pin ? askState.pin.cid : null, ui.change ? ui.change.id : null, PN.rev, PINS.rev, CM.lab === LAB ? CM.rev : null]);   // what a cell's look depends on, besides its data
   const cells = [], placed = new Set(), chores = choresBy(), lined = new Set(), lead = leadOf();
   const judgedIdeas = new Set(NB.cells.filter((k) => k.kind === "verdict").map((k) => k.idea));     // an idea cell reads differently once its result is in
   const groups = new Map();
@@ -2770,7 +2771,7 @@ function draw(opts) {
     const v = inView(c), x = c.idea && idea(c.idea);
     let el;
     if (c.lean) { lean.push(c.id); el = mark(leanCell(c, num), traced && traced.has(c.id)); cells.push(el); return el; }       // its text is on its way
-    try { el = decorate(v, (RENDER[v.kind] || (() => null))(v, num), c); if (el && !raw && narrates(v)) el = narrated(v, el, v.by !== lead); try { pnoteLine(v, el); cmMark(v, el); } catch (e) { console.error(e); } }
+    try { el = decorate(v, (RENDER[v.kind] || (() => null))(v, num), c); if (el && !raw && narrates(v)) el = narrated(v, el, v.by !== lead); try { pnoteLine(v, el); cmMark(v, el); pinMark(v, el); } catch (e) { console.error(e); } }
     catch (e) { el = brokenCell(v.id, num, e); }
     if (!el) return null;
     mark(el, traced && traced.has(c.id));
@@ -4531,7 +4532,7 @@ function sayBlock(c, side, held) {
       h("span", null, h("span", { class: "vh", text: !shown && word ? word + ": " : "" }),
         shown ? h("b", { class: "sword", text: word + (out ? (st === "need" && word === "Waiting" ? " " : ": ") : "") }) : null,
         ...(() => { const m = /^(Failed|Paused|Stopped|Stuck|Held):\s*/.exec(out);           // its own first word, in the state's colour
-          return m ? [h("b", { class: "sword", text: m[0] }), ...tidy(out.slice(m[0].length))] : tidy(out); })(),
+          return m ? [h("b", { class: "sword", text: m[0] }), ...tidy(out.slice(m[0].length))] : moreText(out, "say-" + c.id); })(),     // a long outcome: its first sentence, the rest in place
         held ? h("span", { class: "heldup" }, " · ", h("button", { class: "link", type: "button", "data-k": "held-" + c.id, onclick: () => toBar(c.id) }, held)) : null,
         st === "work" ? h("span", { class: "keepon", text: ` · ${KEEP_GOING}` }) : null)) : null,
     n.next && !held ? h("p", { class: "nextline", text: n.next }) : null,
@@ -4649,7 +4650,7 @@ function dcGroupCell(g, n, side) {
       h("table", { class: "t rtab dctab" }, h("thead", null, h("tr", null, h("th", { text: "What" }), h("th", { class: "num", text: "Files" }), h("th", { text: "Check" }))),
         h("tbody", null, ...rows.map((r) => h("tr", null, h("td", { text: r.label }), h("td", { class: "num", text: String(r.n) }),
           h("td", null, h("span", { class: "rstate" }, h("span", { class: "rdot " + r.tone, "aria-hidden": "true" }), r.word), r.said ? ` · ${r.said}` : ""))))),
-      given ? h("p", { class: "rcap", text: given.narration.outcome }) : null,
+      given ? h("p", { class: "rcap" }, ...moreText(given.narration.outcome, "dcsay-" + first.id)) : null,
       h("div", { class: "rlinks" },
         h("button", { class: "link", type: "button", "data-k": key, "aria-expanded": String(open), onclick: () => { open ? ui.open.delete(key) : ui.open.add(key); draw(); } }, open ? "Hide every file" : "Show every file"),
         h("button", { class: "link", type: "button", "data-k": "dcraw-" + first.id, "aria-expanded": String(raw), onclick: () => { raw ? ui.open.delete("dcraw-" + first.id) : ui.open.add("dcraw-" + first.id); draw(); } }, raw ? "Hide the raw check output" : "Raw check output")),
@@ -5249,9 +5250,7 @@ function countsLine(r) {
   return r.explore ? "Counts toward no test: it explores a question of the chain" : "Counts toward no locked test";
 }
 function resultsBox(res, key) { return res.length ? h("pre", { class: "out res", "data-k": "res-" + key, text: res.join("\n") }) : null; }
-// ---- a run that ended shows its result, not its output: a state dot and word with the agent's one line (else its own
-// SUMMARY line), the numbers it reported as METRIC lines in a small table, a caption in the run's own words, then Code
-// and Printout one press away. METRIC lines are read as the hub reads them (relay/hypotheses.py parse_metrics).
+// METRIC lines are read as the hub reads them (relay/hypotheses.py parse_metrics).
 const PY_FLOAT = /^[+-]?(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:[eE][+-]?\d(?:_?\d)*)?$/;
 const METRIC_RX = /^[^\S\n]*METRIC\s+(.+)$/gm, PAIR_RX = /(\w+)=("[^"]*"|\S+)/g, METRIC_KEYS = new Set(["name", "value", "seed", "arm", "group"]);
 function metricsOf(text) {
@@ -5324,21 +5323,64 @@ function runCharts(c) {
     onclick: () => { open ? ui.open.delete(k) : ui.open.add(k); draw(); } }, open ? "Fewer charts" : plural(extra, "more chart")) : null;
   return { box: elsewhere ? h("div", null, elsewhere, box) : box, more };
 }
+// an agent's whole outcome (narrate.py keeps it whole): when it's long, its first sentence and "more" in place, so nothing
+// is cut and the cell stays short. A sentence ends at . ! ? before a space and a capital or digit: "2.6%" and "e.g. the" don't.
+const SENT_END = /[.!?…]["'”’)\]]*\s+(?=["'“‘(\[]?[A-Z0-9])/;
+function firstSentence(t) { const m = SENT_END.exec(t = String(t || "")); return m ? t.slice(0, m.index + m[0].trimEnd().length) : t; }
+function moreText(text, key, n = 200) {
+  const t = String(text || ""), one = firstSentence(t);
+  if (t.length <= n || one === t) return tidy(t);
+  const k = "more-" + key, open = ui.open.has(k);
+  return [...tidy(open ? t : one), " ", h("button", { class: "link rmore", type: "button", "data-k": k, "aria-expanded": String(open),
+    onclick: () => { open ? ui.open.delete(k) : ui.open.add(k); draw(); } }, open ? "less" : "more")];
+}
+// a finished run's figure: the number it's about, set in type above its sentence. Only numbers the hub read make one: its
+// METRIC lines (read as the checks read them), else a "from A to B" in the agent's sentence whose two numbers are both in
+// the printout as printed. The line under it says which. Prose alone never makes a figure: its numbers aren't checked.
+const NUM_RX = /[-+−]?\d+(?:[.,]\d+)*(?:%|×|x\b)?/g;
+function runFigure(ms, said, printed) {
+  if (ms.length) {
+    const first = new Map(); for (const m of ms) { const k = JSON.stringify([m.name, m.arm || "", m.seed]); if (!first.has(k)) first.set(k, m); }
+    const rows = [...first.values()], names = uniq(rows.map((m) => m.name)), arms = uniq(rows.map((m) => m.arm || ""));
+    if (names.length !== 1 || arms.length > 2) return null;          // more to compare than one figure holds: the table says it
+    const of = (a) => rows.filter((m) => (m.arm || "") === a).map((m) => m.value), n = Math.max(...arms.map((a) => of(a).length));
+    const from = n > 1 ? `the mean of ${n} seeds${arms.length > 1 ? " each" : ""}, from its METRIC lines` : "from its METRIC lines";
+    const dp = Math.max(0, ...rows.map((m) => (String(m.value).split(".")[1] || "").length));      // a mean, to the places the run printed
+    return { nums: arms.map((a) => shownum(Number(mean(of(a)).toFixed(Math.min(dp, 6))))), what: wordy(names[0]) + (arms.length > 1 ? `, ${arms[0] || "–"} → ${arms[1] || "–"}` : arms[0] ? `, ${arms[0]}` : ""), from };
+  }
+  const m = said && /\bfrom\s+([-+−]?\d[\d.,]*(?:%|×|x\b)?)\s+(?:to|→)\s+([-+−]?\d[\d.,]*(?:%|×|x\b)?)/i.exec(said);
+  if (!m || !printed) return null;
+  const ls = printed.split("\n"), at = (x) => ls.findIndex((l) => (l.match(NUM_RX) || []).includes(x)) + 1;
+  const [a, b] = [m[1].replace(/[.,]$/, ""), m[2].replace(/[.,]$/, "")], la = at(a), lb = at(b);
+  if (!la || !lb) return null;                                       // a number the printout doesn't hold: no figure
+  const before = said.slice(0, m.index), after = said.slice(m.index + m[0].length);
+  const noun = /(?:^|\s)(?:its|the|their|your|our)\s+([A-Za-z][\w-]*(?:\s+[A-Za-z][\w-]*){0,2})\s*$/i.exec(before);
+  const over = /^\s*(?:on|across|over|for|in)\s+([^,.;:]{1,40}?)(?=[,.;:]|\s+(?:and|but|so)\b|$)/i.exec(after);
+  const what = noun ? noun[1][0].toUpperCase() + noun[1].slice(1) + (over ? `, ${over[1]}` : "") : null;
+  return { nums: [a, b], what, from: la === lb ? `both numbers are in its printout, line ${la}` : `both numbers are in its printout, lines ${Math.min(la, lb)} and ${Math.max(la, lb)}` };
+}
+// ---- a run that ended shows its result, not its output: its figure when the hub read one, then a state dot and word
+// with the agent's whole outcome (else its own SUMMARY line), the numbers it reported as METRIC lines in a small table, a
+// caption in the run's own words, then Code and Printout one press away (folded until pressed).
 function runResult(c, { out, err, code, ok, word, failed }) {
   const n = c.narration, said = n && n.outcome_given ? n.outcome : null;
   const all = [c.kept, out].filter(Boolean).join("\n");        // kept: the result lines of a printout too long to carry whole (notebook.py)
   const lines = all.split("\n"), summ = lines.map((l) => /^\s*(?:SUMMARY|RESULT)\b[:\s-]*(.*)$/i.exec(l)).filter(Boolean).map((m) => m[1].trim()).filter(Boolean);
-  const head = failed ? `Failed: ${errLine([err, out].filter(Boolean).join("\n"), c.error) || (c.exit_code != null ? `exit code ${c.exit_code}` : "it says why in the printout")}`
-    : word + (said || summ[0] ? `. ${said || summ[0]}` : "");
-  const mt = metricTable(metricsOf(all), c.id);
+  const head = failed ? tidy(`Failed: ${errLine([err, out].filter(Boolean).join("\n"), c.error) || (c.exit_code != null ? `exit code ${c.exit_code}` : "it says why in the printout")}`)
+    : said || summ[0] ? [`${word}. `, ...moreText(said || summ[0], "rhead-" + c.id)] : tidy(word);     // the state word, then the whole outcome
+  const ms = metricsOf(all), mt = metricTable(ms, c.id);
   const cap = [said ? summ[0] : summ[1], mt && mt.averaged ? "Where a run printed a number more than once, its mean." : null].filter(Boolean).join(" ");
   const printed = [out, err].filter((t) => String(t || "").trim()).join("\n").replace(/\n+$/, "");
   const nLines = printed ? printed.split("\n").length : 0;
+  const fig = failed ? null : runFigure(ms, said || summ[0], [c.kept, printed].filter(Boolean).join("\n"));
   const kc = "rcode-" + c.id, ko = "rout-" + c.id, oc = ui.open.has(kc), oo = ui.open.has(ko);
   const tone = failed ? "fail" : ok ? "ok" : "dim";
   const ch = runCharts(c);
   return [h("div", { class: "runres", "data-lift": "", "data-k": "runres-" + c.id },
-    h("p", { class: "rhead" }, h("span", { class: "rdot " + tone, "aria-hidden": "true" }), h("span", null, ...tidy(head))),
+    fig ? h("div", { class: "rfig", "data-k": "rfig-" + c.id },
+      h("p", { class: "rnum" }, h("span", { text: fig.nums[0] }), fig.nums[1] != null ? h("span", { class: "rarrow", "aria-label": " to ", text: "→" }) : null, fig.nums[1] != null ? h("span", { text: fig.nums[1] }) : null),
+      h("p", { class: "rwhat" }, fig.what ? h("span", { text: fig.what }) : null, h("span", { class: "rfrom", text: (fig.what ? " · " : "") + fig.from[0].toUpperCase() + fig.from.slice(1) }))) : null,
+    h("p", { class: "rhead" }, h("span", { class: "rdot " + tone, "aria-hidden": "true" }), h("span", null, ...head)),
     mt ? mt.table : null,
     cap ? h("p", { class: "rcap" }, ...tidy(cap)) : null,
     ch ? ch.box : null,
@@ -5626,6 +5668,92 @@ function pnoteLine(c, el) {
   const at = body.querySelector(":scope > .say, :scope > .isay");
   if (at) { if (at.matches(".isay")) node.classList.add("flush"); at.after(node); } else { const c0 = [...body.children].find((k) => !k.matches(".ctools, .hiddenline")); if (c0) c0.after(node); else body.append(node); }
   return el;
+}
+
+// ---- pins: a cell you want to find again. Yours alone, like a private note (cellnotes.py): never sent to an agent, a
+// shared page, a report or an export, and on any device you sign in on. One word for it (Pin), in the cell's ⋯; the cell
+// carries a pin in its gutter; the contents list your pins first; ⌘K finds them. One read per notebook, after it opens.
+const PINS = { lab: null, ids: [], set: new Set(), rev: 0, gen: 0, ok: false, keys: { of: null, map: null } };      // gen: a read or save that outlives a sign-out or a notebook change is dropped
+const pinsAre = (ids) => { PINS.ids = ids; PINS.set = new Set(ids); PINS.rev++; };
+const pinsReset = () => { PINS.lab = null; pinsAre([]); PINS.gen++; PINS.ok = false; };
+async function loadPins(id) {
+  if (!isPerson() || !NB || !NB.me || !NB.me.member || PINS.lab === id) return;
+  PINS.lab = id; const gen = PINS.gen, first = !PINS.ok;
+  try {
+    const got = await api("GET", `/labs/${enc(id)}/pins`), ids = got && Array.isArray(got.pins) ? got.pins : [];
+    if (LAB !== id || PINS.gen !== gen) return;
+    const same = !first && ids.join("\n") === PINS.ids.join("\n");
+    PINS.ok = true;
+    if (!same) { pinsAre(ids); if (NB) draw({ live: true }); }      // the ⋯ menus offer Pin from now on
+  } catch { if (LAB === id && PINS.gen === gen) PINS.lab = null; }      // the next read of the notebook tries again
+}
+// back to this tab: your pins may have changed in another one, or on another device
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && LAB && PINS.ok && PINS.lab === LAB) { PINS.lab = null; loadPins(LAB); } });
+// a cell's pin key, worked out once per notebook read (a lookup per cell made every draw quadratic): a code cell's
+// versions share one, as they share a note (pkey)
+function pinKey(c) {
+  if (!NB) return c.id;
+  if (PINS.keys.of !== NB.cells) {
+    const m = new Map();
+    for (const b of NB.cells) { const k = b.versions && b.versions.length ? chainKey(b) : b.id; m.set(b.id, k); for (const v of b.versions || []) m.set(v.id, k); }
+    PINS.keys = { of: NB.cells, map: m };
+  }
+  return PINS.keys.map.get(c.id) || c.id;
+}
+const isPinned = (c) => PINS.set.size > 0 && PINS.lab === LAB && PINS.set.has(pinKey(c));
+// shown at once, saved behind; a refused save reads your pins again from the hub (another save may have landed meanwhile)
+async function savePins(ids, call) {
+  const lab = LAB, gen = PINS.gen;
+  pinsAre(ids); draw();
+  try { await call(lab); }
+  catch (x) { if (LAB === lab && PINS.gen === gen) { PINS.lab = null; loadPins(lab); } toast(x.message); }
+}
+function setPin(c, on) {
+  const id = pinKey(c), rest = PINS.ids.filter((x) => x !== id);
+  savePins(on ? [...rest, id] : rest, (lab) => api(on ? "PUT" : "DELETE", `/labs/${enc(lab)}/pins/${enc(id)}`));
+}
+// Unpin all: the pins listed, no more. A pin on a cell hidden from this view stays.
+const unpinAll = (listed) => { const gone = new Set(listed.map(pinKey));
+  savePins(PINS.ids.filter((x) => !gone.has(x)), (lab) => api("POST", `/labs/${enc(lab)}/pins/unpin`, { cells: [...gone] })); };
+// your pins in the notebook's order. A pin whose cell isn't in this view (hidden, or deleted a moment ago) isn't listed.
+const livePins = () => PINS.set.size && PINS.lab === LAB && NB ? NB.cells.filter((c) => PINS.set.has(pinKey(c)) && pnotable(c)) : [];
+// what a pin is called: the words the contents would give the cell
+function pinLabel(c) {
+  const x = c.idea && idea(c.idea);
+  if (c.kind === "note") { const head = /^#{1,6}\s+(.*)$/m.exec(c.text || ""); return short(head ? head[1] : bareLine(c.text), 96); }
+  if (c.kind === "idea" && x) return iname(x);
+  if (c.kind === "run" || c.kind === "experiment") return c.title && c.title !== "Code cell" ? c.title : runLabel(c.ref || c.id);
+  if (c.kind === "paper") return c.title || `arXiv ${c.arxiv}`;
+  if (c.kind === "task" || c.kind === "check") return short(bareLine(c.result) || c.what, 96);
+  if (c.kind === "novelty" && x) return `Has anyone shown ${x.label}?`;
+  if (c.kind === "verdict" && x) return `Verdict on ${x.label}`;
+  return short(c.title || c.what || bareLine(c.text) || c.kind, 96);
+}
+const pinKind = (c) => c.kind === "note" ? "Text" : c.kind === "novelty" ? "Prior work" : c.kind === "idea" ? (idea(c.idea) || {}).label || "Idea" : c.kind === "run" || c.kind === "experiment" ? runLabel(c.ref || c.id)
+  : c.kind === "task" ? `${nm(c.by)}'s task` : c.kind === "check" ? "Check" : c.kind === "paper" ? "Paper" : "";
+// the gutter mark: a pin in ink, under the cell's number. Its word shows on hover.
+function pinMark(c, el) {
+  const g = el && el.querySelector(":scope > .gut");
+  if (!g || !pnotable(c) || !isPinned(c)) return el;
+  g.append(h("span", { class: "pinmk", role: "img", "aria-label": "Pinned by you", "data-tip": "Pinned by you", "data-k": "pin-mark-" + c.id }, IC.pin()));
+  return el;
+}
+function pinsGroup() {
+  const pins = livePins();
+  if (!pins.length) return null;
+  const row = (c) => h("div", { class: "pinrow" }, anchor(c.id, "l1", pinLabel(c)),
+    h("button", { class: "ct", type: "button", "data-k": "pin-more-" + c.id, "aria-haspopup": "menu", "aria-expanded": "false", "aria-label": "More", title: "More",
+      onclick: (e) => menu(e.currentTarget, [{ label: "Unpin", run: () => setPin(c, false) },
+        pins.length > 1 ? "-" : null, pins.length > 1 ? { label: "Unpin all", about: String(pins.length), run: () => unpinAll(pins) } : null],
+        { within: e.currentTarget.closest(".panel") }) }, IC.more()));
+  const list = h("div", { class: "pinlist", role: "list" }, ...pins.map(row));
+  // past about five rows the list scrolls in place; its height ends on a whole row, so nothing shows cut in half
+  requestAnimationFrame(() => { if (!list.isConnected) return; let hgt = 0;
+    for (const r of list.children) { if (hgt + r.offsetHeight > 240) break; hgt += r.offsetHeight; }
+    list.style.maxHeight = list.scrollHeight > 240 ? `${hgt}px` : ""; });
+  return h("details", { class: "tstep pins", open: ui.pinsShut ? null : "", "data-k": "toc-pins", ontoggle: (e) => { ui.pinsShut = !e.currentTarget.open; } },
+    h("summary", null, h("span", { class: "sn pinic", "aria-hidden": "true" }, IC.pin()), h("span", { class: "sname", text: "Pinned" }), h("span", { class: "pincount", text: String(pins.length) })),
+    list);
 }
 
 // ---- comments on cells, as in Colab (relay/comments.py): a thread on a cell, or on words selected in it, with replies;
@@ -5930,6 +6058,8 @@ function cellActs(c) {
       mayReply(c) ? { key: "reply", label: `Reply to ${nm(c.by)}`, run: () => openReply(c, null) } : null].filter(Boolean));
     if (head || c.giver === ME.handle) add("drop", "Drop it", null, dropTask(c), { rule: true });
   }
+  // Pin is offered once your pins are in, so a pin made before then can never be lost
+  if (pnotable(c) && PINS.ok && PINS.lab === LAB) acts.push({ key: "pin", label: isPinned(c) ? "Unpin" : "Pin", icon: null, run: () => setPin(c, !isPinned(c)), about: "private", rule: true });
   if (pnotable(c)) acts.push({ key: "pnote", label: PN.map[pkey(c)] ? "Edit note" : "Add a note", icon: null, run: () => editPnote(c), about: "private" });
   if (cmOn() && c.kind !== "draft") add("comment", "Comment", null, () => commentOn(c));      // a thread on it, as in Colab (relay/comments.py)
   return acts;
@@ -8605,7 +8735,7 @@ function liveAgents(skip, every) {
     if (c.id === skip || !isAgent(c.by)) continue;
     if ((c.kind === "task" || c.kind === "check") && c.status === "working") {
       const text = c.quiet ? "Gone quiet on it" : c.asking ? `Waiting for ${c.asking.to === ME.handle ? "your" : nm(c.asking.to) + "'s"} answer`
-        : (c.live && c.live.text) || c.doing || (c.narration && c.narration.intent) || tname(c);
+        : (c.live && firstSentence(c.live.text)) || c.doing || (c.narration && c.narration.intent) || tname(c);     // an outcome said live is whole: its first sentence here, all of it on the cell
       all.push({ c, text, at: (c.live && c.live.at) || c.started || c.time, state: c.quiet ? "stuck" : "work" });
     } else if ((c.kind === "task" || c.kind === "check") && c.status === "stuck" && !c.on_run && !(c.narration && c.narration.state === "paused"))
       all.push({ c, text: stuckSay(c), at: c.finished || c.time, state: c.narration && c.narration.state === "need" ? "need" : "stuck" });
@@ -10808,7 +10938,8 @@ function cellCommands() {
   const c = NB && selCell(), acts = c ? cellActions(c) : [], has = (...k) => acts.some((a) => k.includes(a.key));
   return [has("edit") ? { label: "Edit the selected cell", icon: "edit", about: "Enter", run: () => cellAct("edit") } : null,
     has("delete", "withdraw", "cancel") ? { label: c.kind === "idea" ? "Withdraw the selected idea" : c.kind === "task" || c.kind === "check" || c.kind === "experiment" ? "Cancel the selected cell" : "Delete the selected cell", run: () => cellAct("delete") } : null,
-    has("hide", "unhide") ? { label: c.hidden ? "Unhide the selected cell" : "Hide the selected cell", run: () => cellAct(c.hidden ? "unhide" : "hide") } : null];
+    has("hide", "unhide") ? { label: c.hidden ? "Unhide the selected cell" : "Hide the selected cell", run: () => cellAct(c.hidden ? "unhide" : "hide") } : null,
+    has("pin") ? { label: isPinned(c) ? "Unpin the selected cell" : "Pin the selected cell", icon: "pin", run: () => setPin(c, !isPinned(c)) } : null];
 }
 function commands() {
   const out = [], seen = new Set();
@@ -10833,6 +10964,8 @@ function openCmd() {
   const actions = commands().map((c) => ({ ...c, group: "Actions", peek: c.where ? `${c.where}${c.about ? " · " + c.about : ""}` : c.about || "" }));
   const nbItems = [];
   if (NB) {
+    for (const c of livePins()) nbItems.push({ group: "Pinned", label: pinLabel(c), where: "pinned pin", about: pinKind(c), icon: "pin",
+      peek: `Pinned by you · jumps to it`, run: () => jump(c.id) });
     for (const f of (ui.data || [])) {
       const name = f.friendly || f.name || "File";
       const meta = [sizeWord(f.size), f.origin || `from ${nm(f.from)}`].filter(Boolean).join(" · ");
@@ -10866,7 +10999,7 @@ function openCmd() {
     });
   }
   const all = [...nbItems, ...actions];
-  const SCOPES = NB ? ["All", "Files", "Runs", "Ideas", "Steps", "Actions"] : ["All"];
+  const SCOPES = NB ? ["All", ...(nbItems.some((c) => c.group === "Pinned") ? ["Pinned"] : []), "Files", "Runs", "Ideas", "Steps", "Actions"] : ["All"];
   let scope = "All";
   const back = document.activeElement, btn = app.querySelector('[data-k="cmdk"]') || document.body;
   const q = h("input", { id: "cmdq", type: "text", role: "combobox", placeholder: NB ? "Jump to a file, run, idea, step, or command…" : "Search commands", "aria-label": "Search commands", "aria-controls": "cmdlist", "aria-expanded": "true", "aria-autocomplete": "list", autocomplete: "off", spellcheck: "false" });
@@ -10895,12 +11028,13 @@ function openCmd() {
       .map((c, i) => [rank(c), i, c])
       .sort((a, b) => Number(a[2].danger) - Number(b[2].danger) || (w ? a[0] - b[0] : 0) || a[1] - b[1])
       .map((x) => x[2]);
+    if (!w && scope === "All") { let p = 0; hits = hits.filter((c) => c.group !== "Pinned" || ++p <= 8); }     // many pins never push the rest out of an empty search
     let kept = 0; hits = hits.filter((c) => c.group === "Actions" || ++kept <= 60);     // a long notebook never pushes the commands out
     at = 0; opts = [];
     if (!hits.length) { fill(list, h("p", { class: "dim cmdnone", role: "status", text: "Nothing matches that." })); mark(); return; }
     const nodes = []; let lastG = null;
     hits.forEach((c, i) => {
-      if (scope === "All" && !w && c.group !== lastG) { lastG = c.group; nodes.push(h("div", { class: "cmdgrp", text: c.group })); }
+      if (scope === "All" && (!w || SCOPES.some((s) => s.toLowerCase() === w)) && c.group !== lastG) { lastG = c.group; nodes.push(h("div", { class: "cmdgrp", text: c.group })); }
       const b = h("button", { class: c.danger ? "dangeritem" : null, type: "button", role: "option", id: "cmd-" + i, tabindex: "-1",
         onmouseenter: () => { at = i; mark(); }, onclick: () => run(c) },
         h("span", { class: "ml" }, h("span", { class: "ic", "aria-hidden": "true" }, c.icon && IC[c.icon] ? IC[c.icon]() : null), h("span", { class: "cmd-label", text: c.label, title: c.label })),

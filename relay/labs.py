@@ -1278,7 +1278,7 @@ class Labs:
                 raise LabError("This notebook holds evidence (work, ideas, runs, papers or files), and proof files may point at it. "
                                "Archive it instead: it leaves your list and everything in it is kept.")
             have = {x["name"] for x in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            for table in ("lab_members", "lab_events", "lab_notes", "lab_hidden", "lab_step_notes", "lab_machines", "cell_notes", "comment_threads", "comments"):
+            for table in ("lab_members", "lab_events", "lab_notes", "lab_hidden", "lab_step_notes", "lab_machines", "cell_notes", "cell_pins", "comment_threads", "comments"):
                 if table in have:
                     c.execute(f"DELETE FROM {table} WHERE lab=?", (r["id"],))
             self._numbered(c, r["thread"])              # its number is never handed out again

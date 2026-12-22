@@ -834,8 +834,9 @@ class Chain:
                 text = (n["outcome"] if n and n["outcome"] else None) or t["summary"]
                 if t["kind"] == "check" and t["verdict"]:
                     text = f"{({'holds': 'It holds', 'partly': 'It partly holds', 'fails': 'It does not hold'}).get(t['verdict'], t['verdict'])}. {text or ''}"
-                if text:
-                    out.append({"at": t["finished"], "by": t["owner"], "to": to, "text": clean(text, 280), "task": t["id"], "about": about,
+                if text:                       # an answer can be long now (narrate.whole): whole sentences, the rest a press away on its task
+                    from .narrate import sentences
+                    out.append({"at": t["finished"], "by": t["owner"], "to": to, "text": sentences(text, 280), "task": t["id"], "about": about,
                                 "kind": "stuck" if t["status"] == "stuck" else "answer"})
         if c.execute("SELECT 1 FROM sqlite_master WHERE name='task_notes'").fetchone():
             for x in c.execute("SELECT n.task, n.by, n.kind, n.text, n.at, t.owner FROM task_notes n JOIN lab_tasks t ON t.id=n.task "

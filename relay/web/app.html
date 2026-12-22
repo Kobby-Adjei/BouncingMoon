@@ -146,9 +146,10 @@ label.check:has(input:disabled) { cursor: default; }
 .sheetlist .lbo .tick { padding-top: 0; }
 .lbscrim { position: fixed; inset: 0; z-index: 39; background: rgba(31, 35, 40, .32); touch-action: none; }
 /* while the sheet is open the page under it stays still */
-html.lbopen, html.lbopen body { overflow: hidden; overscroll-behavior: none; }
+html.lbopen { overflow: hidden; overscroll-behavior: none; } html.lbopen body { overflow: clip; }
 /* Anything that covers the page (a modal sheet, the report reader, the full-screen compare) holds the page still beneath it. */
-html:has(dialog:modal), html:has(dialog:modal) body, html:has(.reader), html:has(.reader) body { overflow: hidden; overscroll-behavior: none; }
+/* the page holds still under a sheet; body is clipped, never made a scroll box of its own (that unstuck the sidebar and left it blank) */
+html:has(dialog:modal), html:has(.reader) { overflow: hidden; overscroll-behavior: none; } html:has(dialog:modal) body, html:has(.reader) body { overflow: clip; }
 dialog.sheet, .reader, .menu, #cmdlist { overscroll-behavior: contain; }
 /* high contrast (forced colours): the highlighted row keeps a visible mark, in the system's own colours */
 @media (forced-colors: active) {
@@ -467,7 +468,7 @@ a.chk { text-decoration: none; }
 .cbody { position: relative; }
 .ctools { position: absolute; top: -13px; right: 4px; z-index: 2; display: flex; gap: 1px; padding: 2px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); box-shadow: var(--shadow);
   visibility: hidden; opacity: 0; pointer-events: none; transition: opacity .12s; }
-.cell:hover > .cbody > .ctools, .cell:focus-within > .cbody > .ctools, .cell:focus > .cbody > .ctools { visibility: visible; opacity: 1; pointer-events: auto; }
+.cell:hover > .cbody > .ctools, .cell:focus-within > .cbody > .ctools, .cell:focus > .cbody > .ctools, .cell > .cbody > .ctools:has([aria-expanded="true"]) { visibility: visible; opacity: 1; pointer-events: auto; }
 @media (hover: none) { .ctools { position: static; visibility: visible; opacity: 1; pointer-events: auto; box-shadow: none; border: 0; justify-content: flex-end; margin: -4px 0 4px; padding: 0; background: transparent; } }
 /* a cell with its author's name at the top right: the toolbar sits left of it (the name is at most 120px wide, 10px in) */
 .ctools.byside, .draft .cbody > .ctools { right: 136px; }
@@ -727,7 +728,8 @@ table.t tr.pick:hover td { background: var(--hover); }
 svg.i { display: block; width: 15px; height: 15px; flex: none; overflow: visible; }
 /* ⌘K: the commands, by name. A box to type in, the list under it */
 .cmdscrim { position: fixed; inset: 0; z-index: 39; background: rgba(31, 35, 40, .32); touch-action: none; overscroll-behavior: none; }
-html.cmd-open, html.cmd-open body { overflow: hidden; }
+html.cmd-open { overflow: hidden; overscroll-behavior: none; }      /* the page holds still; body isn't made a scroll box of its own, which unstuck the sidebar and left it blank */
+html.cmd-open body { overflow: clip; }
 .menu.cmdbar { position: fixed; left: 50%; top: 18vh; transform: translateX(-50%); z-index: 40; width: min(560px, calc(100vw - 24px)); max-width: none; max-height: none; overflow: visible; padding: 6px; }
 .cmdq { display: flex; align-items: center; gap: 8px; padding: 0 10px; border-bottom: 1px solid var(--line); color: var(--ink2); }
 .cmdq input { width: 100%; padding: 10px 0; border: 0; background: none; color: var(--ink); font: 16px var(--sans); outline: none; }
@@ -736,7 +738,7 @@ html.cmd-open, html.cmd-open body { overflow: hidden; }
 #cmdlist button { gap: 12px; min-width: 0; }
 #cmdlist .ml { flex: 1 1 0; }
 #cmdlist .cmd-label, #cmdlist .about { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#cmdlist .about { flex: 0 1 36%; max-width: 36%; text-align: right; }
+#cmdlist .about { flex: 0 1 auto; max-width: 36%; text-align: right; }      /* a short word takes only its own width: the label gets the rest */
 #cmdlist .cmdwhen { flex: none; min-width: 52px; text-align: right; }
 @media (max-width: 520px) {
   #cmdlist button:has(.about) { display: grid; gap: 1px; grid-template-columns: minmax(0, 1fr); }
@@ -1236,6 +1238,23 @@ details.tstep .sname { flex: 1 1 auto; min-width: 0; overflow: hidden; text-over
 details.tstep .here { display: inline-flex; color: var(--ink2); }
 details.tstep.bare > summary { color: var(--ink2); }
 details.tstep > a.l1 { padding-left: 32px; }
+/* pins: yours, first in the contents, a rule under them; past about five rows the list scrolls in place, so the steps stay in view */
+details.tstep.pins { margin: 0 0 6px; padding-bottom: 8px; border-bottom: 1px solid var(--line2); }
+details.tstep.pins .pinic { display: inline-flex; color: var(--ink); }
+details.tstep.pins .pinic svg.i { width: 14px; height: 14px; }
+details.tstep.pins .pincount { flex: none; font: 13.5px/1 var(--mono); color: var(--ink2); padding-right: 6px; }
+.pinlist { max-height: 240px; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable;
+  background: linear-gradient(var(--bg) 30%, transparent) top / 100% 18px no-repeat local, linear-gradient(transparent, var(--bg) 70%) bottom / 100% 18px no-repeat local,
+    linear-gradient(var(--line2), transparent) top / 100% 6px no-repeat scroll, linear-gradient(transparent, var(--line2)) bottom / 100% 6px no-repeat scroll; }
+.pinrow { position: relative; display: flex; align-items: center; }
+.pinrow > a.l1 { flex: 1 1 auto; min-width: 0; padding-left: 32px; padding-right: 30px; }
+.pinrow > .ct { position: absolute; right: 2px; top: 50%; transform: translateY(-50%); opacity: 0; }
+.pinrow:hover > .ct, .pinrow:focus-within > .ct, .pinrow > .ct[aria-expanded="true"] { opacity: 1; }
+@media (hover: none) { .pinrow > .ct { opacity: 1; } }
+.gut .pinmk { position: relative; display: inline-flex; align-items: center; justify-content: center; min-height: 18px; margin-top: 2px; color: var(--ink); }
+.gut .pinmk svg.i { width: 15px; height: 15px; }
+.gut .pinmk:hover::after { content: attr(data-tip); position: absolute; left: -8px; top: calc(100% + 6px); z-index: 9; padding: 3px 8px; border-radius: 4px;
+  background: var(--btn); color: var(--on-btn); font: 13.5px/1.4 var(--sans); white-space: nowrap; pointer-events: none; }
 .toc a.ask span:first-child { color: var(--ink); font-weight: 500; }
 
 /* the brief for agents, pinned under the question: plain text, a rule on its left, its label above */
@@ -1488,7 +1507,15 @@ p.bbody.dim { border-left-color: var(--line); font-size: 15px; }
 /* a result in one line: a state dot and its word, the numbers in a small table, a caption, then the detail a press away
    (a run's code and printout, a data check's every file and raw words) */
 .rhead { display: flex; gap: 9px; align-items: baseline; margin: 4px 0 0; font: 400 18px/1.45 var(--serif); color: var(--ink); }
-.said .rhead, .said .rtab, .said .rcap, .said .rlinks, .said .runopen { margin-left: 12px; }     /* under the face, as the say line is */
+/* a run's figure: the number the hub read, set in type (no box), what it is and where it came from beneath, then the sentence */
+.rfig { margin: 6px 0 2px; }
+.rnum { margin: 0; font: 400 32px/1.15 var(--serif); color: var(--ink); font-variant-numeric: tabular-nums; }
+.rarrow { margin: 0 0.3em; color: var(--ink2); }
+.rwhat { margin: 2px 0 0; font: 400 15px/1.45 var(--sans); color: var(--ink); }
+.rfrom { font-size: 13.5px; color: var(--ink2); }
+.rmore { font: 400 13.5px/1 var(--sans); color: var(--ink2); white-space: nowrap; }
+.rmore:hover { color: var(--ink); }
+.said .rfig, .said .rhead, .said .rtab, .said .rcap, .said .rlinks, .said .runopen { margin-left: 12px; }     /* under the face, as the say line is */
 .said table.t.rtab { width: calc(100% - 12px); }
 .rdot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--mute); transform: translateY(-2px); }
 .rdot.ok { background: var(--green); } .rdot.fail { background: var(--red); } .rdot.work { background: var(--amber); } .rdot.need { background: var(--blue); }
@@ -1748,7 +1775,7 @@ table.t.newteam td { vertical-align: middle; }
   .box.by pre { padding-right: 12px; padding-top: 32px; }
   .viewer { max-width: none; border-left: 0; border-top: 1px solid var(--line); position: static; height: auto; overflow: visible; }
   .viewer .vhead { top: 0; position: static; }
-  html:has(.viewer.cmpv), html:has(.viewer.cmpv) body { overflow: hidden; overscroll-behavior: none; }
+  html:has(.viewer.cmpv) { overflow: hidden; overscroll-behavior: none; } html:has(.viewer.cmpv) body { overflow: clip; }
   .viewer.cmpv { overscroll-behavior: contain; }
   .viewer.cmpv { position: fixed; inset: 0; z-index: 30; display: block; max-width: none; height: 100vh; height: 100dvh; overflow-y: auto; border: 0; background: var(--bg); }   /* two runs compared: a full-screen sheet */
   .viewer.cmpv .vhead { position: sticky; top: 0; }
@@ -2122,7 +2149,7 @@ tr.fbnew td { font-weight: 600; }
   html.kbopen .askbar { bottom: var(--kb, 0px); }
   .nb { padding-bottom: calc(var(--askh, 120px) + 84px); }
   .phscrim { display: block; position: fixed; inset: 0; z-index: 24; background: rgba(15, 17, 20, .38); touch-action: none; }
-  html:has(.phscrim), html:has(.phscrim) body { overflow: hidden; overscroll-behavior: none; }
+  html:has(.phscrim) { overflow: hidden; overscroll-behavior: none; } html:has(.phscrim) body { overflow: clip; }
   html:has(.phscrim) .phdock { z-index: 26; }      /* the dock stays on top: switch panels, or tap again to shut */
   .side:not(.shut) .panel { position: fixed; left: 0; right: 0; bottom: calc(51px + max(4px, env(safe-area-inset-bottom)) - 4px); top: auto; z-index: 25; max-height: calc(76vh - 51px);
     border: 0; border-top: 1px solid var(--edge); border-radius: 16px 16px 0 0; background: var(--bg); box-shadow: var(--shadow);
