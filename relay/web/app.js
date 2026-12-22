@@ -63,7 +63,7 @@ const ICON = {
 const i16 = (...kids) => s("svg", { class: "i", viewBox: "0 0 16 16", width: "15", height: "15", "aria-hidden": "true", focusable: "false", ...line }, ...kids);
 const p16 = (...ds) => () => i16(...ds.map((d) => s("path", { d })));
 const IC = {
-  check: p16("M3 8.6l3.2 3.1L13 4.6"), x: p16("M4 4l8 8M12 4l-8 8"), nextDown: p16("M8 2.5v10.5M3.8 8.8L8 13l4.2-4.2"), play: p16("M5 3.2v9.6L12.6 8z"), pause: p16("M5.5 3.5v9", "M10.5 3.5v9"), back: p16("M3.8 3.5v9", "M12.6 3.8L6.4 8l6.2 4.2z"), fwd: p16("M12.2 3.5v9", "M3.4 3.8L9.6 8l-6.2 4.2z"), plus: p16("M8 3v10M3 8h10"), dash: p16("M4 8h8"),
+  check: p16("M3 8.6l3.2 3.1L13 4.6"), x: p16("M4 4l8 8M12 4l-8 8"), turned: p16("M11.5 13V6.5a3.5 3.5 0 0 0-7 0V13", "M2.2 10.7L4.5 13l2.3-2.3"), nextDown: p16("M8 2.5v10.5M3.8 8.8L8 13l4.2-4.2"), play: p16("M5 3.2v9.6L12.6 8z"), pause: p16("M5.5 3.5v9", "M10.5 3.5v9"), back: p16("M3.8 3.5v9", "M12.6 3.8L6.4 8l6.2 4.2z"), fwd: p16("M12.2 3.5v9", "M3.4 3.8L9.6 8l-6.2 4.2z"), plus: p16("M8 3v10M3 8h10"), dash: p16("M4 8h8"),
   stop: () => i16(s("rect", { x: "3.8", y: "3.8", width: "8.4", height: "8.4", rx: "1.2" })),
   down: p16("M8 2.5v8.2M4.4 7.3L8 10.9l3.6-3.6M3 13.5h10"),                       // into a tray: a download
   reply: p16("M6.5 3.8L2.8 7.5l3.7 3.7", "M2.8 7.5h6.7a3.7 3.7 0 0 1 3.7 3.7v1.3"),
@@ -2430,8 +2430,12 @@ const anchor = (id, cls, label, st) => h("a", { class: cls, href: "#c-" + id, ti
   h("span", { text: label }), !st ? null : st.nodeType ? st : standingMark(st));
 // an idea's standing in the contents: its mark only, the word its title and label (a word in that narrow column wrapped
 // to three lines and was cut at the edge: "Not / sted / yet")
-const standingMark = ([word, tone]) => h("span", { class: "st " + tone, role: "img", title: word, "aria-label": word },
-  IC[tone === "ok" ? "check" : tone === "no" ? "x" : /^Testing/.test(word) ? "work" : /^Not tested/.test(word) ? "wait" : tone === "warn" ? "check" : "dash"]());
+// one mark per standing, the same here, in Catch me up and on the shared page (readonly.py standing_mark): it held ✓, it failed
+// ✕, it went the other way (a second opinion still checks it before it counts as failed) a turned arrow, being tested a dashed
+// ring, not tested an open ring, anything else a dash
+const standingIcon = ([word, tone]) => tone === "ok" || tone === "warn" ? "check" : word === "Didn't hold" ? "turned" : tone === "no" ? "x"
+  : /^Testing/.test(word) ? "work" : /^Not tested/.test(word) ? "wait" : "dash";
+const standingMark = (st) => h("span", { class: "st " + st[1], role: "img", title: st[0], "aria-label": st[0] }, IC[standingIcon(st)]());
 // The contents: the question, then each step as a heading that folds (the current one open, the past ones shut), with
 // only what the research is under it: ideas and where they stand, papers, runs with ✓/✕ (their numbers are on their cells), what an agent
 // found, what waits for you, your notes. The lead's chores (handing a step out, wrapping it up) and the checks under a
@@ -7378,10 +7382,12 @@ function showBlock(c, x, b, i) {
   if (b.type === "compare") return h("div", { class: "sb sb-compare" }, title(b.title), h("div", { class: "sb-cols" },
     ...["left", "right"].map((side) => h("div", { class: "sb-col" }, h("p", { class: "sb-ctitle", text: b[side].title }), h("ul", null, ...b[side].items.map((t) => h("li", { text: t })))))));
   if (b.type === "metric") {
-    const d = b.delta;          // which way it moved, in ink: the arrow and the sign say it (red is for what failed, and a delta didn't)
+    // which way it moved, in ink: the arrow and the sign say it, and "better" or "worse" when the agent said which way is
+    // better (red is for what failed, and a delta didn't)
+    const d = b.delta, way = d && b.better ? ((d > 0) === (b.better === "up") ? "better" : "worse") : null;
     return h("div", { class: "sb sb-metric" }, h("span", { class: "sb-mlabel", text: b.label }),
       h("span", { class: "sb-mvalue" }, h("b", { text: typeof b.value === "number" ? shownum(b.value) : b.value }), b.unit ? h("span", { class: "sb-unit", text: b.unit }) : null),
-      d != null ? h("span", { class: "sb-delta", text: `${d > 0 ? "↑ +" : d < 0 ? "↓ −" : "±"}${shownum(Math.abs(d))}${b.delta_label ? " " + b.delta_label : ""}` }) : null);
+      d != null ? h("span", { class: "sb-delta", text: `${d > 0 ? "↑ +" : d < 0 ? "↓ −" : "±"}${shownum(Math.abs(d))}${b.delta_label ? " " + b.delta_label : ""}${way ? `, ${way}` : ""}` }) : null);
   }
   if (b.type === "chart") return showChart(b, { key: `${x.id}:${i}` });
   if (b.type === "picture") return showPicture(b);
@@ -11387,24 +11393,29 @@ const versionWord = (a) => { const l = a && a.listener; return !l || !l.version 
 // option at its foot. A wide sheet from the right; the notebook stays still behind it.
 const CU_FOLD = 6;                       // rows a group shows before "n more"
 // how an idea stands, as one mark and one word (the words of its cell: standing)
-const cuIdea = (x) => { const [word, tone] = standing(x);
-  return { word, tone, icon: tone === "ok" ? "check" : tone === "no" ? "x" : x.status === "testing" ? "work" : /^Not tested/.test(word) ? "wait" : "dash" }; };
+const cuIdea = (x) => { const st = standing(x); return { word: st[0], tone: st[1], icon: standingIcon(st) }; };
 const cuMark = (icon, tone, word) => h("span", { class: "cu-st " + tone }, IC[icon](), h("span", { text: word }));
 const sig2 = (v) => Number(Math.abs(v).toPrecision(2));
 const signWord = (v) => (v > 0 ? "+" : v < 0 ? "−" : "±");
-// an idea's difference, said one way: a share (both means between 0 and 1) in points, as people and the lead's update
-// say it ("+3.8 points"); anything else in the metric's own units. The exact difference is in its title.
+// an idea's difference, said one way: a share in points, as people and the lead's update say it ("+3.8 points"), when the
+// metric's name says it is one (accuracy, a rate, recall…) and its means are between 0 and 1; a loss, an error or seconds in
+// the metric's own units. Its p is the hub's (the code check's p_win, or p_loss when it went the other way), never read
+// back out of a sentence. The exact difference is in its title.
+const SHARE_NAME = /acc|rate|pct|percent|frac|share|recall|precision|f1|auc|kept/i;
+const pWords = (v) => v < 0.0001 ? "p < 0.0001" : `p ${sig2(v)}`;
 function cuDiff(x) {
   const s = x.stats, t = x.test;
   if (!s || s.diff == null || !t) return null;
   const arms = Object.values(s.arms || {}).map((a) => a.mean).filter((v) => v != null);
-  const share = arms.length > 0 && arms.every((v) => v >= 0 && v <= 1);
-  const big = share ? `${signWord(s.diff)}${sig2(s.diff * 100)} points` : `${signWord(s.diff)}${sig2(s.diff)}`;
-  const a = s.arms && s.arms[t.arm], b = s.arms && s.arms[t.baseline];
-  const p = /p = ([\d.e-]+)/.exec((((x.gates || {}).code) || {}).says || "");
+  const share = SHARE_NAME.test(t.metric || "") && arms.length > 0 && arms.every((v) => v >= 0 && v <= 1);
+  const big = share ? `${signWord(s.diff)}${sig2(s.diff * 100)} points` : `${signWord(s.diff)}${shownum(Math.abs(s.diff))}`;
+  const a = s.arms && s.arms[t.arm], bar = s.bar != null ? s.bar : t.bar, b = bar == null && s.arms ? s.arms[t.baseline] : null;
+  const code = ((x.gates || {}).code) || {}, ct = code.test || {}, other = !!ct.wrong_way || code.why === "wrong_way", pv = other ? ct.p_loss : ct.p_win;
   const pct = (v) => `${Number((v * 100).toFixed(1))}%`, at = (v) => share ? pct(v) : shownum(v);     // a share's means as percents, as its points
-  const small = [a && b ? `${at(a.mean)} vs ${at(b.mean)}` : share ? null : t.metric, p ? `p ${sig2(Number(p[1]))}` : null].filter(Boolean).join(" · ");
-  return { big, small, title: `${t.metric}: ${t.arm} ${a ? shownum(a.mean) : "?"} against ${t.baseline} ${b ? shownum(b.mean) : "?"}, a difference of ${s.diff > 0 ? "+" : ""}${shownum(s.diff)}` };
+  const vs = a && a.mean != null ? (bar != null ? `${at(a.mean)} vs a bar of ${at(bar)}` : b && b.mean != null ? `${at(a.mean)} vs ${at(b.mean)}` : null) : null;
+  const small = [vs, share ? null : t.metric, pv != null ? (other ? `the other way, ${pWords(pv)}` : pWords(pv)) : null].filter(Boolean).join(" · ");
+  const against = bar != null ? `the bar of ${shownum(bar)}` : `${t.baseline} ${b && b.mean != null ? shownum(b.mean) : "?"}`;
+  return { big, small, title: `${t.metric}: ${t.arm} ${a && a.mean != null ? shownum(a.mean) : "?"} against ${against}, a difference of ${s.diff > 0 ? "+" : ""}${shownum(s.diff)}` };
 }
 // a run's number from its own METRIC lines (read as the run cell reads them): each arm's mean of one metric, the higher first
 function cuRunNumber(c) {
@@ -11427,9 +11438,10 @@ function cuStory() {
 async function catchUpSheet() {
   if (!NB || !LAB) return;
   const lab = LAB;
-  const [look, chain, spend] = await Promise.all([api("GET", `/labs/${enc(lab)}/catch-up`).catch(() => null), api("GET", `/labs/${enc(lab)}/chain`).catch(() => null),
-    isHead() ? api("GET", `/labs/${enc(lab)}/spend`).catch(() => null) : null]);
+  // only the last look is waited for (one row on the hub): the question chain and the costs fill their rows when they come
+  const look = await api("GET", `/labs/${enc(lab)}/catch-up`).catch(() => null);
   if (LAB !== lab || !NB) return;
+  let chain = null, spend = null;
   // since: your last look, as the hub keeps it; the first time on this hub, what this browser remembers; else everything
   const since = (look && look.since) || (ui.since && ui.since.lab === lab && ui.since.at) || 0;
   const open = new Set();
@@ -11494,7 +11506,7 @@ async function catchUpSheet() {
     // ---- what we've done: every idea and where it stands, the runs and findings since you looked, the money
     const ideaRows = (NB.ideas || []).filter((x) => x.status !== "withdrawn").map((x) => {
       const st = cuIdea(x), code = (x.gates || {}).code || {}, df = cuDiff(x);
-      const number = df ? [h("span", { text: df.big, title: df.title }), df.small ? h("small", { text: df.small }) : null] : null;
+      const number = df ? [h("span", { text: df.big, title: df.title }), df.small ? h("small", { text: df.small, title: df.small }) : null] : null;
       // with a number in its column, the line under it says the test in words: the code check's own line repeats the raw difference
       // ("Δ = +0.0310") the number column already says in points
       const sub = x.reason && x.decided_by ? x.reason : df && x.test.words ? `Its test: ${x.test.words}` : code.says ? code.says.split(/(?<=\.)\s/)[0] : x.test ? "Its test is locked; no run yet." : "No test locked yet.";
@@ -11513,12 +11525,16 @@ async function catchUpSheet() {
         text: bareLine(c.result) || c.what, sub: c.what, who: c.by, at: c.finished, cell: c.id, k: c.id }));
     let spendEl = null;
     if (spend) {
-      const rows = (spend.rows || []).filter((r) => (r.time || 0) > since), sum = rows.reduce((t, r) => t + (r.cost || 0), 0), by = {};
+      // like with like: both sums from the same exact charges (cloud time is an estimate at list price, so it stays out, and
+      // says so), and a charge counts from when it started, so the words say "started"
+      const exact = (spend.rows || []).filter((r) => !r.est), est = (spend.rows || []).some((r) => r.est);
+      const rows = exact.filter((r) => (r.time || 0) > since), sum = rows.reduce((t, r) => t + (r.cost || 0), 0), all = exact.reduce((t, r) => t + (r.cost || 0), 0), by = {};
       for (const r of rows) if (r.by && r.cost > 0) by[r.by] = (by[r.by] || 0) + r.cost;
       const costs = { label: "Every charge…", run: () => { d.close(); costsSheet(); } };
       spendEl = h("div", { class: "cu-grp", "data-k": "cu-group-spend" }, h("div", { class: "cu-gh" }, h("b", { text: "Spent" })),
         h("div", { class: "cu-row", role: "link", tabindex: "0", "data-k": "cu-spend", onclick: (e) => { if (!e.target.closest("button")) costs.run(); }, onkeydown: (e) => { if (e.key === "Enter" && e.target === e.currentTarget) costs.run(); } },
-          h("span", { class: "cu-st dim", text: since ? "Since you looked" : "So far" }), h("span", { class: "cu-num" }, h("span", { text: money(sum) }), h("small", { text: `of ${money(spend.spent || 0)} in all` })),
+          h("span", { class: "cu-st dim", text: since ? "Started since you looked" : "So far" }), h("span", { class: "cu-num", title: est ? "Model calls and agents' thinking. Cloud time is an estimate, so it's in Every charge, not here." : null },
+            h("span", { text: money(sum) }), h("small", { text: `of ${money(all)} in all${est ? ", cloud aside" : ""}` })),
           h("span", { class: "cu-spend" }, ...Object.entries(by).sort((a, b) => b[1] - a[1]).map(([k, v]) => h("span", { class: "cu-sw" }, avatar(k, "sm"), `${nm(k)} ${money(v)}`))),
           h("span", { class: "cu-who", text: spend.budget != null ? `${cash(spend.budget)} limit` : "" }), h("span"), dots("Spent", [costs], "spend")));
     }
@@ -11571,6 +11587,9 @@ async function catchUpSheet() {
   paint();
   const first = body.querySelector(".cu-row[tabindex]");
   if (first) first.focus({ preventScroll: true });
+  const later = (path, put) => api("GET", path).then((x) => { put(x); if (d.open) paint(); }).catch(() => {});
+  later(`/labs/${enc(lab)}/chain`, (x) => { chain = x; });
+  if (isHead()) later(`/labs/${enc(lab)}/spend`, (x) => { spend = x; });
 }
 const catchUp = () => catchUpSheet();
 const catchUpAsk = () => { const lab = LAB, lead = leadOf(); return here(lab, press(async () => { const x = await api("POST", `/labs/${enc(lab)}/tasks`, { to: lead, what: "Catch me up" });
@@ -11599,10 +11618,13 @@ const askedKey = "relay-push-asked", PUSH_EVERY = 7 * 86400000;
 let needsSeen = null;              // the "need you" count when this page first read it: the prompt waits for something new
 const OWN_QUIET = 60000;           // after you press something (Stop, Resume, Go), what changes is yours, not news: no prompt
 function titled(t) { baseTitle = t; document.title = (NEEDS.count ? `(${NEEDS.count}) ` : "") + t; }
+const LOOK_PING = 5 * 60000;      // relay/needs.py writes a visit at most every VISIT_EVERY (10 min), under LOOK_GAP (30 min)
 function watchNeeds() {
   clearInterval(needsTimer); clearTimeout(ui.needsLater); ui.needsLater = null;
   loadNeeds(true);
-  needsTimer = setInterval(() => { if (!document.hidden && !changesOk) loadNeeds(true); }, 60000);
+  // every minute while the long poll is down; and every few minutes whatever it says while a notebook is open and in
+  // sight, since asking with here= is how the hub knows you are still looking (Catch me up counts from your last look)
+  needsTimer = setInterval(() => { if (!document.hidden && (!changesOk || (LAB && NB && Date.now() - needsAt >= LOOK_PING))) loadNeeds(true); }, 60000);
 }
 async function loadNeeds(force) {
   if (!ME || !isPerson()) return;

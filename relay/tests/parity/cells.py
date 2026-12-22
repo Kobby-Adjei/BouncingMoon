@@ -535,7 +535,7 @@ def checks(x, only):
         pg.fill("#ask-text", "")
         # SB2-SB4
         assert count(pg, "#c-t_sb .sb-checklist") == 1 and count(pg, "#c-t_sb .sb-table") == 1 and count(pg, "#c-t_sb .sb-compare") == 1
-        assert count(pg, "#c-t_sb .sb-metric .sb-delta.ok") == 1 and count(pg, "#c-t_sb .sb-callout") == 1
+        assert count(pg, "#c-t_sb .sb-metric .sb-delta") == 1 and count(pg, "#c-t_sb .sb-callout") == 1
         assert count(pg, "#c-t_sb svg.sb-chart") == 1 and count(pg, "#c-t_sb .sb-link a") == 1
         # TK1-TK4 + 3px ink rule on your thread message
         pg.locator("#c-t_sb").hover(); pg.click('[data-k="work-t_sb"]')

@@ -655,6 +655,9 @@ def mount(app, hub, needs: Needs) -> None:
                 if type(e).__name__ == "LabError":
                     raise HTTPException(404, str(e)) from None
                 raise
+        # asking is being here: the visit is written first (a new look keeps the old one's end as prev), so a tab whose
+        # needs never changed, and so never wrote a visit, can't start a new look on its own
+        needs.visited(p, lab["id"])
         return {"lab": lab["id"], "since": needs.last_look(p, lab["id"])}
 
     @app.get("/push/key")

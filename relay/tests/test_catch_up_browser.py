@@ -71,6 +71,28 @@ def test_since_you_last_looked_is_the_end_of_your_last_look_on_any_device():
         assert db.execute("SELECT COUNT(*) FROM lab_tasks WHERE what='Catch me up'").fetchone()[0] == 0
 
 
+def test_a_quiet_afternoon_keeps_yesterdays_look():
+    """Yesterday 18:00 was the last look. Today the notebook is open from 09:00 and nothing changes in it for 45 minutes: the
+    app still says it is there every few minutes (app.js LOOK_PING), and asking for Catch me up is itself a visit, so
+    Catch me up at 09:45 still counts from yesterday 18:00, never from 09:00."""
+    app, c, kob, cl, lab = hub()
+    n, lid = app.state.needs, lab["id"]
+    clock = [2_000_000_000.0]
+    n.hub.now = lambda: clock[0]
+    look = lambda: c.get(f"/labs/{lid}/catch-up", headers=H(kob)).json()["since"]
+    n.visited("kobby", lid)
+    yesterday = clock[0]
+    clock[0] += 15 * 3600                                            # 09:00 the next day: the page asks with here=
+    n.visited("kobby", lid)
+    for _ in range(9):                                               # 45 quiet minutes, a ping every 5
+        clock[0] += 300
+        n.visited("kobby", lid)
+    assert look() == yesterday
+    # and with no ping at all (a tab whose needs never changed), opening Catch me up after a pause still writes the visit first
+    clock[0] += 20 * 60
+    assert look() == yesterday
+
+
 def test_a_hub_from_before_catch_up_gets_the_prev_column_and_keeps_its_visits():
     d = tempfile.mkdtemp()
     app = create_app(data_dir=d, admin_token="adm", hosted_workers=False, file_threads=False)
@@ -93,17 +115,24 @@ def seeded():
     now = st.tasks.hub.now
     for i in range(7):
         c.post(f"/labs/{lid}/hypotheses", headers=H(kob), json={"text": f"Reranking helps on prompt set {i + 1}"})
-    hid = c.post(f"/labs/{lid}/hypotheses", headers=H(kob), json={"text": "The reranker keeps more right drafts than self-ranking", "metric": "right_kept",
-                                                                   "arm": "rerank", "baseline": "self_rank", "higher": True, "seeds": 3}).json()["id"]
-    log = "\n".join([f"METRIC name=right_kept value={v} seed={i} arm=self_rank" for i, v in enumerate([0.661, 0.668, 0.659])]
-                    + [f"METRIC name=right_kept value={v} seed={i} arm=rerank" for i, v in enumerate([0.692, 0.701, 0.688])])
-    eid = c.post("/experiments", headers=H(kob), json={"thread": lab["thread"], "title": "Rerank against self-rank, 3 seeds", "minutes": 2,
-                                                       "code": "print(1)", "hypothesis": hid}).json()["id"]
-    with st.store.tx() as db:
-        db.execute("UPDATE experiments SET status='done', started=?, finished=?, exit_code=0, log=? WHERE id=?", (now(), now(), log, eid))
-        x = db.execute("SELECT * FROM experiments WHERE id=?", (eid,)).fetchone()
-        st.tasks.run_ended(db, x, "done", "finished")
-        st.hypotheses.on_run_end(db, x, "done", "finished")
+
+    def tested(text, metric, higher, base, new):
+        """An idea with a locked test and one counted run of three seeds an arm."""
+        h = c.post(f"/labs/{lid}/hypotheses", headers=H(kob), json={"text": text, "metric": metric, "arm": "rerank", "baseline": "self_rank",
+                                                                     "higher": higher, "seeds": 3}).json()["id"]
+        log = "\n".join([f"METRIC name={metric} value={v} seed={i} arm=self_rank" for i, v in enumerate(base)]
+                        + [f"METRIC name={metric} value={v} seed={i} arm=rerank" for i, v in enumerate(new)])
+        eid = c.post("/experiments", headers=H(kob), json={"thread": lab["thread"], "title": f"Rerank against self-rank on {metric}", "minutes": 2,
+                                                           "code": "print(1)", "hypothesis": h}).json()["id"]
+        with st.store.tx() as db:
+            db.execute("UPDATE experiments SET status='done', started=?, finished=?, exit_code=0, log=? WHERE id=?", (now(), now(), log, eid))
+            x = db.execute("SELECT * FROM experiments WHERE id=?", (eid,)).fetchone()
+            st.tasks.run_ended(db, x, "done", "finished")
+            st.hypotheses.on_run_end(db, x, "done", "finished")
+        return h
+    # a share: in points; a loss between 0 and 1 that went the other way: in its own units, with the p of the other way
+    loss = tested("The reranker lowers the validation loss", "val_loss", False, [0.411, 0.409, 0.414], [0.452, 0.449, 0.455])
+    hid = tested("The reranker keeps more right drafts than self-ranking", "right_kept", True, [0.661, 0.668, 0.659], [0.692, 0.701, 0.688])
     t = c.post(f"/labs/{lid}/tasks", headers=H(kob), json={"to": "myclaudecode", "what": "Chart the pilot."}).json()["task"]["id"]
     st.tasks.start("myclaudecode", t)
     st.show.show("myclaudecode", t, [{"type": "metric", "label": "Wrong drafts caught", "value": 72, "unit": "%", "delta": 3.7,
@@ -116,6 +145,7 @@ def seeded():
     with st.store.tx() as db:
         db.execute("INSERT INTO narration(lab,ref,by,say,said_at) VALUES (?,?,?,?,?)", (lid, "where", "myclaudecode", STORY, now() - 300))
         db.execute("INSERT INTO lab_visits(handle, lab, at) VALUES ('kobby', ?, ?)", (lid, now() - 2 * 3600))
+    app.state.cu_loss = loss
     return app, kob, lid, hid, t, q
 
 
@@ -208,11 +238,18 @@ def test_catch_me_up_opens_at_once_from_the_record_with_no_task(served):
         assert d.locator(f'[data-k="cu-{hid}"] .cu-num small').text_content() == "69.4% vs 66.3% · p 0.002"      # its means as percents too
         assert d.locator(f'[data-k="cu-{hid}"] .cu-sub').text_content() == "Its test: rerank beats self_rank on right_kept"   # no raw Δ again
         assert d.locator('[data-k="cu-story-who"] p').text_content().startswith("myclaudecode ran")                       # a name keeps its case
+        # a loss between 0 and 1 is not a share: its own units, its name, and the p of the way it went
+        loss = app.state.cu_loss
+        assert d.locator(f'[data-k="cu-{loss}"] .cu-num span').first.text_content() == "+0.04067"
+        assert d.locator(f'[data-k="cu-{loss}"] .cu-num small').text_content().startswith("0.452 vs 0.4113 · val_loss · the other way, p ")
+        assert "NaN" not in d.text_content() and "undefined" not in d.text_content()
+        # its mark is the contents' mark for the same standing: went the other way, not failed
+        assert d.locator(f'[data-k="cu-{loss}"] .cu-st').text_content() == "Didn't hold"
         # eight ideas: six in view, then one line for the rest
         fold = d.locator('[data-k="cu-fold-ideas"]')
-        assert fold.text_content().endswith("2 more") and d.locator('[data-k="cu-group-ideas"] .cu-row').count() == 6
+        assert fold.text_content().endswith("3 more") and d.locator('[data-k="cu-group-ideas"] .cu-row').count() == 6
         fold.click()
-        until(pg, "document.querySelectorAll('[data-k=\"cu-group-ideas\"] .cu-row').length === 8")
+        until(pg, "document.querySelectorAll('[data-k=\"cu-group-ideas\"] .cu-row').length === 9")
         # what waits on you, with both short answers in view
         need = d.locator('[data-k="cu-group-needs"] .cu-row').first
         assert need.locator("button.btn").all_text_contents() == ["20 ms", "40 ms"]
@@ -241,9 +278,14 @@ def test_the_six_fixes(served):
     mark = pg.locator('.toc a .st[aria-label="Not tested yet"]').first
     mark.wait_for()
     assert mark.text_content().strip() == "" and mark.get_attribute("title") == "Not tested yet"
+    # "Didn't hold" and "Failed" are two marks, not only two words on hover; and the contents and Catch me up agree
+    held = pg.locator(f'.toc a[href="#c-{app.state.cu_loss}"] .st')
+    assert held.get_attribute("aria-label") == "Didn't hold"
+    turned = held.locator("svg").inner_html()
+    assert "a3.5 3.5" in turned and "M4 4l8 8" not in turned                 # a turned arrow, never the ✕ of Failed
     # 2. a metric's change is ink and sans; its arrow and sign say the way
     delta = pg.locator(f"#c-t{t} .sb-delta")
-    assert delta.text_content() == "↑ +3.7 points"
+    assert delta.text_content() == "↑ +3.7 points, worse"                  # lower was better: said in words
     look = delta.evaluate("e => { const s = getComputedStyle(e), body = getComputedStyle(document.body); "
                           "return [s.color, s.fontFamily, getComputedStyle(e.closest('.sb, .cell')).color, body.fontFamily, parseFloat(s.fontSize)] }")
     ink = pg.evaluate("(() => { const p = document.createElement('i'); p.style.color = 'var(--ink)'; document.body.append(p); const c = getComputedStyle(p).color; p.remove(); return c })()")
@@ -265,7 +307,9 @@ def test_the_six_fixes(served):
     pg.locator(f"#c-t{t}").hover()
     pg.click(f'#c-t{t} [data-k="reply-t{t}"]')
     pg.wait_for_selector('[data-k="ask-target"]')
-    cell = catch_up(pg).locator(f'[data-k="cu-{hid}"]').get_attribute("data-to")
+    sheet = catch_up(pg)
+    assert sheet.locator(f'[data-k="cu-{app.state.cu_loss}"] .cu-st svg').inner_html() == turned          # the same mark in both
+    cell = sheet.locator(f'[data-k="cu-{hid}"]').get_attribute("data-to")
     pg.locator(f'dialog[open] [data-k="cu-{hid}"] .cu-txt').click()
     until(pg, "!document.querySelector('[data-k=\"ask-target\"]')")
     assert cell != f"t{t}"
@@ -296,3 +340,16 @@ def test_asking_the_lead_for_a_fresh_story_is_still_a_task(served):          # l
         assert r["what"] == "Catch me up" and r["owner"] == "myclaudecode"
     assert not errors, errors
     pg.close()
+
+
+def test_the_shared_page_marks_an_idea_as_the_app_does():
+    """The read-only page uses the app's stylesheet: its contents draw an idea's standing as the same mark, the word in its
+    title and label (relay/readonly.py standing_mark), and a metric's change in ink with its way in words."""
+    app, kob, lid, hid, t, q = seeded()
+    c = TestClient(app)
+    token = c.post(f"/labs/{lid}/share", headers=H(kob)).json()["url"].rsplit("/l/", 1)[1]
+    page = c.get(f"/l/{token}").text
+    toc = page[page.index("class=toc") if "class=toc" in page else page.index("class='toc"):]
+    assert "role=img title='Not tested yet' aria-label='Not tested yet'><svg" in toc
+    assert "title='Didn&#x27;t hold' aria-label='Didn&#x27;t hold'><svg" in toc and "st sw" not in page
+    assert "<span class=sb-delta>↑ +3.7 points, worse</span>" in page and "sb-delta ok" not in page and "sb-delta no" not in page
