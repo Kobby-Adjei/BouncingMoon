@@ -156,8 +156,34 @@ def imported_numbers_need_a_same_rerun(c) -> list:
     return out
 
 
+def autopilot_within_its_limits(c) -> list:
+    """Every run autopilot started fit the limits it started under (autopilot.py, kept on the run): no longer than the
+    longest run, online only when runs could use the internet (or the head let its task download once), and its GPU
+    minutes, with every other GPU run autopilot started in the 24 hours before it, within the GPU minutes a day."""
+    if not _has(c, "experiments", "auto"):
+        return []
+    import json
+    from .autopilot import GPU_PRESET, gpu_used
+    out = []
+    for r in c.execute("SELECT rowid, id, thread, minutes, preset, network, sealed_only, decided, auto FROM experiments WHERE auto IS NOT NULL"):
+        try:
+            lim = json.loads(r["auto"])
+        except ValueError:
+            out.append(f"run {r['id']} was started on autopilot with no limits kept")
+            continue
+        if r["minutes"] > lim.get("run_max", 0):
+            out.append(f"run {r['id']} asks for {r['minutes']} minutes, past autopilot's {lim.get('run_max')}")
+        if (r["network"] or not r["sealed_only"]) and not (lim.get("internet") or lim.get("grant")):
+            out.append(f"run {r['id']} was let online on autopilot, which kept runs offline")
+        if r["preset"] == GPU_PRESET and r["decided"] is not None:
+            used = gpu_used(c, r["thread"], r["decided"], upto=r["rowid"])
+            if used > lim.get("gpu_day", 0):
+                out.append(f"run {r['id']} took autopilot to {used} GPU minutes in a day, past its {lim.get('gpu_day')}")
+    return out
+
+
 ALL = (one_coordinator, owners_are_here, moves_keep_everything, checks_are_independent, checks_can_end, approvals_make_no_work,
-       spend_within_budget, unlicensed_stays_private, imported_numbers_need_a_same_rerun)
+       spend_within_budget, unlicensed_stays_private, imported_numbers_need_a_same_rerun, autopilot_within_its_limits)
 
 
 def check(c) -> list:

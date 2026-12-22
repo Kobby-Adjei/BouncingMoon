@@ -343,6 +343,21 @@ class LabEdit(BaseModel):
     cloud_rule: Optional[bool] = None                                    # quick sealed cloud cells (run_code) without asking
     autopilot: Optional[bool] = None                                     # agents go ahead without asking, inside the caps (autopilot.py)
     cloud_limit: Optional[int] = Field(default=None, ge=0, le=100_000)   # minutes of cloud time the lab may use
+    autopilot_limits: Optional[AutopilotLimitsIn] = None                  # GPU minutes a day, longest run, internet (autopilot.py)
+
+
+class AutopilotLimitsIn(BaseModel):
+    """Autopilot's limits (autopilot.py): GPU minutes in any 24 hours, the longest run in minutes, the internet."""
+    gpu_day: Optional[int] = Field(default=None, ge=0, le=10_000)
+    run_max: Optional[int] = Field(default=None, ge=1, le=360)
+    internet: Optional[bool] = None
+
+
+class AutopilotRaiseIn(BaseModel):
+    """The one tap on a run past autopilot's limits: the limits as the button saw them, and what it said it raises them to."""
+    run: str = Field(min_length=1, max_length=40)
+    was: dict = Field(default_factory=dict)
+    to: dict = Field(default_factory=dict)
 
 
 class RaiseIn(BaseModel):
@@ -483,6 +498,7 @@ class Labs:
                 "cloud_limit": r["cloud_limit"] if "cloud_limit" in r.keys() else None,
                 "web": bool(r["web"]) if "web" in r.keys() else True,
                 "autopilot": bool(r["autopilot"]) if "autopilot" in r.keys() else False,
+                "autopilot_limits": self._autopilot_limits(c, r),
                 "paused": bool(r["paused"]) if "paused" in r.keys() else False,
                 "waiting": bool(r["waiting"]) if "waiting" in r.keys() else False,
                 "papers_only": bool(r["papers_only"]) if "papers_only" in r.keys() else False,
@@ -501,6 +517,27 @@ class Labs:
         x["standin"] = self._standin(c, r)
         x["problems"] = self.problems(c, r, x, me)
         return x
+
+    def _past_limits(self, c, r, e) -> Optional[dict]:
+        """A run waiting on autopilot only because it's past autopilot's own limits: what Needs you says and its one tap
+        ({say, fix, was, label}). None otherwise (autopilot off, or something no limit lifts stops it)."""
+        from . import autopilot as A
+        ap = getattr(self.hub, "autopilot", None)
+        if not ap or not A.on(r) or ("paused" in r.keys() and r["paused"]):
+            return None
+        try:
+            got = ap.check(c, r, e, ap.net_of(c, r, e))
+        except Exception:                             # a read never fails on it: the row says what it always said
+            return None
+        if not got["fix"]:
+            return None
+        lim = A.limits(r)
+        return {"say": got["say"], "fix": got["fix"], "was": {k: lim[k] for k in got["fix"]}, "label": A.label_of(got["fix"])}
+
+    def _autopilot_limits(self, c, r) -> dict:
+        """Autopilot's limits here, and the GPU minutes it started in the last 24 hours."""
+        from .autopilot import gpu_used, limits
+        return {**limits(r), "gpu_used": gpu_used(c, r["thread"], self.hub.now())}
 
     def ancestors(self, c, lab_id: str, max_depth: int = 4) -> list:
         """Parent lab ids walking up labs.parent, nearest first (cycle-safe)."""
@@ -820,9 +857,11 @@ class Labs:
                     continue
                 older = sum(1 for o in waiting if o["id"] != e["id"] and keys[o["id"]] == keys[e["id"]])
                 ok_by = ok_by_of(c, hub, r, e)
+                lim = self._past_limits(c, r, e) if ok_by == r["head"] else None
                 out.append({"kind": "approval", "who": e["proposed_by"], "run": e["id"], "fix": "approve", "by": ok_by, "at": e["created"],
-                            "text": f"“{gist(e['title'])}” waits for {ok_by}'s OK to run." + self._calls(e)
-                            + (f" Its {older} earlier version{'s' if older > 1 else ''} go{'' if older > 1 else 'es'} with it." if older else "")})
+                            "text": (f"“{gist(e['title'])}” {lim['say']}" if lim else f"“{gist(e['title'])}” waits for {ok_by}'s OK to run.") + self._calls(e)
+                            + (f" Its {older} earlier version{'s' if older > 1 else ''} go{'' if older > 1 else 'es'} with it." if older else ""),
+                            **({"ap": lim} if lim else {})})
         rt = x["runtime"]
         ready = [m for m in x.get("runs_on") or [] if (m.get("ready") if m.get("cloud") else m.get("online"))]
         down = None if ready else rt                        # another of its machines can run: runs go there (experiments.place)
@@ -1566,15 +1605,20 @@ class Labs:
                                                                    else "let the agents read other sources."), by=me["handle"])
             if body.cloud_rule is not None:
                 sets.append("cloud_rule=?"); args.append(1 if body.cloud_rule else 0)
-            turned_on = False
+            turned_on = loosened = False
+            ap = getattr(self.hub, "autopilot", None)
+            if body.autopilot_limits is not None and ap:      # written first: turning it on below says the limits it runs under
+                lb = body.autopilot_limits
+                loosened = ap.set_limits(c, me, r, lb.gpu_day, lb.run_max, lb.internet)
+                r = self.row(c, r["id"])
             if body.autopilot is not None and "autopilot" in r.keys() and bool(r["autopilot"]) != body.autopilot:
-                from .autopilot import LONG_MINUTES
+                from .autopilot import limits, limits_words
                 sets.append("autopilot=?"); args.append(1 if body.autopilot else 0)
                 turned_on = body.autopilot
                 self.event(c, r, "settings", f"{me['handle']} turned autopilot " + (
                     "on: agents run code, pick models and start their runs without asking, inside the notebook's budget, its cloud "
-                    f"minutes and each run's model cap. Runs on a GPU, with the internet or over {LONG_MINUTES} minutes still wait."
-                    if body.autopilot else "off: runs and models wait for an OK again."), by=me["handle"])
+                    f"minutes and each run's model cap, and autopilot's limits ({limits_words(limits(r))}). A run past them waits, "
+                    "with one tap to raise the limit." if body.autopilot else "off: runs and models wait for an OK again."), by=me["handle"])
             if body.cloud_limit is not None:
                 sets.append("cloud_limit=?"); args.append(int(body.cloud_limit))
             for col in ("stance", "would_change"):
@@ -1603,9 +1647,10 @@ class Labs:
             if sets:
                 c.execute(f"UPDATE labs SET {', '.join(sets)}, updated=? WHERE id=?", (*args, self.hub.now(), r["id"]))
                 self.hub.lab_changed(c, r["thread"])
-            ap = getattr(self.hub, "autopilot", None)
             if turned_on and ap:                    # what already waits and fits goes now, once this is written
                 self.hub.store.after_commit(lambda: ap.settle(r["id"]))
+            elif loosened and ap and body.autopilot is not False:     # a limit went up: what waits on it and now fits goes
+                self.hub.store.after_commit(lambda: ap.waiting(r["id"]))
             now_r, tk, hook = self.row(c, r["id"]), getattr(self.hub, "tasks", None), getattr(self.hub, "on_step", None)
             if turned_on and tk and hook and not ("waiting" in now_r.keys() and now_r["waiting"]) and not tk.open_in_step(c, now_r) \
                     and not c.execute("SELECT 1 FROM lab_tasks WHERE lab=? AND kind='signoff' AND status IN ('waiting','working')",
@@ -1812,6 +1857,8 @@ class Labs:
         if not c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
             return
         on = ("runner='cloud' AND cloud_by=?", machine.split(":", 1)[1]) if machine.startswith("cloud:") else ("runner=? AND cloud_by IS NULL", machine)
+        from .autopilot import forget
+        forget(c, f"thread=? AND status='approved' AND {on[0]}", (r["thread"], on[1]))     # whoever starts them again decides again
         c.execute(f"UPDATE experiments SET status='proposed', runner=NULL, cloud_by=NULL, sealed_only=0, approved_by=NULL, decided=NULL"
                   f" WHERE thread=? AND status='approved' AND {on[0]}", (r["thread"], on[1]))
         c.execute(f"UPDATE experiments SET stop_requested=1, updated=? WHERE thread=? AND status='running' AND {on[0]}",
@@ -2104,7 +2151,7 @@ class Labs:
         pb = self.parent_briefing(c, r, me)
         lines, gpus = ([pb, "What you can do here:"] if pb else ["What you can do here:"]), []
         cloud = getattr(hub, "cloud", None)
-        from .autopilot import LONG_MINUTES, on as autopilot_on, runs_code
+        from .autopilot import hours, limits as autopilot_limits, on as autopilot_on, runs_code
         rule = runs_code(r)
         pool = machines_of(r)
         if has_cloud(r):
@@ -2188,10 +2235,12 @@ class Labs:
         if left:
             lines.append("- Budget: " + "; ".join(left) + ".")
         if autopilot_on(r):
+            lim, used = autopilot_limits(r), (x.get("autopilot_limits") or {}).get("gpu_used", 0)
             lines.append("- Autopilot is on: for work you were given, submit runs; they start without approval within the caps (the budget, the cloud minutes, "
-                         f"each run's model cap), and your task's model is approved too. A run on a GPU, one that needs the internet, "
-                         f"one over {LONG_MINUTES} minutes or one past a cap still waits for the head. When the person only asked or wondered, "
-                         "answer first and offer the run with an Approve button.")
+                         f"each run's model cap) and autopilot's limits: {lim['gpu_day']} GPU minutes in any 24 hours ({max(0, lim['gpu_day'] - used)} left now), "
+                         f"runs up to {hours(lim['run_max'])} each, " + ("the internet allowed" if lim["internet"] else "no internet")
+                         + ". Your task's model is approved too. A run past a limit or a cap waits for the head. When the person only asked or "
+                         "wondered, answer first and offer the run with an Approve button.")
         else:
             lines.append("- Approval: " + ("run_code in the cloud runs without asking; " if has_cloud(r) and rule else
                                            "run_code waits for the head's OK; " if has_cloud(r) else "")
@@ -2435,6 +2484,16 @@ def mount(app, hub, labs: Labs) -> None:
     @app.put("/labs/{lab_id}")
     def edit(lab_id: str, body: LabEdit, me: dict = Depends(auth)):
         return guard(labs.edit, who(me), lab_id, body)
+
+    @app.post("/labs/{lab_id}/autopilot/raise")
+    def autopilot_raise(lab_id: str, body: AutopilotRaiseIn, me: dict = Depends(auth)):
+        ap = getattr(labs.hub, "autopilot", None)
+        if not ap:
+            raise HTTPException(400, "Autopilot isn't on this hub.")
+        try:
+            return guard(ap.raise_for, who(me), lab_id, body.run, body.was, body.to)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
 
     @app.post("/labs/{lab_id}/raise")
     def raise_limit(lab_id: str, body: RaiseIn, me: dict = Depends(auth)):

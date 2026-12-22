@@ -67,11 +67,31 @@ class Watchdog:
                 ex.sweep(c)
         tidied = tasks.tidy() if tasks and hasattr(tasks, "tidy") else []
         mooted = tasks.moot() if tasks and hasattr(tasks, "moot") else []     # before stalled: a dead stuck task holds a step up
-        out = {"tidied": tidied,
+        out = {"tidied": tidied, "gpu_freed": self.gpu_freed(),
                "handed": self.unpicked(), "restarted": self.silent(), "closed": self.stale_asks(), "resumed": self.stalled(),
                "reported": self.unreported(), "mooted": mooted}
         out["found"] = self.report()
         return out
+
+    def gpu_freed(self) -> list:
+        """GPU runs waiting on autopilot's GPU minutes: the 24 hours roll on, and minutes free up with no run ending, so
+        each sweep looks at them again (autopilot.waiting). The notebooks it looked at."""
+        auto = getattr(self.hub, "autopilot", None)
+        if not auto:
+            return []
+        from .autopilot import GPU_PRESET
+        with self.hub.store.ro() as c:
+            cols = {r["name"] for r in c.execute("PRAGMA table_info(labs)")}
+            if not c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone() or "autopilot" not in cols:
+                return []
+            ids = [r["id"] for r in c.execute("SELECT id FROM labs WHERE autopilot=1" + (" AND paused=0" if "paused" in cols else "") + " AND thread IN"
+                                              " (SELECT thread FROM experiments WHERE status='proposed' AND preset=?)", (GPU_PRESET,))]
+        for lab_id in ids:
+            try:
+                auto.waiting(lab_id)
+            except Exception:
+                log.exception("autopilot's look at waiting GPU runs failed in %s", lab_id)
+        return []                                     # nothing to report: a run that starts says so in its notebook
 
     def _open(self, c, kind_sql: str, args: tuple = ()) -> list:
         return c.execute("SELECT * FROM lab_tasks WHERE status IN ('waiting','working') AND " + kind_sql, args).fetchall()

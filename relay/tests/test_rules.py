@@ -114,3 +114,23 @@ def test_an_imported_rerun_that_counts_without_matching_is_caught(sim):
         sid = c.execute("SELECT id FROM imported_scripts WHERE import=?", (iid,)).fetchone()["id"]
     plant(sim, "INSERT INTO import_reruns(run,script,row,by,created,verdict,counted) VALUES ('ex_planted',?,0,'x',0,'different',1)", sid)
     assert any(x.startswith("imported_numbers_need_a_same_rerun") for x in broken(sim))
+
+
+def _run(sim, eid, minutes, preset="python", network=0, sealed=1, auto='{"gpu_day": 60, "run_max": 120, "internet": false}', later=0):
+    plant(sim, "INSERT INTO experiments(id,thread,proposed_by,title,filename,code,preset,minutes,status,created,updated,decided,"
+               "network,sealed_only,auto) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+          eid, sim.labx["thread"], "glm", eid, "main.py", "print(1)", preset, minutes, "approved", sim.clock(), sim.clock(), sim.clock() + later,
+          network, sealed, auto)
+
+
+def test_a_run_autopilot_started_past_its_limits_is_caught(sim):
+    _run(sim, "ex_fits", 40, preset="pytorch-gpu")
+    assert broken(sim) == []                                     # inside its limits: nothing to say
+    _run(sim, "ex_long", 200)
+    _run(sim, "ex_online", 5, network=1, sealed=0)
+    _run(sim, "ex_gpu", 30, preset="pytorch-gpu", later=600)     # 40 + 30 GPU minutes in a day, past 60
+    got = [x for x in broken(sim) if x.startswith("autopilot_within_its_limits")]
+    assert any("ex_long asks for 200 minutes, past autopilot's 120" in x for x in got)
+    assert any("ex_online was let online on autopilot" in x for x in got)
+    assert any("ex_gpu took autopilot to 70 GPU minutes in a day, past its 60" in x for x in got)
+    assert not any("ex_fits" in x for x in got)

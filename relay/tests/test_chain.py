@@ -121,12 +121,11 @@ def test_autopilot_goes_on_one_at_a_time_and_a_dead_end_asks_why(hub):
 def test_costly_questions_wait_for_yes_and_not_yet_sets_them_aside(hub):
     c, app, head, toks = hub
     lab = new_lab(c, head)
-    c.put(f"/labs/{lab['id']}", headers=H(head), json={"autopilot": True})
     n = give(c, head, lab)
     call(c, toks["cc"], "finish_task", {"task": n, "result": "Partly.", "lesson": "x", "raises": [RAISES[2]]})
     v = chain(c, head, lab)
     big = q(v, "2")
-    assert big["state"] == "asks" and big["word"] == "Waits on you"                # never picked by autopilot
+    assert big["state"] == "asks" and big["word"] == "Waits on you"                # autopilot off: it waits for Yes
     assert c.post(f"/questions/{big['id']}/not-yet", headers=H(head)).json()["said"] == "Question 2 set aside"
     assert q(chain(c, head, lab), "2")["state"] == "parked"
     assert c.post(f"/questions/{big['id']}/go", headers=H(toks['cc'])).status_code == 403     # only a person says yes
@@ -284,3 +283,18 @@ def test_an_agent_removed_mid_question_requeues_it_and_autopilot_goes_on_without
                                             "ask": "Fetch the 2,000-sentence set?", "options": ["Yes", "No"]})
     assert not r.get("isError"), text(r)
     assert st("2a")["state"] == "stuck"
+
+
+def test_on_autopilot_a_costly_question_goes_on_inside_autopilots_limits(hub):
+    """Dec 22: a question that needs a GPU or a long run waited for Yes even on autopilot, so the chain stopped for the
+    night. Autopilot's limits now hold its runs (GPU minutes a day, the longest run), so autopilot picks it, after the
+    cheap ones, and tells the agent so."""
+    c, app, head, toks = hub
+    lab = new_lab(c, head)
+    c.put(f"/labs/{lab['id']}", headers=H(head), json={"autopilot": True})
+    n = give(c, head, lab)
+    call(c, toks["cc"], "finish_task", {"task": n, "result": "Partly.", "lesson": "x", "raises": [RAISES[2]]})
+    big = q(chain(c, head, lab), "2")
+    assert big["state"] == "working", big
+    brief = c.get(f"/tasks/{big['task']}", headers=H(head)).json()["brief"]
+    assert "It needs the graphics card" in brief and "a run past one waits for" in brief

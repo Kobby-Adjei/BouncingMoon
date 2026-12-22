@@ -814,11 +814,13 @@ def test_autopilot_is_one_switch_by_the_runtime():
     # left and has the commands, the machine, and money only when it runs low
     assert "faces(), meButton());" in js and "runtimeButton(), budgetChip());" in js
     assert "function autopilotSheet()" in js and '{ label: "Autopilot…", about: lab ? (lab.autopilot ? "on" : "off") : "", off: !NB, run: autopilotSheet }' in js
-    assert 'pick(true, "On", `Agents can start work and choose models on their own.' in js
+    assert 'pick(true, "On", "Agents start work, choose models and start runs on their own, inside these limits' in js
     assert 'api("PUT", `/labs/${enc(lab)}`, { autopilot: on })' in js and "disabled: !head" in js
-    assert "take more than ${LONG_RUN} minutes, or exceed a limit still ask" in js and "const LONG_RUN = 30;" in js
-    from relay.autopilot import LONG_MINUTES
-    assert LONG_MINUTES == 30
+    # its limits, right under the switch, as plain numbers with the defaults filled in (relay/autopilot.py LIMITS)
+    assert "const AP_LIMITS = { gpu_day: 60, run_max: 120, internet: false };" in js
+    from relay.autopilot import LIMITS
+    assert {k: v[1] for k, v in LIMITS.items()} == {"gpu_day": 60, "run_max": 120, "internet": 0}
+    assert '"GPU minutes a day"' in js and '"Longest run"' in js and 'h("b", { text: "Internet" })' in js
     assert "Agents may run code without asking" not in js and '{ cloud_rule: v }' in js        # moved, not doubled
     assert js.count("AUTO_WORDS") == 5 and 'const AUTO_WORDS = "Approve, and let later runs and models start without asking"' in js
     assert '"data-k": "approve-" + c.id' in js and '"Approve and run")' in js          # the run's own cell: a worded primary Approve
