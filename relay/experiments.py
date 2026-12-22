@@ -117,6 +117,44 @@ def imports_of(code: str, filename: str = "main.py") -> list:
     return out
 
 
+def syntax_problem(code: str, filename: str = "main.py") -> Optional[str]:
+    """Why Python can't read a run's code, in words for the agent that wrote it, or None when it reads. A run that
+    can't be read would only fail on its machine after its packages install, and on a GPU that's paid minutes for
+    nothing, so it is refused before anyone is asked to approve it.
+
+    A .py is compiled whole (so "return outside function" is caught too). A notebook's code cells are compiled one by
+    one, and a cell is refused only when it fails AND has none of IPython's own syntax (!, %, ? anywhere, or an indented
+    first line): Jupyter rewrites those before Python sees them, so the hub lets them through rather than refuse code
+    that runs. The hub reads with Python 3.12, which reads all the run images' Pythons do (3.11, 3.12); a connected
+    machine running its own newer Python may read a little more."""
+    def strip_bom(t):
+        return t[1:] if t.startswith("\ufeff") else t
+    if not filename.endswith(".ipynb"):
+        cells, flags = [(None, strip_bom(code))], 0
+    else:
+        try:
+            raw = [x for x in (json.loads(code).get("cells") or []) if isinstance(x, dict) and x.get("cell_type") == "code"]
+            cells = [(i, strip_bom("".join(map(str, x.get("source") or [])) if isinstance(x.get("source"), list) else str(x.get("source") or "")))
+                     for i, x in enumerate(raw, 1)]
+        except (ValueError, AttributeError, TypeError):
+            return None                                  # not a notebook's JSON: propose says so itself
+        import ast
+        flags = ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
+    for n, src in cells:
+        try:
+            compile(src, filename, "exec", flags=flags, dont_inherit=True)
+        except (SyntaxError, ValueError, RecursionError, MemoryError) as e:
+            first = next((l for l in src.split("\n") if l.strip()), "")
+            if n is not None and (any(ch in src for ch in "!%?") or first[:1].isspace()):
+                continue                                 # IPython syntax Jupyter rewrites: not the hub's to judge
+            where = f"code cell {n}, " if n is not None else ""
+            if isinstance(e, SyntaxError):
+                text = " ".join((e.text or "").split())[:120]
+                return f"{where}line {e.lineno or '?'}: {e.msg}" + (f" (in “{text}”)" if text else "")
+            return where + (str(e)[:160] or "it can't be read")
+    return None
+
+
 def packages_missing(code: str, filename: str, requirements: list, preset: str, cloud: bool) -> list:
     """The modules a run imports that its machine won't have: not Python's own, not on the machine already (the
     cloud's packages, or its preset's image), and not in its requirements (Dec 18: v7b stopped at its first line
@@ -1067,6 +1105,14 @@ class Experiments:
                 assert isinstance(nb, dict) and isinstance(nb.get("cells"), list)
             except (ValueError, AssertionError):
                 raise ExperimentError("A .ipynb must be a notebook's JSON (with its cells). For plain code, use main.py.")
+        broken = syntax_problem(body.code, body.filename)
+        if broken:
+            nb = body.filename.endswith(".ipynb")
+            raise ExperimentError(f"Python can't read this code, so it would fail on the machine "
+                                  + ("when that cell runs" if nb else "before doing anything") + f": {broken}. "
+                                  "Nothing was sent for approval. Fix it and submit the run again. Before you do, check "
+                                  + ("every code cell reads, not just the one you changed." if nb else
+                                     "the whole script compiles (python -m py_compile), not just the part you changed."))
         if body.preset not in PRESETS:
             raise ExperimentError(f"preset must be one of: {', '.join(PRESETS)}.")
         if not 1 <= body.minutes <= MINUTES_MAX:

@@ -100,3 +100,35 @@ def test_an_imported_file_downloads_with_its_own_digest():
     assert digest_header("imp_" + "a" * 32, "{}") == {}
     assert digest_header("imp_" + "a" * 32, None) == {}
     assert digest_header("imp_" + "a" * 32, json.dumps({"sha256": "zz"})) == {}
+
+
+def test_a_models_weights_named_as_an_input_are_never_called_left_out(tmp_path):
+    """Dec 22 (David): runs named the model's weight file as an input; it was too big for data/, so the notes said
+    "Left out of data/: …model.safetensors" while the same weights sat in data/models/ and loaded. When the model is
+    in data/models/ nothing is said; when it isn't, the note says how it gets there."""
+    import contextlib
+    hub = fake_hub(tmp_path, 3, big={1}, names=lambda i: "Qwen--Qwen2.5-Coder-0.5B-Instruct--model.safetensors" if i == 1 else f"c{i}.csv")
+    repo = "Qwen/Qwen2.5-Coder-0.5B-Instruct"
+    hub.store = types.SimpleNamespace(ro=contextlib.nullcontext)
+    hub.datachecks = types.SimpleNamespace(model_file_ids=lambda c, lab: {"m1"},
+                                           models=lambda c, lab: {repo: {"commit": "abc", "files": [("m1", "model.safetensors", "a1", 9, "s")]}})
+    cloud = cloud_for(hub)
+    for in_box in (True, False):
+        def stage_models(box, lab, code, state, cell, in_box=in_box):
+            state["short"] = []
+            if in_box:
+                state["models"] = {"Qwen--Qwen2.5-Coder-0.5B-Instruct": {"commit": "abc", "bytes": 9, "complete": True}}
+            return []
+        cloud.stage_models = stage_models
+        st = {}
+        cloud.stage(FakeBox(), {"head": "h", "id": "L"}, ("m1",), state=st)
+        assert "Left out" not in st["left"] and "safetensors" not in st["left"]
+        if in_box:
+            assert st["left"] == ""
+        else:
+            assert st["left"].startswith("Not copied: Qwen/Qwen2.5-Coder-0.5B-Instruct's files go only into "
+                                         "data/models/Qwen--Qwen2.5-Coder-0.5B-Instruct/, and only when the code names")
+    hub.rows["m2"] = dict(hub.rows["m1"])                             # a plain big file beside it is still named
+    st = {}
+    cloud.stage(FakeBox(), {"head": "h", "id": "L"}, ("m1", "m2"), state=st)
+    assert st["left"].startswith("Left out of data/ (1 file,") and "c2.csv" in st["left"] and "\nNot copied: Qwen/" in st["left"]

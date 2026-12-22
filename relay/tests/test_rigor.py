@@ -216,7 +216,8 @@ def test_a_glob_reads_only_the_files_its_pattern_can_match(board):
     assert reads("import glob\nd = 'data'\nfor f in glob.glob(d + '/*.csv'): open(f)") == {csv}
     assert reads("from pathlib import Path\nfor f in Path('data').rglob('*.CSV'): open(f)") == {csv}   # either case
     # what can't be narrowed counts every file: a folder's listing, a pattern held in a variable, a lister under
-    # another name or handed on, a pattern that matches data/ itself, "glob(" that isn't a call the hub can read
+    # another name or handed on, a pattern that matches data/ itself (code Python can't read never gets this far: propose
+    # refuses it, test_experiments.py::test_code_python_cant_read_is_refused_before_anyone_approves)
     for code in ("import os\nfor f in os.listdir('data'): open('data/' + f)",
                  "import glob\nP = 'data/*.parquet'\nglob.glob(P)",
                  "from glob import glob as g\ng('data/*.parquet')",
@@ -224,7 +225,6 @@ def test_a_glob_reads_only_the_files_its_pattern_can_match(board):
                  "import glob\nglob.glob('data/*')",
                  "import glob\nglob.glob('data/**', recursive=True)",
                  "import glob\nexec(\"glob.glob('data/*.csv')\")\nglob.glob('data/*.parquet')",
-                 "!ls data\nimport glob\nglob.glob('data/*.parquet')",
                  "import glob\nx = 's'\nglob.glob(f'data/[{x}]*.parquet')",                       # a [class] the code opens at run time
                  "import glob, os\nfor f in glob.glob('data/*.parquet'): open(os.path.join(os.path.dirname(f), n))",
                  "from pathlib import Path\nfor p in Path('data').glob('*.parquet'): p.with_name(n).read_text()"):
