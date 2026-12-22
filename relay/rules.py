@@ -156,8 +156,26 @@ def imported_numbers_need_a_same_rerun(c) -> list:
     return out
 
 
+def one_machine_a_run(c) -> list:
+    """A run is never started twice or paid twice, whatever restarts come between: it has at most one cloud machine on at a
+    time, its code was started in at most one, and a run that has ended has none left on (experiments.cloud_machines,
+    lambdacloud's lambda_machines)."""
+    out = []
+    if _has(c, "cloud_machines"):
+        for r in c.execute("SELECT run, COUNT(*) n, GROUP_CONCAT(handle) hs FROM cloud_machines WHERE run IS NOT NULL AND ended IS NULL"
+                           " GROUP BY run HAVING n > 1"):
+            out.append(f"run {r['run']} has {r['n']} cloud machines on at once ({r['hs']})")
+        for r in c.execute("SELECT run, COUNT(*) n FROM cloud_machines WHERE run IS NOT NULL AND code IS NOT NULL GROUP BY run HAVING n > 1"):
+            out.append(f"run {r['run']}'s code was started in {r['n']} machines")
+    if _has(c, "lambda_machines", "experiment"):
+        for r in c.execute("SELECT experiment, COUNT(*) n FROM lambda_machines WHERE experiment IS NOT NULL AND ended IS NULL"
+                           " GROUP BY experiment HAVING n > 1"):
+            out.append(f"run {r['experiment']} has {r['n']} Lambda machines on at once")
+    return out
+
+
 ALL = (one_coordinator, owners_are_here, moves_keep_everything, checks_are_independent, checks_can_end, approvals_make_no_work,
-       spend_within_budget, unlicensed_stays_private, imported_numbers_need_a_same_rerun)
+       spend_within_budget, unlicensed_stays_private, imported_numbers_need_a_same_rerun, one_machine_a_run)
 
 
 def check(c) -> list:

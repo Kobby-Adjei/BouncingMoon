@@ -117,8 +117,14 @@ class Sim:
         self.broken: list = []                         # what a run showed that must never happen
         self.calls = 0
         self.current: Optional[int] = None
+        self.dir = tmp_path
+        self._open()
+        self.tok = self.c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
+
+    def _open(self) -> None:
+        import relay.hub as hubmod
         chat = type("Chat", (SimChat,), {"sim": self})
-        self.app = hubmod.create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False,
+        self.app = hubmod.create_app(data_dir=str(self.dir), admin_token=ADMIN, file_threads=False, hosted_workers=False,
                                      hosted_chats={"claude": chat, "grok": chat, "openai": chat, "gemini": chat},
                                      cloud_box=__import__("relay.sandbox", fromlist=["LocalBox"]).LocalBox)
         from relay import campaigns as CM            # the overnight loop ticks on the simulated clock, here, not in a thread
@@ -127,7 +133,15 @@ class Sim:
         self.hosted.start_workers = False
         self.hosted.timer = lambda wait, fn, args: _Timer(self, wait, fn, args)
         self.c = TestClient(self.app)
-        self.tok = self.c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
+
+    def restart(self, gap: float = 0) -> None:
+        """A deploy: the process stops (its queue, timers and any call in flight go with it), `gap` seconds pass with no
+        hub, and a new process opens the same database. What was open must go on from what the database holds."""
+        self.mid.clear()
+        self.timers = []
+        self.app.state.store.drain()                   # SIGTERM first, as Railway sends it
+        self.clock.t += gap
+        self._open()
 
     # ---------------------------------------------------------------- setting up
     def key(self, provider: str, secret: str, label: Optional[str] = None) -> str:

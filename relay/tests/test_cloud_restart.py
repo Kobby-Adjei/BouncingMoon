@@ -38,6 +38,12 @@ def forget_machine(app, eid):
         db.execute("UPDATE experiments SET spec=? WHERE id=?", (json.dumps(spec), eid))
 
 
+def old_machine_ended(box):
+    """The run was ended at the restart, so its machine, which nothing uses now, was ended by the new process too (never
+    left on, and paid for, until its own time limit). The old in-process thread then ends by itself."""
+    until(lambda: not os.path.isdir(box.dir) or None, seconds=10)
+
+
 def test_a_cloud_run_in_flight_at_restart_is_ended_and_its_token_dies(hub, tmp_path):
     t = hub
     eid, env, box = start(t)                                       # running in its (fake) cloud machine, token minted
@@ -63,7 +69,7 @@ def test_a_cloud_run_in_flight_at_restart_is_ended_and_its_token_dies(hub, tmp_p
         with app3.state.store.ro() as db:
             assert db.execute("SELECT status FROM experiments WHERE id=?", (eid,)).fetchone()[0] == "failed"
     finally:
-        open(os.path.join(box.dir, "stop"), "w").close()            # let the in-process old thread end (test hygiene)
+        old_machine_ended(box)
 
 
 def _run(app, labx, by="kobby"):
@@ -216,7 +222,7 @@ def test_a_run_whose_machine_is_gone_at_restart_is_ended_as_lost(hub, tmp_path):
         with app2.state.store.ro() as db:
             assert db.execute("SELECT COUNT(*) FROM model_tokens WHERE experiment=? AND revoked IS NULL", (eid,)).fetchone()[0] == 0
     finally:
-        open(os.path.join(box.dir, "stop"), "w").close()
+        old_machine_ended(box)
 
 
 # ---------------------------------------------------------------- cut off while its machine was being set up
@@ -238,6 +244,7 @@ def test_a_run_cut_off_while_being_set_up_starts_again_instead_of_being_lost(hub
                        (1.0, json.dumps({"setup": True, "setup_box": f"sb-{n}", "restarts": n - 1}), eid))
         app2, c2 = restart(tmp_path)
         x2 = c2.get(f"/experiments/{eid}", headers=H(t.kobby)).json()
+        until(lambda: len(began) == n or None)                 # its half-made machine ended first, then it starts afresh
         assert x2["status"] == "approved" and began[-1] == eid and ended[-1] == (eid, f"sb-{n}")
         assert "starts again" in (x2.get("log") or "")
     with t.app.state.store.tx() as db:                        # a third restart in setup: lost, as before
@@ -259,7 +266,7 @@ def test_a_run_whose_code_started_is_never_started_again(hub, tmp_path):
         app2, c2 = restart(tmp_path)
         assert c2.get(f"/experiments/{eid}", headers=H(t.kobby)).json()["status"] == "failed"
     finally:
-        open(os.path.join(box.dir, "stop"), "w").close()
+        old_machine_ended(box)
 
 
 def test_only_the_try_that_owns_the_run_may_start_its_code(hub, tmp_path, monkeypatch):

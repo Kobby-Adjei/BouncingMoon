@@ -43,6 +43,10 @@ CLOUD = "cloud"                    # a lab's runtime when it runs in the cloud
 KEY_NAME, KEY_HOST = "cloud-modal", "api.modal.com"
 CALL_SECONDS = 600                 # one run_code call
 START_TRIES, START_PAUSE = 3, 5.0     # a cloud run whose start hit a locked database tries again
+# after a restart, a run's machine that doesn't answer is tried again this many seconds apart (about 3 min in all) before
+# the run ends; ending a machine nobody uses any more is tried the same way
+REACH_PAUSES = (5, 10, 20, 40, 60, 60)
+SETTLE_SECONDS = 10                # a deploy's SIGTERM: the most the hub waits for a machine being recorded or started
 TASK_SECONDS = 1200                # cloud time for one task
 RERUN_SECONDS = TASK_SECONDS + 120  # the most a Run again's machine lives (Box: its seconds + 120)
 OUT_MAX, FILES_MAX = 20 * 2**20, 12
@@ -255,13 +259,19 @@ class ModalBox:
         self.image = image
         net = ({"block_network": False} if network else {"block_network": False, "outbound_domain_allowlist": list(hosts)}
                if hosts else {"block_network": True})
+        self.sb = None
         try:                                      # an image looked up by id may only be found missing here, when it's used
             self.sb = modal.Sandbox.create(app=app, image=image, timeout=seconds + 120, workdir="/work", cpu=cpus or SPEC["cpus"],
                                            memory=(memory_gb or SPEC["memory_gb"]) * 1024, client=self.client, **net,
                                            **({"gpu": gpu} if gpu else {}))
             self.sb.filesystem.make_directory("/work/out")
-        except modal.exception.NotFoundError:
-            if image_id:
+        except BaseException as e:
+            if self.sb is not None:               # made, then failed: nobody holds it, so it would idle (and bill) to its timeout
+                try:
+                    self.sb.terminate()
+                except Exception:
+                    pass
+            if isinstance(e, modal.exception.NotFoundError) and image_id:
                 raise ImageGone(GONE_WORDS) from None
             raise
 
@@ -300,6 +310,24 @@ class ModalBox:
 
     def box_id(self) -> str:
         return self.sb.object_id
+
+    def started(self) -> bool:
+        """Was the run's code started in this machine (start writes its output file at once)?"""
+        p = self.sb.exec("test", "-e", "/work/.out", workdir="/work")
+        return p.wait() == 0
+
+    @classmethod
+    def end(cls, token: str, box_id: str) -> None:
+        """A machine the hub no longer uses, ended by its id. Gone already is ended too; anything else raises (try again)."""
+        import modal
+        tid, secret = token.split(":", 1)
+        client = modal.Client.from_credentials(tid, secret)
+        try:
+            sb = modal.Sandbox.from_id(box_id, client=client)
+        except modal.exception.NotFoundError:
+            return
+        if sb.poll() is None:
+            sb.terminate()
 
     def image_ref(self) -> Optional[str]:
         """The exact image this machine was made from, for Run again (None if the cloud didn't say)."""
@@ -540,7 +568,7 @@ class LocalBox:
 
     @classmethod
     def attach(cls, token: str, box_id: str) -> "LocalBox":
-        if not os.path.isfile(os.path.join(box_id, "cell.py")) or not os.path.isfile(os.path.join(box_id, ".pid")):
+        if not os.path.isdir(box_id) or not os.path.isdir(os.path.join(box_id, "out")):
             raise SandboxError("Its machine has already ended.")
         self = cls.__new__(cls)
         self.dir, self.env, self.packages, self.gpu, self.network, self.hosts = box_id, {}, (), None, False, None
@@ -548,6 +576,18 @@ class LocalBox:
 
     def box_id(self) -> str:
         return self.dir
+
+    def started(self) -> bool:
+        return os.path.isfile(os.path.join(self.dir, ".pid"))
+
+    @classmethod
+    def end(cls, token: str, box_id: str) -> None:
+        if not os.path.isdir(box_id):
+            return
+        box = cls.__new__(cls)
+        box.dir = box_id
+        box._kill()
+        box.close()
 
     def start(self, code: str, seconds: int) -> None:
         path = os.path.join(self.dir, "cell.py")
@@ -657,6 +697,16 @@ class Cloud:
         self.running: set = set()          # tasks with a cell running now: one at a time a task
         self.reserved: dict = {}           # lab -> seconds held by cells running now, so two can't spend the same minutes
         self.lock = threading.Lock()
+        # a deploy (SIGTERM): no new run or machine starts, the moments between making a machine and recording it finish,
+        # and what runs is flushed (drain, settle). The next process reaches every recorded machine again (restarted).
+        self.draining = False
+        self.inflight: dict = {}           # handshake -> what it is: a machine being made and recorded, or code being started
+        self.calm = threading.Condition(self.lock)
+        self.following: set = set()        # runs whose machine this process watches now: never two watchers for one run
+        self.reach_pauses, self.sleep = REACH_PAUSES, time.sleep     # a test sets its own
+        self.mine: set = set()             # machines this process made and still holds (never "the old process's")
+        self.reconciled = False            # restarted() ran: what the old process left is settled once a process
+        self.pumps: set = set()            # live output going to runs' logs, flushed at a deploy
         with hub.store.tx() as c:
             first_boxes = not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='code_run_boxes'").fetchone()
             for stmt in SCHEMA.split(";"):
@@ -687,6 +737,102 @@ class Cloud:
                       f"INSERT OR IGNORE INTO code_run_boxes(run) SELECT NEW.id WHERE {HAS_BOX.format(m='NEW.manifest')}; END")
             c.execute("CREATE TRIGGER IF NOT EXISTS code_run_boxes_delete AFTER DELETE ON code_runs "
                       "BEGIN DELETE FROM code_run_boxes WHERE run = OLD.id; END")
+
+    # ------------------------------------------------------------ a deploy: drain, then settle
+    def begin(self, what: str) -> object:
+        """A handshake that must not be cut off: a machine made and its id recorded, or a run's code recorded and started.
+        Returns its mark for done(); a deploy waits for every one open (settle)."""
+        mark = object()
+        with self.lock:
+            self.inflight[mark] = what
+        return mark
+
+    def done(self, mark) -> None:
+        with self.lock:
+            if self.inflight.pop(mark, None) is not None:
+                self.calm.notify_all()
+
+    def drain(self) -> None:
+        """SIGTERM (a deploy): nothing new starts here. Approved runs stay approved, and the next process starts them."""
+        self.draining = True
+
+    def settle(self, seconds: float = SETTLE_SECONDS) -> list:
+        """After drain, before the process exits: wait (at most `seconds`) for each open handshake, then flush every run's
+        live output, so the next process goes on from exactly where this one stopped. Returns the handshakes still open."""
+        end = time.monotonic() + seconds
+        with self.lock:
+            while self.inflight and time.monotonic() < end:
+                self.calm.wait(max(0.01, end - time.monotonic()))
+            left = list(self.inflight.values())
+            pumps = list(self.pumps)
+        for p in pumps:
+            try:
+                p.flush()
+            except Exception as e:
+                print(f"[relay] couldn't flush a run's output at shutdown: {type(e).__name__}", flush=True)
+        return left
+
+    def _made(self, box, provider: str = "modal", **kw) -> Optional[str]:
+        """The machine, recorded the moment it exists (cloud_machines): a new process ends it if nobody needs it."""
+        try:
+            bid = box.box_id()
+        except Exception:
+            return None
+        with self.lock:
+            self.mine.add(bid)
+        ex = getattr(self.hub, "experiments", None)
+        if ex is not None:
+            ex.machine_made(provider, bid, **kw)
+        return bid
+
+    def _closed(self, box, provider: str = "modal", why: str = "ended") -> None:
+        """Ended, and its record says so."""
+        try:
+            box.close()
+        finally:
+            ex = getattr(self.hub, "experiments", None)
+            bid = None
+            try:
+                bid = box.box_id() if provider == "modal" else (f"{box.ns}/{box.job}" if getattr(box, "job", None) else None)
+            except Exception:
+                pass
+            if bid:
+                with self.lock:
+                    self.mine.discard(bid)
+            if ex is not None and bid:
+                ex.machine_ended(provider, bid, why)
+
+    def _payer_token(self, lab_id: Optional[str], payer: Optional[str], provider: str = "modal") -> Optional[str]:
+        if payer:
+            return self.own_token(payer)
+        with self.hub.store.ro() as c:
+            lab = c.execute("SELECT * FROM labs WHERE id=?", (lab_id,)).fetchone() if lab_id else None
+        if not lab:
+            return None
+        return self.hf_token(lab["head"]) if provider == "hf" else self.token(lab["head"], lab)
+
+    def end_machine(self, m, pauses: tuple = REACH_PAUSES, sleep=time.sleep) -> bool:
+        """A recorded machine nobody uses (the old process made it, then stopped): ended, tried again with growing pauses
+        when the provider doesn't answer. Gone already counts as ended. Safe to call twice."""
+        ex = self.hub.experiments
+        for i, pause in enumerate((0,) + tuple(pauses)):
+            if pause:
+                sleep(pause)
+            try:
+                token = self._payer_token(m["lab"], m["payer"], m["provider"])
+                if not token:
+                    ex.machine_ended(m["provider"], m["handle"], "no key to end it with: its own time limit ends it")
+                    return False
+                if m["provider"] == "hf":
+                    ns, _, job = m["handle"].partition("/")
+                    hfjobs.Jobs(token).cancel(ns, job)
+                else:
+                    self.Box.end(token, m["handle"])
+                ex.machine_ended(m["provider"], m["handle"], "ended after a restart: nothing used it")
+                return True
+            except Exception as e:
+                print(f"[relay] couldn't end machine {m['id']} yet (try {i + 1}): {type(e).__name__}", flush=True)
+        return False
 
     # ------------------------------------------------------------ the key
     def has_key(self, person: str) -> bool:
@@ -1031,16 +1177,23 @@ class Cloud:
         try:
             if box is None:
                 fresh = None
+                if self.draining:                     # a deploy: no new machine now (the agent tries again in a moment)
+                    raise SandboxError("BouncingMoon is restarting for an update. Run this again in a minute.")
                 try:
                     size = spec_of(lab)
-                    fresh = self.Box(token, network=False, packages=packages, cpus=size["cpus"], memory_gb=size["memory_gb"])
+                    mark = self.begin("a task's cloud machine being made")
+                    try:
+                        fresh = self.Box(token, network=False, packages=packages, cpus=size["cpus"], memory_gb=size["memory_gb"])
+                        self._made(fresh, task=task, lab=lab["id"])
+                    finally:
+                        self.done(mark)
                     state: dict = {}
                     staged = self.stage(fresh, lab, code=code, state=state, who=me)
                     frozen = fresh.run(FREEZE, 120)
                 except Exception as e:                 # the machine couldn't be built (a package that won't install, say)
                     if fresh is not None:
                         try:
-                            fresh.close()
+                            self._closed(fresh)
                         except Exception:
                             pass
                     from .vault import scrub
@@ -1145,7 +1298,7 @@ class Cloud:
             print(f"[relay] couldn't gather task {task}'s files: {scrub(str(e), getattr(box, 'token', None))}", flush=True)
         finally:
             if not keep:
-                box.close()
+                self._closed(box)
         dc = getattr(self.hub, "datachecks", None)
         if dc and ids:                                 # made by this task's code, from the data files its cells read
             try:
@@ -1170,7 +1323,7 @@ class Cloud:
             box = self.open.pop(task, None)
             self.manifests.pop(task, None)
         if box:
-            box.close()
+            self._closed(box)
 
     def runs_of(self, task: int) -> list:
         with self.hub.store.ro() as c:
@@ -1230,8 +1383,13 @@ class Cloud:
             pinned = tuple(m.get("packages") or ())        # every version it had, its dependencies included
             size = m.get("spec") or {}                     # the same machine it had
             try:                                           # the very image it ran on, else one built from the recipe
-                box = self.Box(token, network=False, packages=pinned, cpus=size.get("cpus"), memory_gb=size.get("memory_gb"),
-                               **({"image_id": image} if image else {}))
+                mark = self.begin("a Run again machine being made")
+                try:
+                    box = self.Box(token, network=False, packages=pinned, cpus=size.get("cpus"), memory_gb=size.get("memory_gb"),
+                                   **({"image_id": image} if image else {}))
+                    self._made(box, lab=r["lab"])
+                finally:
+                    self.done(mark)
             except ImageGone:
                 machine = "gone"                           # nothing ran: the person chooses a rebuilt machine, or not
                 raise
@@ -1292,7 +1450,7 @@ class Cloud:
             result = {"stdout": "", "stderr": scrub(str(e), token)[:500], "exit_code": None}
         finally:
             if box:
-                box.close()
+                self._closed(box)
         with hub.store.tx() as c:
             c.execute("UPDATE code_reruns SET status=?, stdout=?, stderr=?, exit_code=?, same=?, seconds=?, finished=?, machine=? WHERE id=?",
                       (status, kept_output(result["stdout"] or ""), (result["stderr"] or "")[-20_000:], result["exit_code"],
@@ -1308,6 +1466,10 @@ class Cloud:
         still live is revoked. A cloud run approved but not yet started is started now: its thread died before it
         could."""
         hub = self.hub
+        with self.lock:                                # once a process: a second call would take this process's own runs
+            if self.reconciled:                        # for the old one's
+                return
+            self.reconciled = True
         with hub.store.tx() as c:
             resume = hub.experiments.cloud_resumable(c)          # its machine was recorded: reached again, and it goes on
             hf_keep, lam_rows = set(), []                         # the files a Job or machine picked up again may still fetch
@@ -1322,6 +1484,20 @@ class Cloud:
                     lam_rows.append(int(sp["machine"]))
             again = hub.experiments.cloud_requeue(c)              # still being set up, its code not started: starts afresh
             hub.experiments.cloud_restarted(c, keep=resume)
+            # the machines the old process made: one a run picked up again is watched; a half-made one is ended with its
+            # run (again, above); every other one (a task's, a Run again's, a run that ended or was cut off) is ended
+            keep_boxes = set()
+            for eid in resume:
+                try:
+                    sp = json.loads(c.execute("SELECT spec FROM experiments WHERE id=?", (eid,)).fetchone()[0] or "{}")
+                except (ValueError, TypeError):
+                    sp = {}
+                keep_boxes.add(sp.get("box") or (f"{sp.get('ns')}/{sp.get('job')}" if sp.get("job") else None))
+            setup_boxes = {sb for _, sb, _, _ in again if sb}
+            with self.lock:
+                held = set(self.mine)
+            orphans = [m for m in hub.experiments.live_machines(c) if m["handle"] not in keep_boxes
+                       and m["handle"] not in setup_boxes and m["handle"] not in held]
             now = hub.now()
             for x in c.execute("SELECT x.id, x.created, r.lab FROM code_reruns x JOIN code_runs r ON r.id=x.run"
                                " WHERE x.status='running'").fetchall():
@@ -1350,12 +1526,26 @@ class Cloud:
             self.lambda_watch.adopt(row)
         if self.lambda_watch.open_rows():             # Lambda machines the old process left on: the watchdog ends them now
             self.lambda_watch.ensure()
-        for eid, setup_box, payer, _ in again:         # the half-made machine the old process left: ended, never billed on
-            threading.Thread(target=self._end_box, args=(eid, setup_box, payer), daemon=True, name="relay-cloud-end").start()
+        afresh = {eid for eid, _, _, requeued in again if requeued}
+        for eid, setup_box, payer, requeued in again:  # the half-made machine the old process left: ended, never billed on,
+            threading.Thread(target=self._end_then_start, args=(eid, setup_box, payer, requeued), daemon=True,   # then
+                             name="relay-cloud-end").start()                       # its run starts afresh on a new one
+        for m in orphans:                              # every other machine it made that nothing here will use: ended
+            threading.Thread(target=self.end_machine, args=(m, self.reach_pauses, self.sleep), daemon=True,
+                             name="relay-cloud-end").start()
         for eid in waiting:
-            self.run_experiment(eid)
+            if eid not in afresh:
+                self.run_experiment(eid)
         for eid in resume:
             self.resume(eid)
+
+    def _end_then_start(self, eid: str, setup_box: Optional[str], payer: Optional[str], start: bool) -> None:
+        """One machine at a time a run: the old one is ended before the new one is made."""
+        try:
+            self._end_box(eid, setup_box, payer)
+        finally:
+            if start:
+                self.run_experiment(eid)
 
     def lambda_options(self, person: str, lab=None) -> dict:
         """Lambda's machine types for this person's key, with Lambda's prices an hour and what is free now, read from
@@ -1401,6 +1591,8 @@ class Cloud:
 
     # ------------------------------------------------------------ approved runs, in the cloud
     def run_experiment(self, eid: str) -> None:
+        if self.draining:                             # a deploy: it stays approved, and the next process starts it
+            return
         threading.Thread(target=self._patiently, args=(eid,), daemon=True, name="relay-cloud-run").start()
 
     def _patiently(self, eid: str) -> None:
@@ -1474,7 +1666,7 @@ class Cloud:
                                                f"{max(0, int(lab_left // 60))} left). The head can raise the limit, then run it again.", [])
         if not ex.cloud_start(eid, payer):           # stopped (Stop everything, or its own Stop) before it began: it never runs
             return
-        box, owned = None, True
+        box, owned, start_mark = None, True, None
         mc = getattr(hub, "modelcalls", None)
         try:
             reqs = json.loads(x["requirements"] or "[]")
@@ -1545,8 +1737,15 @@ class Cloud:
                 box = self.HFBox(token, flavor=flavor, gpu=bool(gpu), packages=extra, seconds=x["minutes"] * 60,
                                  hub_url=self.hf_hub_url or proxy_base(), workdir=self.hf_dir())
                 hf_spec = {"provider": "hf", "flavor": flavor, "cpus": f["cpus"], "memory_gb": f["memory_gb"], "gpu": f["gpu"]}
-                ex.set_spec(eid, hf_spec)
-                box.on_start = lambda rec: ex.set_spec(eid, {**hf_spec, **rec})    # its Job: a new hub process reaches it again
+                ex.set_spec(eid, {**hf_spec, "setup": True})     # no Job yet: a restart starts it afresh
+
+                def hf_started(rec, box=box):                   # its Job: a new hub process reaches it again
+                    try:
+                        ex.machine_made("hf", f"{rec['ns']}/{rec['job']}", run=eid, lab=lab["id"], code=True)
+                        ex.set_spec(eid, {**hf_spec, **rec})
+                    finally:
+                        self.done(getattr(box, "_mark", None))
+                box.on_start = hf_started
                 with hub.store.tx() as c:            # the record says what it had: Jobs can't be kept off the internet
                     c.execute("UPDATE experiments SET network=1 WHERE id=?", (eid,))
                 ex.cloud_log(eid, f"Hugging Face Job: {f['label']}, {f['cpus']} CPUs, {f['memory_gb']} GB"
@@ -1560,14 +1759,17 @@ class Cloud:
                     carry = {"restarts": 0, "spent": 0.0}
                 attempt = uuid.uuid4().hex[:12]       # this process's try: only it may start the code (code_may_start)
                 ex.set_spec(eid, {"setup": True, "attempt": attempt, **carry})     # its machine is being made: a restart starts it afresh
-                box = self.Box(token, network=network, seconds=x["minutes"] * 60, packages=extra, gpu=gpu, cpus=size["cpus"],
-                               memory_gb=size["memory_gb"], **calls)
-                setup = {"cpus": size["cpus"], "memory_gb": size["memory_gb"], "gpu": gpu, **note, "setup": True, "attempt": attempt, **carry}
-                try:                                  # the machine, before its code starts: a restart ends it and starts again
-                    setup["setup_box"] = box.box_id()
-                except Exception:
-                    pass
-                ex.set_spec(eid, setup)
+                mark = self.begin("a cloud machine being made")
+                try:
+                    box = self.Box(token, network=network, seconds=x["minutes"] * 60, packages=extra, gpu=gpu, cpus=size["cpus"],
+                                   memory_gb=size["memory_gb"], **calls)
+                    bid = self._made(box, run=eid, lab=lab["id"], payer=payer)   # recorded the moment it exists
+                    setup = {"cpus": size["cpus"], "memory_gb": size["memory_gb"], "gpu": gpu, **note, "setup": True, "attempt": attempt, **carry}
+                    if bid:                           # the machine, before its code starts: a restart ends it and starts again
+                        setup["setup_box"] = bid
+                    ex.set_spec(eid, setup)
+                finally:
+                    self.done(mark)
             if models:
                 from .modelcalls import HELPER, cap_of, label
                 box.tool("bm.py", HELPER)
@@ -1593,19 +1795,34 @@ class Cloud:
             secret = calls["env"]["BM_MODEL_TOKEN"] if models else None
             if not hf and not lam:                    # its machine's id: a new hub process picks the run up (resume)
                 spec_now = {"cpus": size["cpus"], "memory_gb": size["memory_gb"], "gpu": gpu, **note, "spent": carry["spent"]}
+                bid = box.box_id()
                 # out of setup before a line of its code runs, and only if this try still owns the run (a restart may have
-                # started it afresh) and Stop wasn't pressed: from here a restart never starts it again
-                may = ex.code_may_start(eid, attempt, spec_now)
+                # started it afresh) and Stop wasn't pressed: from here a restart never starts it again. The machine goes in
+                # the record first, then the code starts: a restart between the two finds the code never started (resume)
+                start_mark = self.begin("a run's code being started")
+                may = ex.code_may_start(eid, attempt, {**spec_now, "box": bid})
                 if may != "ok":
+                    self.done(start_mark)
                     owned = may == "stopped"          # gone: another try owns the run now, and its model token with it
                     if may == "stopped":
                         ex.cloud_finish(eid, None, "Stopped before its code started.", [])
                     return
-                box.on_start = lambda bid: ex.set_spec(eid, {**spec_now, "box": bid})
+                ex.machine_code("modal", bid)
+
+                def on_start(b, mark=start_mark):
+                    self.done(mark)
+                box.on_start = on_start
+            elif hf:
+                start_mark = box._mark = self.begin("a Hugging Face Job being started and recorded")
             pump = Pump(ex, eid, secret)
+            with self.lock:
+                self.pumps.add(pump)
             try:
                 r = box.run(code, x["minutes"] * 60, stop=lambda: ex.stop_wanted(eid), out=pump.live)
             finally:
+                self.done(start_mark)
+                with self.lock:
+                    self.pumps.discard(pump)
                 try:
                     pump.close()
                 finally:
@@ -1619,10 +1836,11 @@ class Cloud:
             from .vault import scrub
             ex.cloud_finish(eid, None, f"The cloud machine failed: {scrub(str(e), token)[:300]}", [])
         finally:
+            self.done(start_mark)                      # never left open, whatever failed: a deploy would wait on it
             if models and mc and owned:
                 mc.revoke(eid)                         # the run is over: its token with it
             if box:
-                box.close()
+                self._closed(box, "hf" if hf else "lambda" if lam else "modal")
 
     def _collect(self, eid: str, x, box, r: dict, models) -> tuple:
         """After the run's process ended: its errors into the log, its out/ files saved, its open model calls given a
@@ -1646,20 +1864,33 @@ class Cloud:
         return ids, error
 
     def _end_box(self, eid: str, box_id: Optional[str], payer: Optional[str]) -> None:
+        """The half-made machine of a run cut off in setup: ended (tried again if the provider doesn't answer)."""
         if not box_id:
             return
-        try:
+        with self.hub.store.ro() as c:
+            x = c.execute("SELECT thread FROM experiments WHERE id=?", (eid,)).fetchone()
+            lab = c.execute("SELECT id FROM labs WHERE thread=?", (x["thread"],)).fetchone() if x else None
+            m = c.execute("SELECT * FROM cloud_machines WHERE provider='modal' AND handle=?", (box_id,)).fetchone()
+        if m is None:                             # made before machines were recorded: recorded now, then ended
+            self.hub.experiments.machine_made("modal", box_id, run=eid, lab=lab["id"] if lab else None, payer=payer)
             with self.hub.store.ro() as c:
-                x = c.execute("SELECT thread FROM experiments WHERE id=?", (eid,)).fetchone()
-                lab = c.execute("SELECT * FROM labs WHERE thread=?", (x["thread"],)).fetchone() if x else None
-            token = self.own_token(payer) if payer else (self.token(lab["head"], lab) if lab else None)
-            if token:
-                self.Box.attach(token, box_id).close()
-        except Exception:
-            pass                                  # gone already, or unreachable: its own timeout ends it
+                m = c.execute("SELECT * FROM cloud_machines WHERE provider='modal' AND handle=?", (box_id,)).fetchone()
+        if m is not None and m["ended"] is None:
+            self.end_machine(m, self.reach_pauses, self.sleep)
 
     def resume(self, eid: str) -> None:
-        threading.Thread(target=self._resume, args=(eid,), daemon=True, name="relay-cloud-resume").start()
+        with self.lock:                               # one watcher a run, however often startup reconciles
+            if eid in self.following:
+                return
+            self.following.add(eid)
+        threading.Thread(target=self._resume_once, args=(eid,), daemon=True, name="relay-cloud-resume").start()
+
+    def _resume_once(self, eid: str) -> None:
+        try:
+            self._resume(eid)
+        finally:
+            with self.lock:
+                self.following.discard(eid)
 
     def _lambda_ended(self, eid: str, box, spec: dict) -> None:
         """The machine is ended: what it was on for, and what that cost on Lambda."""
@@ -1687,10 +1918,39 @@ class Cloud:
                 continue
             shutil.rmtree(p, ignore_errors=True) if os.path.isdir(p) else os.remove(p)
 
+    def _reach(self, eid: str, x, lab, spec: dict, token: Optional[str]):
+        """The run's machine, from its record. A machine found ended raises SandboxError at once; one that doesn't answer
+        (the provider down a moment, the network) is tried again with growing pauses, about three minutes in all.
+        Returns (box, None, False), or (None, what was found, whether the machine is known to be gone)."""
+        hf, lam = spec.get("provider") == "hf", spec.get("provider") == "lambda"
+        if not token:
+            return None, "no key to reach its machine with", False
+        if not (spec.get("job") if hf else spec.get("machine") if lam else spec.get("box")):
+            return None, "no machine was recorded for it", True
+        last = None
+        for i, pause in enumerate((0,) + tuple(self.reach_pauses)):
+            if pause:
+                self.sleep(pause)
+                if self.hub.experiments.stop_wanted(eid):
+                    return None, "stopped", False
+            try:
+                return (self.HFBox.attach(token, spec, seconds=x["minutes"] * 60) if hf
+                        else self.LambdaBox.attach(token, spec, self.lambda_watch, x["minutes"] * 60) if lam
+                        else self.Box.attach(token, spec["box"])), None, False
+            except SandboxError as e:                 # it answered: the machine has ended
+                return None, str(e).rstrip(".").lower() or "its machine had ended", True
+            except Exception as e:
+                last = e
+                print(f"[relay] cloud run {eid}: its machine didn't answer after the restart (try {i + 1}): {type(e).__name__}", flush=True)
+        n, secs = len(self.reach_pauses) + 1, sum(self.reach_pauses)
+        over = f"{round(secs / 60)} minutes" if secs >= 90 else f"{max(1, round(secs))} seconds"
+        return None, f"its machine didn't answer in {n} tries over {over}" + (f": {type(last).__name__}" if last else ""), False
+
     def _resume(self, eid: str) -> None:
         """A cloud run the old hub process left running: its machine is reached again and the run goes on, its output
-        from where the log stopped, then collected as any run's is. When the machine can't be reached (gone, or no key
-        now), the run ends as it always did at a restart: lost, and Run it again."""
+        from where the log stopped, then collected as any run's is (also when it finished while the hub was down). A
+        machine reached whose code never started (the old process stopped between recording it and starting the code)
+        starts afresh. One that can't be reached, after tries again over a few minutes, ends as lost, with what was found."""
         ex, hub = self.hub.experiments, self.hub
         mc = getattr(hub, "modelcalls", None)
         with hub.store.ro() as c:
@@ -1707,22 +1967,50 @@ class Cloud:
             token = self.lambda_watch.secret(row) if row else None
         else:
             token = self.hf_token(lab["head"]) if hf else self.own_token(payer) if payer else self.token(lab["head"], lab)
-        box = None
-        try:
-            if not token or not (spec.get("job") if hf else spec.get("machine") if lam else spec.get("box")):
-                raise SandboxError("nothing to reach")
-            box = (self.HFBox.attach(token, spec, seconds=x["minutes"] * 60) if hf
-                   else self.LambdaBox.attach(token, spec, self.lambda_watch, x["minutes"] * 60) if lam
-                   else self.Box.attach(token, spec["box"]))
-        except Exception as e:
-            print(f"[relay] cloud run {eid}: couldn't reach its machine after the restart ({type(e).__name__})", flush=True)
+        box, why, gone = self._reach(eid, x, lab, spec, token)
+        if box is None:
+            print(f"[relay] cloud run {eid}: couldn't reach its machine after the restart ({why})", flush=True)
             if lam and spec.get("machine"):
                 self.lambda_watch.release(int(spec["machine"]))    # the watchdog's again: it ends the machine if it's on
+            handle = spec.get("box") if not hf and not lam else f"{spec.get('ns')}/{spec.get('job')}" if hf and spec.get("job") else None
+            if handle and gone:
+                ex.machine_ended("hf" if hf else "modal", handle, why)
+            elif handle:                              # maybe still on: ended (tried again) so it isn't paid for unwatched
+                with hub.store.ro() as c:
+                    m = c.execute("SELECT * FROM cloud_machines WHERE provider=? AND handle=? AND ended IS NULL",
+                                  ("hf" if hf else "modal", handle)).fetchone()
+                if m is not None:
+                    threading.Thread(target=self.end_machine, args=(m, self.reach_pauses, self.sleep), daemon=True,
+                                     name="relay-cloud-end").start()
             with hub.store.patient():
-                ex.cloud_lost(eid)
+                if why == "stopped":
+                    ex.cloud_finish(eid, None, "Stopped while the hub was reaching its machine again.", [])
+                else:
+                    ex.cloud_lost(eid, why)
             if models and mc:
                 mc.revoke(eid)
             return
+        if not hf and not lam and hasattr(box, "started"):
+            try:
+                begun = box.started()
+            except Exception:
+                begun = True                          # can't tell: follow it, as a run whose code started
+            if not begun:                             # recorded, never started: afresh, on a new machine (this one ends)
+                try:
+                    box.close()
+                finally:
+                    ex.machine_ended("modal", spec["box"], "its code never started: the run starts again", never_ran=True)
+                if models and mc:
+                    mc.revoke(eid)
+                if ex.cloud_again(eid):
+                    self.run_experiment(eid)
+                else:
+                    with hub.store.patient():
+                        ex.cloud_lost(eid, "its code never started")
+                return
+        with self.lock:
+            pump = Pump(ex, eid, None, sent=int(spec.get("sent") or 0), scrub=scrub_tokens if models else None)
+            self.pumps.add(pump)
         try:
             ex.cloud_log(eid, "\n[The hub restarted while this ran. It reached " + ("the Job" if hf else "the machine")
                          + " again, and the run went on.]\n")
@@ -1730,10 +2018,11 @@ class Cloud:
                 box.on_ready = lambda: ex.set_spec(eid, {**spec, "ready": True})
             sent = int(spec.get("sent") or 0)
             left = max(60, int((x["started"] or hub.now()) + x["minutes"] * 60 - hub.now()))
-            pump = Pump(ex, eid, None, sent=sent, scrub=scrub_tokens if models else None)
             try:
                 r = box.follow(left, stop=lambda: ex.stop_wanted(eid), out=pump.live, sent=sent)
             finally:
+                with self.lock:
+                    self.pumps.discard(pump)
                 try:
                     pump.close()
                 finally:
@@ -1749,7 +2038,7 @@ class Cloud:
         finally:
             if models and mc:
                 mc.revoke(eid)
-            box.close()
+            self._closed(box, "hf" if hf else "lambda" if lam else "modal")
 
 
 TOKEN_TEXT = re.compile(r"bmm_[A-Za-z0-9_\-]{20,}")

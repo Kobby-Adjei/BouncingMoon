@@ -264,6 +264,7 @@ def test_a_job_running_when_the_hub_restarts_is_reached_again_and_its_files_come
     stale = os.path.join(cloud.hf_dir(), "relay-hf-left-behind")
     os.makedirs(stale)
     hub.on_cloud_run = real_hook
+    cloud.reconciled = False                  # as a new process would
     cloud.restarted()
     assert not os.path.exists(stale) and os.path.exists(rec["dir"])     # only the files a Job may still fetch are kept
     e = until(lambda: (lambda e: e if e["status"] not in ("approved", "running") else None)(

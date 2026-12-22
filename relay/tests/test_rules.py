@@ -114,3 +114,14 @@ def test_an_imported_rerun_that_counts_without_matching_is_caught(sim):
         sid = c.execute("SELECT id FROM imported_scripts WHERE import=?", (iid,)).fetchone()["id"]
     plant(sim, "INSERT INTO import_reruns(run,script,row,by,created,verdict,counted) VALUES ('ex_planted',?,0,'x',0,'different',1)", sid)
     assert any(x.startswith("imported_numbers_need_a_same_rerun") for x in broken(sim))
+
+
+def test_a_run_on_two_machines_or_started_twice_is_caught(sim):
+    """A deploy must never leave a run paid for twice (two machines on) or started twice (code in two machines)."""
+    assert broken(sim) == []
+    plant(sim, "INSERT INTO cloud_machines(run, provider, handle, made, code) VALUES ('ex_planted', 'modal', 'sb-1', 0, 0)")
+    assert broken(sim) == []                           # one machine, its code started once: as it should be
+    plant(sim, "INSERT INTO cloud_machines(run, provider, handle, made, code, ended) VALUES ('ex_planted', 'modal', 'sb-0', 0, 0, 1)")
+    assert any("started in 2 machines" in x for x in broken(sim))
+    plant(sim, "INSERT INTO cloud_machines(run, provider, handle, made) VALUES ('ex_planted', 'modal', 'sb-2', 0)")
+    assert any(x.startswith("one_machine_a_run") and "2 cloud machines on at once" in x for x in broken(sim))

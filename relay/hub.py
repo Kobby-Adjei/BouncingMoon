@@ -277,6 +277,17 @@ class Store:
         finally:
             c.close()
 
+    def checkpoint(self) -> None:
+        """At shutdown: what's in the write-ahead log goes into the database file (best effort: SQLite is safe without it)."""
+        try:
+            c = self._connect()
+            try:
+                c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            finally:
+                c.close()
+        except Exception as e:
+            print(f"[relay] checkpoint at shutdown skipped: {type(e).__name__}", flush=True)
+
     def _connect(self) -> sqlite3.Connection:
         c = sqlite3.connect(self.db_path, timeout=self.busy, isolation_level=None)
         c.row_factory = sqlite3.Row
@@ -615,12 +626,22 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         anyio.to_thread.current_default_thread_limiter().total_tokens = int(
             os.environ.get("RELAY_THREADS", 200))
         store.draining.clear()                   # an app started again (tests reopen one) listens again
+        cl = getattr(_app.state, "cloud", None)
+        if cl is not None:
+            cl.draining = False
         undo = store.drain_on_stop()
         try:
             yield
         finally:
-            store.drain()
-            undo()
+            store.drain()                        # (also on SIGTERM itself): nothing new starts, waiters are answered
+            try:
+                if cl is not None:               # machines being made or started finish being recorded; output flushed
+                    left = cl.settle()
+                    if left:
+                        print(f"[relay] stopping with {len(left)} cloud step(s) still open: {', '.join(left)}", flush=True)
+                store.checkpoint()               # the write-ahead log folded into the database before the volume moves
+            finally:
+                undo()
 
     from . import __version__
     app = FastAPI(title="BouncingMoon", version=__version__, lifespan=lifespan)
@@ -1171,8 +1192,18 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
 
     @app.get("/health/live", include_in_schema=False)
     def live():
-        """The process answers. Deploys check this one, so a fix can still go out when the disk is full."""
+        """The process answers (liveness)."""
         return {"ok": True, "version": app.version}
+
+    @app.get("/health/ready", include_in_schema=False)
+    def ready(response: Response):
+        """Ready for traffic: the database is migrated and what the last process left running has been reconciled (each
+        cloud run reached again, started afresh, or ended), and this process isn't stopping. Deploys check this one, so
+        traffic moves only to a hub that's ready. It doesn't look at the disk, so a fix can still go out when it's full."""
+        up = bool(getattr(app.state, "ready", False)) and not store.draining.is_set()
+        if not up:
+            response.status_code = 503
+        return {"ok": up, "version": app.version, "ready": up, "draining": store.draining.is_set()}
 
     # ---------------------------------------------------------------- agents
     @app.post("/agents")
@@ -2621,6 +2652,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                               files=files, save_bytes=save_bytes, SYSTEM=SYSTEM,
                                               lab_changed=lab_changed), box=box)
     app.state.cloud = cloud
+    store.on_drain.append(cloud.drain)            # SIGTERM (a deploy): no new cloud run or machine starts in this process
     labs.hub.cloud = cloud
     from . import keys as keys_mod                  # Keys: one place for a person's provider keys
     keys_mod.mount(app, SimpleNamespace(auth=auth), keys_mod.Keys(SimpleNamespace(
@@ -2686,7 +2718,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     modelcalls = modelcalls_mod.ModelCalls(SimpleNamespace(store=store, now=_now, vault=vault, lab_changed=lab_changed, nights=nights))
     app.state.modelcalls = modelcalls
     experiments.hub.modelcalls = cloud.hub.modelcalls = labs.hub.modelcalls = modelcalls
-    cloud.restarted()                             # cloud runs the last process left running end now, their tokens with them
+    cloud.restarted()                             # cloud runs the last process left running: reached again, started afresh, or ended
     modelcalls_mod.mount(app, modelcalls)
     from . import quick as quick_mod                  # a question to a busy agent: a short reply from the notebook's record
     quick = quick_mod.Quick(SimpleNamespace(store=store, now=_now, vault=vault, labs=labs, tasks=tasks, modelcalls=modelcalls,
@@ -3019,6 +3051,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                      private_host=(lambda h: False) if allow_private else private_host, allow_private=allow_private,
                                      origin=origin, here=own_origin, email_on=bool(supabase or resend), log=log, new_session=new_session,
                                      require_recent_auth=require_recent_auth, confirm_session=confirm_session, notify=notify))
+    app.state.ready = True                       # migrated and reconciled (cloud.restarted above): /health/ready says so
     return app
 
 

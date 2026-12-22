@@ -6,7 +6,7 @@ People here: give and check work (also work that isn't finished, was taken back,
 anything, take a task back or give it to another agent (also in the middle of a run), stop it,
 take an agent out (with or without someone taking over), bring it back in another role, make another agent the lead,
 move an agent to another key, remove a key, import work (with a licence or none) and share the notebook, have an agent use all its steps without finishing, let a key run out of credit or be refused or rate-limited, have a provider
-go down, pause and resume, switch autopilot, and let time pass. At the end everything is mended and time passes: every
+go down, pause and resume, switch autopilot, restart the hub for a deploy (also mid-call), and let time pass. At the end everything is mended and time passes: every
 task must then be finished, or stopped with a reason a person can see. Nothing may wait in silence.
 
 CHAOS_EXAMPLES=2000 runs a deeper search (default 40 sequences in the suite).
@@ -192,6 +192,16 @@ class Notebook(RuleBasedStateMachine):
     @rule(seconds=st.sampled_from((30, 400, 2400, 8 * 3600)))
     def time_passes(self, seconds):
         self.s.advance(seconds)
+
+    @rule(gap=st.sampled_from((0, 45, 700)), now=st.booleans())
+    def deploy(self, gap, now):
+        """The hub restarts for a deploy (SIGTERM, a gap with no hub, a new process on the same database), between
+        steps or in the middle of an agent's call. Nothing open may be lost or done twice: the rules hold after it, and
+        the work goes on from what the database holds."""
+        if now:
+            self.s.restart(gap)
+        else:
+            self.s.during(lambda: self.s.restart(gap))
 
     # ---------------------------------------------------------------- what must hold, always
     @invariant()

@@ -149,14 +149,16 @@ async function api(method, path, body, key = KEY, retried = false) {
   if (method === "GET" && key) { try { if (localStorage.getItem("relay_key") === key) headers["X-Relay-Keep"] = "1"; } catch {} }
   if (body !== undefined) headers["Content-Type"] = "application/json";
   let r;
-  // While BouncingMoon restarts for an update (a few seconds), its host answers 502/503 or drops the line.
-  // Reading and setting things can safely go again; sending can't (it may have gone through), so it says so.
+  // While BouncingMoon restarts for an update (10 to 45 s on its host), the host answers 502/503 or drops the line.
+  // Reading and setting things go again for about 30 s, saying "Reconnecting…" quietly meanwhile; sending can't
+  // (it may have gone through, and the hub has no idempotency keys), so it says so instead.
   const again = method !== "POST";
   try {
-    for (const pause of again ? [1500, 4000, 0] : [0]) {
+    for (const pause of again ? RECONNECT_PAUSES : [0]) {
       try { r = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), cache: "no-store", signal }); }
-      catch (e) { if (signal?.aborted || !pause || navigator.onLine === false) throw e; await nap(pause); continue; }
+      catch (e) { if (signal?.aborted || !pause || navigator.onLine === false) throw e; reconnecting(); await nap(pause); continue; }
       if (!pause || ![502, 503, 504].includes(r.status) || path.startsWith("/health")) break;
+      reconnecting();
       await nap(pause);
     }
   } catch {
@@ -195,9 +197,18 @@ async function api(method, path, body, key = KEY, retried = false) {
   return data;
 }
 const nap = (ms) => new Promise((ok) => setTimeout(ok, ms));
+const RECONNECT_PAUSES = [1000, 2000, 3000, 4000, 5000, 6000, 8000, 0];    // about 30 s in all, then it says it can't reach it
+// a read waiting out a restart: said quietly at the top, in amber, until an answer comes (offline() then clears it)
+function reconnecting() {
+  const n = $("offnote");
+  if (n.classList.contains("show") && !n.classList.contains("retry")) return;   // already saying it's offline
+  n.textContent = "Reconnecting…";
+  n.classList.add("show", "retry");
+}
 const plural = (n, one, many = one + "s") => `${n} ${Number(n) === 1 ? one : many}`;      // 1 minute, 2 minutes
 function offline(on, down) {
   const n = $("offnote");
+  n.classList.remove("retry");
   n.textContent = !on ? "" : down ? "Can't reach BouncingMoon. Showing what you last saw." : "Offline. Showing what you last saw.";
   n.classList.toggle("show", on);
   document.documentElement.classList.toggle("offcopy", on);

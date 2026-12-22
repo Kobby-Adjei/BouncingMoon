@@ -106,6 +106,7 @@ def test_stop_decline_and_a_machine_that_goes_quiet(lab):
     c.post(f"/experiments/{d['id']}/approve", headers=H(t["kobby"]), json={})
     c.post("/runner/claim", headers=H(t["gpu"]))
     ex = app.state.experiments
+    ex.since -= X.LOST_AFTER + 10                    # the hub has been up longer than that (its own restart grants the time)
     with ex.hub.store.tx() as conn:
         conn.execute("UPDATE experiments SET last_beat=? WHERE id=?", (ex.hub.now() - X.LOST_AFTER - 5, d["id"]))
     gone = c.get(f"/experiments/{d['id']}", headers=H(t["kobby"])).json()

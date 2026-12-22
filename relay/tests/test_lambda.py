@@ -446,6 +446,7 @@ def test_the_watchdog_ends_machines_with_no_live_run_even_after_a_restart(lam, m
     # the hub restarts: nothing is live in the new process, and the first round ends what the old one left on
     monkeypatch.setattr(lambdacloud, "WATCH_EVERY", 0.2)
     watch.live.clear()
+    cloud.reconciled = False                  # as a new process would
     cloud.restarted()
     until(lambda: FakeLambda.machines[live_iid]["status"] == "terminated", 10)
     until(lambda: not watch.open_rows(), 10)
@@ -513,6 +514,7 @@ def test_a_machine_running_when_the_hub_restarts_is_reached_again_and_its_files_
     watch.live.clear()
     monkeypatch.setattr(lambdacloud, "WATCH_EVERY", 0.2)
     hub.on_cloud_run = real_hook
+    cloud.reconciled = False                  # as a new process would
     cloud.restarted()
     e = until(lambda: (lambda e: e if e["status"] not in ("approved", "running") else None)(
         c.get(f"/experiments/{x['id']}", headers=H(kobby)).json()), 60)
@@ -547,6 +549,7 @@ def test_a_restart_before_the_runs_files_are_packed_starts_it_again_on_a_new_mac
     started = []
     monkeypatch.setattr(type(cloud), "run_experiment", lambda self, eid: started.append(eid))
     monkeypatch.setattr(lambdacloud, "WATCH_EVERY", 0.2)
+    cloud.reconciled = False                  # as a new process would
     cloud.restarted()
     assert started == [x["id"]]                                  # started afresh
     with app.state.store.ro() as cx:

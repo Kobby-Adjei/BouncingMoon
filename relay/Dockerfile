@@ -20,5 +20,7 @@ COPY skills/ /app/relay/skills/
 COPY web/ /app/relay/web/
 ENV RELAY_DATA=/data PYTHONUNBUFFERED=1
 EXPOSE 8787
-# Railway injects $PORT; default to 8787 elsewhere
-CMD ["sh", "-c", "exec uvicorn relay.hub:app --host 0.0.0.0 --port ${PORT:-8787} --proxy-headers --forwarded-allow-ips='*' --timeout-graceful-shutdown 10"]
+# Railway injects $PORT; default to 8787 elsewhere. A deploy's SIGTERM: open requests get up to 15 s, then the hub waits
+# up to 10 s for cloud machines being recorded or started (sandbox.Cloud.settle) and flushes; railway.json's
+# drainingSeconds (30) is the time before SIGKILL, so the whole shutdown fits inside it.
+CMD ["sh", "-c", "exec uvicorn relay.hub:app --host 0.0.0.0 --port ${PORT:-8787} --proxy-headers --forwarded-allow-ips='*' --timeout-graceful-shutdown 15"]

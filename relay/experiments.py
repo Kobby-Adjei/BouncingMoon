@@ -41,7 +41,15 @@ CREATE TABLE IF NOT EXISTS experiments(
 CREATE INDEX IF NOT EXISTS experiments_by_runner ON experiments(runner, status, created);
 CREATE INDEX IF NOT EXISTS experiments_by_thread ON experiments(thread, created);
 CREATE TABLE IF NOT EXISTS runner_machines(handle TEXT PRIMARY KEY, info TEXT NOT NULL, updated REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS cloud_machines(
+  id INTEGER PRIMARY KEY, run TEXT, task INTEGER, lab TEXT, payer TEXT, provider TEXT NOT NULL, handle TEXT NOT NULL,
+  made REAL NOT NULL, code REAL, ended REAL, why TEXT, UNIQUE(provider, handle));
+CREATE INDEX IF NOT EXISTS cloud_machines_live ON cloud_machines(ended, run);
 """
+# cloud_machines: every cloud machine the hub made (a Modal sandbox, a Hugging Face Job), written the moment the provider
+# gives its id, before anything else can be lost. `code`: when the run's code was started in it (at most once a run);
+# `ended`: when the hub ended it (or found it gone). A new hub process reaches a live one again, or ends it: no machine
+# is left running, and paid for, with nobody watching it. Lambda machines have their own record (lambdacloud.Watch).
 
 
 def models_unnamed_words(unnamed: list) -> str:
@@ -286,6 +294,7 @@ ONLINE_FOR = 60               # seconds: a runner asks for work every few second
 SEALED_RELEASE = 6            # the first helper that runs containers with no network unless a run needs it (cli.py)
 CLOUD_RUNNER = "cloud"        # the runner name of runs BouncingMoon sends to a lab's cloud machine (sandbox.py)
 LOST_AFTER = 600              # seconds without a word from a running experiment's machine
+CAME_BACK_AFTER = 60          # seconds after a restart before a runner asking for work ends a run it never reported (came_back)
 MOVE_AFTER = 300              # seconds a lab's computer is off before a run waiting on it moves to another of the lab's machines
 FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.\-]{0,80}\.(py|ipynb)$")
 PACKAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-\[\],<>=!~ ]{0,100}$")
@@ -707,6 +716,8 @@ class Experiments:
                 c.execute("ALTER TABLE experiments ADD COLUMN warnings TEXT")
             from . import lineage
             lineage.setup(c)                          # where each run came from: versions, variants, builds-on, checks
+        self.since = hub.now()                        # this process began: a runner gets LOST_AFTER from here (a deploy's gap)
+        self.draining = lambda: bool(getattr(getattr(hub, "store", None), "draining", None) and hub.store.draining.is_set())
         self._last_news: dict = {}
         self._news_timers: dict = {}
         self._news_lock = threading.Lock()
@@ -1813,7 +1824,10 @@ class Experiments:
         self.move_waiting(c)
         self.rescue(c)
         cutoff = self.hub.now() - LOST_AFTER
-        for r in c.execute("SELECT * FROM experiments WHERE status='running' AND last_beat<? AND runner!=?", (cutoff, CLOUD_RUNNER)).fetchall():
+        # a beat the hub couldn't hear (it was down: a deploy) never counts against the runner: its time runs from when the
+        # hub came back at the earliest, so a helper that reports after the gap finds its run still open
+        for r in c.execute("SELECT * FROM experiments WHERE status='running' AND MAX(COALESCE(last_beat, 0), ?)<? AND runner!=?",
+                           (self.since, cutoff, CLOUD_RUNNER)).fetchall():
             now = self.hub.now()
             c.execute("UPDATE experiments SET status='failed', error=?, finished=?, updated=? WHERE id=?",
                       (f"{r['runner']} stopped answering.", now, now, r["id"]))
@@ -2043,12 +2057,35 @@ class Experiments:
             c.execute("UPDATE experiments SET spec=? WHERE id=?", (json.dumps(spec), eid))
         return "ok"
 
-    def cloud_lost(self, eid: str) -> None:
-        """A run picked up after a restart whose machine couldn't be reached: ended as lost, as cloud_restarted ends one."""
+    def cloud_lost(self, eid: str, why: Optional[str] = None) -> None:
+        """A run picked up after a restart whose machine couldn't be reached: ended as lost, as cloud_restarted ends one,
+        with `why` (what was found) when there is one."""
         with self.hub.store.tx() as c:
-            self.cloud_restarted(c, only=eid)
+            self.cloud_restarted(c, only=eid, why=why)
 
-    def cloud_restarted(self, c, keep=(), only: Optional[str] = None) -> list:
+    def cloud_again(self, eid: str, tries: int = 2) -> bool:
+        """A run picked up after a restart whose machine was reached but whose code never started (the old process
+        stopped between recording the machine and starting the code): approved again, to start afresh, as one cut off in
+        setup is. False when it has been started afresh `tries` times already (it ends as lost)."""
+        with self.hub.store.tx() as c:
+            r = self.row(c, eid)
+            if not r or r["status"] != "running":
+                return False
+            spec = self._spec(r)
+            if r["stop_requested"] or int(spec.get("restarts") or 0) >= tries:
+                return False
+            now = self.hub.now()
+            spent = float(spec.get("spent") or 0) + max(0.0, now - (r["started"] or now))
+            c.execute("UPDATE experiments SET status='approved', started=NULL, spec=?, updated=? WHERE id=? AND status='running'",
+                      (json.dumps({"restarts": int(spec.get("restarts") or 0) + 1, "spent": round(spent, 1)}), now, eid))
+            c.execute("UPDATE experiments SET log=COALESCE(log,'') || ? WHERE id=?",
+                      ("\n[The hub restarted just before this run's code started. It starts again.]\n", eid))
+            self.hub.labs.event_in(c, r["thread"], "run", f"“{r['title']}” was about to start when the hub restarted. Its code "
+                                   "hadn't started, so it starts again.", ref=eid)
+            self.hub.lab_changed(c, r["thread"])
+        return True
+
+    def cloud_restarted(self, c, keep=(), only: Optional[str] = None, why: Optional[str] = None) -> list:
         """At startup: a cloud run still marked running lost its thread with the old process, so nothing would ever
         end it, Stop couldn't, and its minutes would count on the lab's cloud time forever. End each one, once, and
         count its time only up to now (never past its own limit: the machine stops there). Returns their ids. `keep`:
@@ -2063,8 +2100,10 @@ class Experiments:
             status = "stopped" if r["stop_requested"] else "failed"
             said = "was cut off when the hub restarted"
             c.execute("UPDATE experiments SET status=?, error=?, finished=?, updated=? WHERE id=? AND status='running'",
-                      (status, "The hub restarted while it ran, so its result was lost. Run it again.", finished, now, r["id"]))
-            self.hub.labs.event_in(c, r["thread"], "run", f"“{r['title']}” {said}, so its result was lost. Run it again.", ref=r["id"])
+                      (status, "The hub restarted while it ran, so its result was lost" + (f" ({why})" if why else "")
+                       + ". Run it again.", finished, now, r["id"]))
+            self.hub.labs.event_in(c, r["thread"], "run", f"“{r['title']}” {said}, so its result was lost"
+                                   + (f" ({why})" if why else "") + ". Run it again.", ref=r["id"])
             ended(self.hub, c, self.row(c, r["id"]), status, said)
             self.hub.lab_changed(c, r["thread"])
             gone.append(r["id"])
@@ -2077,6 +2116,9 @@ class Experiments:
             if not self.is_runner(c, me["handle"]) or me["handle"] == CLOUD_RUNNER:
                 raise ExperimentError("Only a BouncingMoon runner claims experiments (cli.py runner).")
             self.sweep(c)
+            self.came_back(c, me["handle"])
+            if self.draining():                       # the hub is stopping for a deploy: the run waits, approved, for the next one
+                return None
             paused = " AND thread NOT IN (SELECT thread FROM labs WHERE paused=1)" if "paused" in {
                 x["name"] for x in c.execute("PRAGMA table_info(labs)")} else ""        # stopped everything: none of its runs starts (loop.py)
             r = c.execute("SELECT * FROM experiments WHERE runner=? AND status='approved'" + ("" if sealed else " AND sealed_only=0")
@@ -2098,6 +2140,63 @@ class Experiments:
             p = PRESETS[r["preset"]]
             return {**self.out(self.row(c, r["id"])), "image": p["image"],
                     "packages": p["packages"] + json.loads(r["requirements"]), "input_files": inputs}
+
+    def came_back(self, c, runner: str) -> None:
+        """A runner asks for new work while the hub still holds a run of its as running that it hasn't heard of since this
+        process began: a runner does one run at a time, so that run is over on its machine, and the report of how it
+        ended was sent while the hub was down (a deploy). It ends now, saying so, its log kept, instead of waiting out
+        LOST_AFTER and saying the machine stopped answering."""
+        now = self.hub.now()
+        if now - self.since < CAME_BACK_AFTER:        # just back: a run still going reports within seconds
+            return
+        for r in c.execute("SELECT * FROM experiments WHERE runner=? AND status='running' AND COALESCE(last_beat, 0)<?",
+                           (runner, self.since)).fetchall():
+            said = (f"{runner} came back without saying how it ended: its report was sent while BouncingMoon was restarting. "
+                    "Its log is kept. Run it again for a result that counts.")
+            spec = self._spec(r)
+            c.execute("UPDATE experiments SET status='failed', error=?, finished=?, updated=?, spec=? WHERE id=? AND status='running'",
+                      (said, now, now, json.dumps({**spec, "lost": True}), r["id"]))
+            self.hub.labs.event_in(c, r["thread"], "run", f"“{r['title']}”: {said}", ref=r["id"])
+            ended(self.hub, c, self.row(c, r["id"]), "failed", f"ended without a report from {runner}")
+            self.hub.lab_changed(c, r["thread"])
+
+    @staticmethod
+    def _spec(r) -> dict:
+        try:
+            return (json.loads(r["spec"] or "{}") or {}) if r["spec"] else {}
+        except (ValueError, TypeError):
+            return {}
+
+    def reported(self, c, me: dict, eid: str):
+        """A finish the hub already took from this runner (the answer to it was lost, so the runner sent it again): the
+        run as it ended, so sending it twice is safe. None when it's anything else."""
+        r = self.row(c, eid)
+        if (r and r["runner"] == me["handle"] and r["status"] in ("done", "failed", "stopped", "timed_out") and r["finished"]
+                and not self._spec(r).get("lost") and "stopped answering" not in (r["error"] or "")):
+            return r
+        return None
+
+    # ------------------------------------------------------------ every cloud machine, recorded as it is made
+    def machine_made(self, provider: str, handle: str, run: Optional[str] = None, task: Optional[int] = None,
+                     lab: Optional[str] = None, payer: Optional[str] = None, code: bool = False) -> None:
+        with self.hub.store.tx() as c:
+            now = self.hub.now()
+            c.execute("INSERT INTO cloud_machines(run, task, lab, payer, provider, handle, made, code) VALUES (?,?,?,?,?,?,?,?)"
+                      " ON CONFLICT(provider, handle) DO NOTHING", (run, task, lab, payer, provider, str(handle), now, now if code else None))
+
+    def machine_code(self, provider: str, handle: str) -> None:
+        """The run's code is about to start in this machine (written before it starts: a restart then reaches it)."""
+        with self.hub.store.tx() as c:
+            c.execute("UPDATE cloud_machines SET code=COALESCE(code, ?) WHERE provider=? AND handle=?", (self.hub.now(), provider, str(handle)))
+
+    def machine_ended(self, provider: str, handle: str, why: str = "ended", never_ran: bool = False) -> None:
+        """`never_ran`: its code was recorded as starting but never did (a restart came between): not counted as a start."""
+        with self.hub.store.tx() as c:
+            c.execute("UPDATE cloud_machines SET ended=?, why=?" + (", code=NULL" if never_ran else "")
+                      + " WHERE provider=? AND handle=? AND ended IS NULL", (self.hub.now(), why, provider, str(handle)))
+
+    def live_machines(self, c) -> list:
+        return c.execute("SELECT * FROM cloud_machines WHERE ended IS NULL ORDER BY id").fetchall()
 
     def held(self, c, me: dict, eid: str):
         r = self.row(c, eid)
@@ -2132,6 +2231,9 @@ class Experiments:
     def finish(self, me: dict, eid: str, body: FinishIn) -> dict:
         hub = self.hub
         with hub.store.tx() as c:
+            again = self.reported(c, me, eid)
+            if again:                                    # sent again after a lost answer: the same answer, nothing twice
+                return self.out(again)
             r = self.held(c, me, eid)
         with hub.store.ro() as c:
             may = hub.files_ok(c, me["handle"])          # its person can stop a runner adding files to labs
@@ -2142,6 +2244,9 @@ class Experiments:
             except Exception:
                 pass
         with hub.store.tx() as c:
+            again = self.reported(c, me, eid)
+            if again:                                    # two copies of one finish at once: the first one counts
+                return self.out(again)
             r = self.held(c, me, eid)
             now = hub.now()
             took = clock(now - (r["started"] or now))
@@ -2191,6 +2296,8 @@ class Experiments:
         """Approved -> running, atomically: False when it was stopped (or started) first, and then it doesn't run. It
         starts only as the approval the caller read: on the cloud, on the same person's account (`payer`, None for the
         head's), so a run taken out of a member's cloud and approved elsewhere never starts on their account."""
+        if self.draining():                           # the hub is stopping for a deploy: the next process starts it
+            return False
         with self.hub.store.tx() as c:
             now = self.hub.now()
             r = c.execute("SELECT thread FROM experiments WHERE id=?", (eid,)).fetchone()

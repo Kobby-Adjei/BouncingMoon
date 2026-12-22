@@ -355,8 +355,19 @@ RELAY_DATA=./relay-data uvicorn relay.hub:app --host 0.0.0.0 --port 8787
 ```
 
 On Railway: root directory `/relay` (built from `relay/Dockerfile`), a volume at `/data`, one replica,
-deploys check `/health/live` and go from `master`. `/health` is for monitors: it answers 503
-when less than 5% of the disk is free. New files are refused below 15% free.
+deploys check `/health/ready` and go from `master`. `/health/live` says the process answers; `/health/ready` also
+says the database is migrated and the runs the last process left are reconciled, and answers 503 while the hub stops.
+`/health` is for monitors: it answers 503 when less than 5% of the disk is free. New files are refused below 15% free.
+
+**Deploys and running experiments.** A volume can't be mounted by two deployments, so each deploy has a short gap
+with no hub. Nothing running is lost in it. On SIGTERM the hub starts no new run or cloud machine (approved runs wait,
+approved), lets machines being made or started get recorded (up to 10 s), flushes run output, and exits; railway.json's
+`drainingSeconds` gives it 30 s before SIGKILL. Every cloud machine is recorded the moment it exists (`cloud_machines`).
+The new process reaches each recorded run's machine again and goes on, collects a run that finished during the gap,
+starts afresh one whose code never started, and ends any machine nothing uses. A machine that doesn't answer is tried
+again for about three minutes before its run ends, with the reason. A run on a person's own computer gets its full
+`LOST_AFTER` from when the hub came back, and a finish sent twice is answered the same both times. The web app retries
+reads for about 30 s, saying "Reconnecting…".
 
 **Backups, no paid plan needed.** Every night the hub writes a copy of its database to `/data/backups`
 and keeps the last 7. That undoes a bad deploy or a damaged database. The owner can also press
