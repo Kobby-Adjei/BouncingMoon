@@ -35,7 +35,7 @@ from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from . import files as files_mod
-from . import hfjobs, lambdacloud
+from . import hfjobs, lambdacloud, modelcache
 from .autopilot import runs_code
 from .remote import RemoteError
 
@@ -218,6 +218,23 @@ def remove_path(box, rel: str) -> None:
         box.remove_tree(rel)
 
 
+def box_said(box, text: str) -> None:
+    """A word for the run's notes about how its models went in (the model cache), until the notes are written."""
+    try:
+        had = getattr(box, "cache_said", "") or ""
+        box.cache_said = had if text in had else f"{had} {text}".strip()    # one model's word doesn't hide another's
+    except AttributeError:
+        pass
+
+
+def said_of(box) -> str:
+    """That word, once."""
+    text = getattr(box, "cache_said", "") or ""
+    if text:
+        box.cache_said = ""
+    return text
+
+
 def file_sha256(path: str) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -239,8 +256,9 @@ class ModalBox:
     allowlist). `env`: variables for the run's code only (the run's model token and the hub's proxy address)."""
     def __init__(self, token: str, network: bool = False, seconds: int = TASK_SECONDS, packages: tuple = (), gpu: Optional[str] = None,
                  env: Optional[dict] = None, hosts: Optional[list] = None, cpus: Optional[int] = None, memory_gb: Optional[int] = None,
-                 image_id: Optional[str] = None):
-        """image_id: the exact image an earlier run had (Run again), instead of building one from the recipe."""
+                 image_id: Optional[str] = None, models_volume: Optional[str] = None):
+        """image_id: the exact image an earlier run had (Run again), instead of building one from the recipe.
+        models_volume: the notebook's model cache (modelcache.volume_name), mounted read-only; none, no cache."""
         import modal
         tid, secret = token.split(":", 1)
         self.token = token                        # only to take it out of Modal's error words (scrub)
@@ -258,15 +276,45 @@ class ModalBox:
         self.image = image
         net = ({"block_network": False} if network else {"block_network": False, "outbound_domain_allowlist": list(hosts)}
                if hosts else {"block_network": True})
+        # the account's model cache (modelcache.py), mounted read-only: the run's code can read it, never write to it.
+        # Out of reach, the machine starts without it and models are copied in as before
+        self.cache, self.cache_note, mounts, vol = None, "", {}, None
+        try:
+            if models_volume:
+                vol = modal.Volume.from_name(models_volume, create_if_missing=True, client=self.client)
+                vol.hydrate()
+                mounts = {modelcache.MOUNT: vol.with_mount_options(read_only=True)}
+        except Exception as e:
+            print(f"[relay] model cache unreachable: {type(e).__name__}", flush=True)
+            self.cache_note = "The model cache couldn't be reached, so the models were copied in from the hub."
+
+        def make(volumes: dict):
+            return modal.Sandbox.create(app=app, image=image, timeout=seconds + 120, workdir="/work", cpu=cpus or SPEC["cpus"],
+                                        memory=(memory_gb or SPEC["memory_gb"]) * 1024, client=self.client, **net,
+                                        **({"gpu": gpu} if gpu else {}), **({"volumes": volumes} if volumes else {}))
         try:                                      # an image looked up by id may only be found missing here, when it's used
-            self.sb = modal.Sandbox.create(app=app, image=image, timeout=seconds + 120, workdir="/work", cpu=cpus or SPEC["cpus"],
-                                           memory=(memory_gb or SPEC["memory_gb"]) * 1024, client=self.client, **net,
-                                           **({"gpu": gpu} if gpu else {}))
-            self.sb.filesystem.make_directory("/work/out")
+            try:
+                self.sb = None
+                self.sb = make(mounts)
+                self.sb.filesystem.make_directory("/work/out")
+            except Exception as e:                # the Volume itself, gone or refused: the machine is made without it
+                if not mounts or "volume" not in str(e).lower():
+                    raise
+                print(f"[relay] model cache not mounted: {type(e).__name__}", flush=True)
+                if self.sb is not None:           # made, then failed at its mount: ended, never billed on
+                    try:
+                        self.sb.terminate()
+                    except Exception:
+                        pass
+                mounts, self.cache_note = {}, "The model cache couldn't be mounted, so the models were copied in from the hub."
+                self.sb = make({})
+                self.sb.filesystem.make_directory("/work/out")
         except modal.exception.NotFoundError:
             if image_id:
                 raise ImageGone(GONE_WORDS) from None
             raise
+        if mounts:
+            self.cache = modelcache.Cache(vol, self.sb, DATA_DIR)
 
     def tool(self, name: str, text: str) -> None:
         """A helper module beside the code (bm.py), importable from it."""
@@ -295,6 +343,7 @@ class ModalBox:
         self = cls.__new__(cls)
         tid, secret = token.split(":", 1)
         self.token, self.env = token, {}
+        self.cache, self.cache_note = None, ""    # its mount was set when it was made; nothing is staged into it again
         self.client = modal.Client.from_credentials(tid, secret)
         self.sb = modal.Sandbox.from_id(box_id, client=self.client)
         if self.sb.poll() is not None:
@@ -691,6 +740,11 @@ class Cloud:
             c.execute("CREATE TRIGGER IF NOT EXISTS code_run_boxes_delete AFTER DELETE ON code_runs "
                       "BEGIN DELETE FROM code_run_boxes WHERE run = OLD.id; END")
 
+    def cache_of(self, lab_id: str) -> dict:
+        """The notebook's model cache, for a Modal machine (others take no such argument, and copy as before)."""
+        ok = isinstance(self.Box, type) and issubclass(self.Box, ModalBox)
+        return {"models_volume": modelcache.volume_name(lab_id)} if ok else {}
+
     # ------------------------------------------------------------ the key
     def has_key(self, person: str) -> bool:
         return bool(self.token(person))
@@ -902,16 +956,21 @@ class Cloud:
                 state.setdefault("removed", []).append({"name": f"models/{folder}", "cell": cell})
                 state["model_bytes"] = used
                 held.pop(folder, None)
-            copied, complete, down = 0, True, False
+            copied, complete, down, wanted = 0, True, False, []
             for mid, path, artifact, fsize, sha in mdl["files"]:
                 if not safe_path(path) or not sha:
                     complete = False
                     continue
-                rel = f"models/{folder}/{path}"
-                try:                                  # weights kept on Hugging Face: streamed, checked, then put in
-                    with self.hub.files.local(artifact) as blob:
-                        put_path(box, rel, blob)
-                except Exception as e:
+                wanted.append((mid, f"models/{folder}/{path}", artifact, fsize, sha))
+            # from the account's model cache when the machine has it (each file uploaded once, ever); else, and for any
+            # file it can't give, as before: weights kept on Hugging Face streamed, checked, then put in
+            errors, said = modelcache.bring(box, self.hub.files, [(rel, a, sha) for _, rel, a, _, sha in wanted], put_path,
+                                            remove_path, log=lambda t: print(t, flush=True))
+            if said:
+                box_said(box, said)
+            for mid, rel, artifact, fsize, sha in wanted:
+                e = errors.get(rel)
+                if e is not None:
                     down = down or bool(getattr(e, "down", False))
                     print(f"[relay] couldn't copy {rel} into a cloud machine: {type(e).__name__}: {str(e)[:160]}", flush=True)
                     complete = False
@@ -925,13 +984,13 @@ class Cloud:
                                       + ": the next cell that names it tries again)")
         return out
 
-    def staged_note(self, staged: list, short=(), left: str = "") -> str:
+    def staged_note(self, staged: list, short=(), left: str = "", said: str = "") -> str:
         names = [x["name"] if isinstance(x, dict) else x for x in staged if not (isinstance(x, dict) and x.get("model"))]
         models = sorted({x["name"].split("/")[1] for x in staged if isinstance(x, dict) and x.get("model")})
         return ((f"The lab's files are in data/: {', '.join(names[:12])}" + (f" and {len(names) - 12} more" if len(names) > 12 else "")
                  + ". Read them from there (e.g. pandas.read_csv('data/<name>')).\n") if names else "") + (
                 f"Models in data/models/: {', '.join(models)} (e.g. from_pretrained('data/models/{models[0]}')).\n" if models else "") + (
-                f"Not in data/models/: {'; '.join(short)}.\n" if short else "") + (left + "\n" if left else "")
+                f"Not in data/models/: {'; '.join(short)}.\n" if short else "") + (left + "\n" if left else "") + (said + "\n" if said else "")
 
     # ------------------------------------------------------------ run_code, for agents BouncingMoon runs
     def used(self, c, task: int) -> float:
@@ -1053,7 +1112,8 @@ class Cloud:
                 fresh = None
                 try:
                     size = spec_of(lab)
-                    fresh = self.Box(token, network=False, packages=packages, cpus=size["cpus"], memory_gb=size["memory_gb"])
+                    fresh = self.Box(token, network=False, packages=packages, cpus=size["cpus"], memory_gb=size["memory_gb"],
+                                     **self.cache_of(lab["id"]))
                     state: dict = {}
                     staged = self.stage(fresh, lab, code=code, state=state, who=me)
                     frozen = fresh.run(FREEZE, 120)
@@ -1134,8 +1194,8 @@ class Cloud:
         out = (r["stdout"] or "")[-OUTPUT_CHARS:]
         err = (r["stderr"] or "")[-4000:]
         return ((f"Packages apply to a task's first cell, when its machine is built; this one already runs without {', '.join(packages)}.\n" if late else "")
-                + (self.staged_note(staged or [], short, (self.manifests.get(task) or {}).get("left", "") if staged is not None else "")
-                   if staged or short else "")
+                + (self.staged_note(staged or [], short, (self.manifests.get(task) or {}).get("left", "") if staged is not None else "",
+                                    said_of(box)) if staged or short else "")
                 + (f"Evidence {ev} (this run's output, to cite in claims of kind run).\n" if ev else "")
                 + f"Run code_run:{cur.lastrowid} (a checker opens it by that id). Exit code {r['exit_code']} after {took} s."
                 + (f"\nOutput:\n{out}" if out.strip() else "\n(no output)")
@@ -1251,7 +1311,7 @@ class Cloud:
             size = m.get("spec") or {}                     # the same machine it had
             try:                                           # the very image it ran on, else one built from the recipe
                 box = self.Box(token, network=False, packages=pinned, cpus=size.get("cpus"), memory_gb=size.get("memory_gb"),
-                               **({"image_id": image} if image else {}))
+                               **({"image_id": image} if image else {}), **self.cache_of(r["lab"]))
             except ImageGone:
                 machine = "gone"                           # nothing ran: the person chooses a rebuilt machine, or not
                 raise
@@ -1279,19 +1339,30 @@ class Cloud:
                 for x in removed:
                     if x.get("cell", 0) == i:
                         remove_path(box, x["name"])
-                for f in files:
-                    if f.get("cell", 0) != i:
+                def refused(f, e):                   # a model file kept on Hugging Face that didn't come, or wasn't the same
+                    return SandboxError(f"{f['name']} couldn't go in: " + ("Hugging Face didn't answer. Run it again in a few minutes."
+                                                                          if getattr(e, "down", False) else str(e)))
+                here = [f for f in files if f.get("cell", 0) == i]
+                for f in here:
+                    if f.get("model"):
                         continue
                     try:
                         with hub.files.local(hub.files.row(f["media"])["artifact"]) as path:
-                            if f.get("model"):
-                                put_path(box, f["name"], path)
-                            else:
-                                with open(path, "rb") as fh:
-                                    box.put(f["name"], fh.read())
-                    except RemoteError as e:         # a model file kept on Hugging Face that didn't come, or wasn't the same
-                        raise SandboxError(f"{f['name']} couldn't go in: " + ("Hugging Face didn't answer. Run it again in a few minutes."
-                                                                             if getattr(e, "down", False) else str(e))) from None
+                            with open(path, "rb") as fh:
+                                box.put(f["name"], fh.read())
+                    except RemoteError as e:
+                        raise refused(f, e) from None
+                models_here = [f for f in here if f.get("model")]
+                if models_here:                      # by their hash: from the model cache when the machine has it
+                    errors, _ = modelcache.bring(box, hub.files, [(f["name"], hub.files.row(f["media"])["artifact"], f["sha256"])
+                                                                  for f in models_here], put_path, remove_path,
+                                                   log=lambda t: print(t, flush=True))
+                    for f in models_here:
+                        e = errors.get(f["name"])
+                        if isinstance(e, RemoteError):
+                            raise refused(f, e) from None
+                        if e is not None:
+                            raise e
                 result = box.run(code, CALL_SECONDS)
                 if result["exit_code"] == -1:         # the machine failed under a cell (even if it did the first time too):
                     raise SandboxError(f"Cell {i + 1} of {len(cells)} didn't finish: "      # the replay didn't happen
@@ -1587,7 +1658,7 @@ class Cloud:
                 attempt = uuid.uuid4().hex[:12]       # this process's try: only it may start the code (code_may_start)
                 ex.set_spec(eid, {"setup": True, "attempt": attempt, **carry})     # its machine is being made: a restart starts it afresh
                 box = self.Box(token, network=network, seconds=x["minutes"] * 60, packages=extra, gpu=gpu, cpus=size["cpus"],
-                               memory_gb=size["memory_gb"], **calls)
+                               memory_gb=size["memory_gb"], **calls, **self.cache_of(lab["id"]))
                 setup = {"cpus": size["cpus"], "memory_gb": size["memory_gb"], "gpu": gpu, **note, "setup": True, "attempt": attempt, **carry}
                 try:                                  # the machine, before its code starts: a restart ends it and starts again
                     setup["setup_box"] = box.box_id()
@@ -1606,7 +1677,7 @@ class Cloud:
             st: dict = {}
             staged = self.stage(box, lab, tuple(json.loads(x["inputs"] or "[]")), code=x["code"], state=st, who=x["proposed_by"])
             ex.set_staged(eid, [f"{f['name']}:{f['sha256']}" for f in staged])     # what a run again has to match
-            ex.cloud_log(eid, self.staged_note(staged, st.get("short") or (), st.get("left") or ""))
+            ex.cloud_log(eid, self.staged_note(staged, st.get("short") or (), st.get("left") or "", said_of(box)))
             if ipy:
                 ex.cloud_log(eid, "Every cell runs through IPython first, as in Jupyter, because this notebook uses what only "
                                   "IPython runs (! or % lines, display, or await outside a function).\n")
