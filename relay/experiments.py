@@ -65,7 +65,7 @@ CLOUD_HAS = ("numpy", "pandas", "scipy", "matplotlib", "seaborn", "sklearn", "st
              "imageio", "imageio_ffmpeg", "mpl_toolkits", "dateutil", "pytz", "tzdata", "six", "packaging", "joblib", "threadpoolctl",
              "patsy", "numba", "llvmlite", "audioread", "soxr", "lazy_loader", "pooch", "requests", "urllib3", "certifi",
              "charset_normalizer", "idna", "platformdirs", "msgpack", "decorator", "cffi", "pycparser", "kiwisolver", "cycler",
-             "pyparsing", "fontTools", "contourpy", "typing_extensions", "pkg_resources", "setuptools", "pip", "wheel")
+             "pyparsing", "fontTools", "contourpy", "typing_extensions", "pkg_resources", "setuptools", "pip", "wheel", "pyarrow")
 TORCH_HAS = ("torch", "filelock", "sympy", "mpmath", "networkx", "jinja2", "markupsafe", "fsspec", "triton", "typing_extensions")
 IMAGE_HAS = {"pytorch-gpu": TORCH_HAS + ("torchvision", "torchaudio", "numpy", "PIL", "yaml", "requests", "tqdm")}
 

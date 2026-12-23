@@ -62,7 +62,10 @@ OUTPUT_CHARS = 12_000              # what an agent reads back from one call
 LOG_EVERY = 1.0                    # a cloud run's live output is written to its log at most this often (seconds)
 PACKAGES = ("numpy", "pandas", "scipy", "matplotlib", "seaborn", "scikit-learn", "statsmodels",
             # audio, images and video: read, cut, measure and write them (ffmpeg itself is in the image too)
-            "librosa", "soundfile", "pillow", "opencv-python-headless", "imageio", "imageio-ffmpeg")
+            "librosa", "soundfile", "pillow", "opencv-python-headless", "imageio", "imageio-ffmpeg",
+            # parquet, the format Hugging Face datasets come in: pandas reads it only through pyarrow, and code that calls
+            # pd.read_parquet never imports it, so nothing could warn (Dec 22: a GPU run stopped at its parquet file)
+            "pyarrow")
 SYSTEM_PACKAGES = ("ffmpeg", "libsndfile1")
 EXTRA_MAX = 20                     # extra pip packages a task's cloud machine may ask for
 SPEC = {"cpus": 2, "memory_gb": 4, "packages": list(PACKAGES)}
