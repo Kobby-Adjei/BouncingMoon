@@ -124,6 +124,7 @@ def test_a_number_points_at_the_run_that_printed_it(lab):
 
 def test_a_check_holds_only_on_sources_the_checker_opened(lab, monkeypatch):
     c, app, kobby = lab
+    app.state.hosted.start_workers = False     # the test plays both agents: a hosted worker taking the check first marked it stuck
     web(monkeypatch)
     labx = setup(c, kobby)
     assert c.post("/hosted/keys", headers=H(kobby), json={"provider": "openai", "key": "sk-openai-test-123"}).json()["saved"]
@@ -131,7 +132,7 @@ def test_a_check_holds_only_on_sources_the_checker_opened(lab, monkeypatch):
     c.post(f"/labs/{labx['id']}/members", headers=H(kobby), json={"handle": "gpt", "role": "fact-checker"})
     lid, lab_row = labx["id"], {"id": labx["id"], "thread": labx["thread"], "head": "kobby"}
     hosted, tasks = app.state.hosted, app.state.tasks
-    with app.state.store.tx() as cx:            # given directly, so nothing runs by itself: the test plays both agents
+    with app.state.store.tx() as cx:            # the test plays both agents (hosted workers are off above)
         n = tasks.give(cx, "kobby", lid, "claude", "Find it.")["task"]["id"]
     eid = ev_of(hosted.call("claude", lab_row, "fetch_url", {"url": "https://doi.org/10.1000/len.2024"}, n))
     tasks.finish("claude", n, "No gain at 3B.", [], claims=[{"text": "No gain at 3B", "evidence": eid, "quote": "did not improve accuracy on long documents at 3B: the gain was 0.3 points"}])
