@@ -468,7 +468,7 @@ def test_helpers_say_their_release_and_one_behind_is_named(tmp_path):
 
 def test_the_helper_reports_its_release():
     from relay import cli
-    assert cli.HELPER_RELEASE == 17 and '"release": HELPER_RELEASE}' in open(cli.__file__).read()
+    assert cli.HELPER_RELEASE == 18 and '"release": HELPER_RELEASE}' in open(cli.__file__).read()
 
 
 def test_a_plan_default_model_says_nothing_on_the_cell():

@@ -177,7 +177,7 @@ def connect_app(app: str, url: str, handle: str, token: str) -> str:
 # still cannot put code on anyone's computer. Each release has a number that only goes up, so an old
 # signed version with a known bug cannot be pushed back either. Bump HELPER_RELEASE whenever this
 # file changes, then sign it (`release sign`) and commit cli.sig.json next to it.
-HELPER_RELEASE = 17
+HELPER_RELEASE = 18
 RELEASE_KEYS: tuple = (     # Ed25519 public keys (hex) whose signature a new helper must carry
     "bfe767af03a2b83e89160bccebbea800ae836d55c62dac42e1c571eedc5c9708",   # the owner's release key (Nov 2026)
 )
@@ -481,6 +481,10 @@ def listen(hub: "Hub", run: Optional[str] = None, once: bool = False, log=print,
         next_update = time.time() if app and auto_update_on(me) else float("inf")
         next_health = time.time() + HEALTH_EVERY if app else float("inf")   # and that its app still works
         while True:
+            if app == "claude-code" and full_on(me, hub.url) != FULL.get(app):
+                # `helper full on` (or off) shows in the owner's Agents sheet within one poll, not at the next check
+                FULL[app] = full_on(me, hub.url)
+                _report(hub, app, None)
             if time.time() >= next_health:
                 next_health = time.time() + HEALTH_EVERY
                 if app == "claude-code":
@@ -556,7 +560,10 @@ def listen(hub: "Hub", run: Optional[str] = None, once: bool = False, log=print,
                     # the cursor moves on only once the last batch's app has started: a helper stopped before that
                     # wakes for these again (finished tasks aren't open any more, so only what's left)
                     start = os.path.getsize(logfile) if logfile and os.path.exists(logfile) else 0
+                    began = time.time()
                     code = _wake(run, app, hub, me, env, out, timeout, log, batch, keep if i == len(batches) - 1 else (lambda: None))
+                    if full_here and lab:
+                        send_subagents(hub, me, lab, batch, began, env, log)
                     if code != 0:
                         break
                 if code == SWITCHED:
@@ -855,6 +862,63 @@ def _kill_tree(p) -> None:
     except OSError:
         p.kill()
     p.wait()
+
+
+SUBAGENTS_MAX = 50           # subagent records sent after one wake
+
+
+def claude_projects_dir(env: Optional[dict] = None) -> str:
+    """Where Claude Code keeps its sessions: CLAUDE_CONFIG_DIR's projects folder, else ~/.claude/projects."""
+    env = os.environ if env is None else env
+    return os.path.join(env.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude"), "projects")
+
+
+def subagents_since(ws: str, since: float, env: Optional[dict] = None) -> list:
+    """The subagents Claude Code started in folder `ws` from `since` on, from the record it keeps of each
+    (projects/<folder with every other character a dash>/<session>/subagents/agent-*.meta.json). That record is kept
+    even with --no-session-persistence (checked with 2.1.329), and it is the app's own: what the agent says it did isn't
+    asked. Each: {id, what, model, finished, at}, oldest first."""
+    out = []
+    for folder in dict.fromkeys([ws, os.path.realpath(ws)]):
+        proj = os.path.join(claude_projects_dir(env), re.sub(r"[^A-Za-z0-9]", "-", folder))
+        for f in glob.glob(os.path.join(glob.escape(proj), "*", "subagents", "agent-*.meta.json")):
+            try:
+                at = os.path.getmtime(f)
+                if at < since - 1:
+                    continue
+                m = _read_json(f)
+            except OSError:
+                continue
+            if not m:                                    # unreadable or empty: not a record of one
+                continue
+            sid = str(m.get("toolUseId") or os.path.basename(f)[:-len(".meta.json")])[:64]
+            what = re.sub(r"\s+", " ", str(m.get("description") or "")).strip()[:200]
+            model = m.get("model") if isinstance(m.get("model"), str) else None
+            out.append({"id": sid, "what": what or "(no description)", "model": (model or "")[:80] or None,
+                        "finished": m.get("finished") is True, "at": at})
+    seen, uniq = set(), []
+    for x in sorted(out, key=lambda x: x["at"]):
+        if x["id"] not in seen:
+            seen.add(x["id"])
+            uniq.append(x)
+    return uniq[:SUBAGENTS_MAX]
+
+
+def send_subagents(hub, me: str, lab: str, batch: list, since: float, env: Optional[dict], log) -> None:
+    """After a full wake: tell the hub which subagents it started, so the notebook shows them on the task they worked
+    for. Older hubs don't know this call; that's fine."""
+    try:
+        subs = subagents_since(full_workspace(me, lab), since, env)
+    except (BouncingMoonError, OSError):
+        return
+    if not subs:
+        return
+    log(f"the agent started {len(subs)} subagent{'s' if len(subs) != 1 else ''}: " + "; ".join(x["what"] for x in subs)[:300])
+    try:
+        hub.put("/agents/me/subagents", {"lab": lab, "tasks": [t["id"] for t in batch], "since": since, "now": time.time(),
+                                         "subagents": subs})   # `now`: the hub reads `since` against its own clock
+    except BouncingMoonError:
+        pass
 
 
 def _nap(seconds: float, hub, app) -> None:

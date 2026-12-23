@@ -472,6 +472,26 @@ class ListenerIn(BaseModel):
     full: Optional[bool] = None         # release 15 on, Claude Code: its owner allowed Full Claude Code on that computer
 
 
+class SubagentIn(BaseModel):
+    id: str = Field(min_length=1, max_length=64)        # Claude Code's id for the call that started it
+    what: str = Field(min_length=1, max_length=200)     # its description, as the agent gave it
+    model: Optional[str] = Field(default=None, max_length=80)
+    finished: bool = False
+    at: Optional[float] = None                           # when its record last changed (the helper's clock)
+
+
+class SubagentsIn(BaseModel):
+    lab: str = Field(max_length=64)
+    tasks: list[int] = Field(max_length=50)             # the wake's tasks
+    since: float = Field(allow_inf_nan=False)            # when the wake began (the helper's clock)
+    now: Optional[float] = Field(default=None, allow_inf_nan=False)   # the helper's clock as it sent this
+    subagents: list[SubagentIn] = Field(max_length=50)
+
+
+SUBAGENTS_KEPT = 50          # subagents kept on one task, newest last
+SUBAGENTS_WAKE_MAX = 2 * 3600   # a wake is at most this long (a full wake: an hour, cli.FULL_TIMEOUT), with room
+
+
 class TeamMemberIn(BaseModel):
     handle: str = Field(max_length=64)
     role: str = Field(max_length=32)
@@ -1835,6 +1855,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                       " listener_woke=COALESCE(?, listener_woke), listener_machine=COALESCE(?, listener_machine),"
                       " listener_release=COALESCE(?, listener_release) WHERE handle=?",
                       (body.app, now, woke, providers.machine_name(body.machine), body.release, me["handle"]))
+            full_was = c.execute("SELECT listener_full FROM agents WHERE handle=?", (me["handle"],)).fetchone()[0] if body.full is not None else None
             if body.full is not None:
                 c.execute("UPDATE agents SET listener_full=? WHERE handle=?", (int(body.full), me["handle"]))
             if body.health is not None and not providers.stale_health(was, body.health.ok, body.health.reason, now):
@@ -1842,9 +1863,51 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                           (int(body.health.ok), None if body.health.ok else (body.health.reason or "unknown"), me["handle"]))
             now_ = c.execute("SELECT listener_ok, listener_why FROM agents WHERE handle=?", (me["handle"],)).fetchone()
             back = not (was and was["listener_seen"] and now - was["listener_seen"] < 150)
-            if back or (was and (was["listener_ok"], was["listener_why"]) != (now_["listener_ok"], now_["listener_why"])):
-                store.news(person_of(c, me["handle"]))       # back on, or its app changed: its person's open app looks again
+            full_moved = body.full is not None and (full_was is None or bool(full_was) != body.full)
+            if back or full_moved or (was and (was["listener_ok"], was["listener_why"]) != (now_["listener_ok"], now_["listener_why"])):
+                store.news(person_of(c, me["handle"]))       # back on, its app changed, or Full Claude Code turned on or off: its person's open app looks again
             return listener_out(c.execute("SELECT * FROM agents WHERE handle=?", (me["handle"],)).fetchone())
+
+    @app.put("/agents/me/subagents")
+    def set_subagents(body: SubagentsIn, me: dict = Depends(auth)):
+        """The helper says which subagents a Full Claude Code wake started (helper release 18 on), read from Claude
+        Code's own record of each. They go on the wake's tasks that the agent worked on during it (touched since it
+        began), else on its first task: the record doesn't say which task each was for. Only the agent's own tasks."""
+        need_agent(me)
+        ids = list(dict.fromkeys(body.tasks))
+        if not ids or not body.subagents:
+            return {"tasks": [], "subagents": 0}
+        with store.tx() as c:
+            rows = c.execute(f"SELECT id, touched, finished, subagents FROM lab_tasks WHERE owner=? AND lab=? AND id IN ({','.join('?' * len(ids))})",
+                             (me["handle"], body.lab, *ids)).fetchall()
+            if not rows:
+                raise HTTPException(404, "none of these tasks is yours in that notebook")
+            order = {n: i for i, n in enumerate(ids)}
+            rows = sorted(rows, key=lambda r: order[r["id"]])
+            # when the wake began, on the hub's clock: the helper's clock may be off, but how long ago the wake began
+            # is the same on both (helper releases that don't send `now`: their `since` as it is, no later than now)
+            hub_now = _now()
+            ago = (body.now - body.since) if body.now is not None else (hub_now - body.since)
+            since = hub_now - min(max(ago, 0.0), SUBAGENTS_WAKE_MAX)
+            worked = [r for r in rows if max(r["touched"] or 0, r["finished"] or 0) >= since - 1] or rows[:1]
+            new = [{"id": x.id, "what": " ".join(x.what.split()) or "(no description)", "model": x.model, "finished": x.finished}
+                   for x in body.subagents]
+            for r in worked:
+                try:
+                    had = json.loads(r["subagents"] or "[]")
+                except ValueError:
+                    had = []
+                had = [x for x in had if isinstance(x, dict)] if isinstance(had, list) else []
+                by = {x.get("id"): x for x in had}
+                for x in new:
+                    by[x["id"]] = {**by.get(x["id"], {}), **x}
+                kept = list(by.values())[-SUBAGENTS_KEPT:]
+                c.execute("UPDATE lab_tasks SET subagents=? WHERE id=?", (json.dumps(kept), r["id"]))
+            lab = c.execute("SELECT thread FROM labs WHERE id=?", (body.lab,)).fetchone()
+            if lab:
+                lab_changed(c, lab["thread"])            # everyone with the notebook open sees the line, not only its person
+            store.news(person_of(c, me["handle"]))
+        return {"tasks": [r["id"] for r in worked], "subagents": len(new)}
 
     @app.put("/agents/me/caps")
     def set_caps(body: CapsIn, me: dict = Depends(auth)):
