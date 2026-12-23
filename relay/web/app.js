@@ -10618,6 +10618,12 @@ async function runtimeSheet() {
     const sshMore = () => head && sshq && sshq.server ? ib(IC.more, "More", { "data-k": "ssh-more", "aria-haspopup": "menu",
       onclick: (e) => menu(e.currentTarget, [{ label: "Remove server…", icon: "trash", danger: true, run: removeServer }]) }) : null;
     const sshDetail = () => {
+      if (!head) {                        // a member: where runs go, in one line (the server's address and setup are the head's)
+        if (!on_("ssh")) return null;
+        const g = now.runtime && now.runtime.cloud ? now.runtime.gpu : null;
+        return h("div", { class: "rtdetail stack", "data-k": "ssh-detail" }, h("h3", { class: "rtname" }, IC.computer(), "Your own server"),
+          h("p", { class: "hint", "data-k": "ssh-member", text: `Runs go to ${nm(now.head)}'s server${g ? `: ${g}` : ""}.` }));
+      }
       const q = sshq || {}, s = q.server || {};
       const user = input({ value: s.user || "", placeholder: "ubuntu", maxlength: "32", "data-k": "ssh-user", disabled: !head, autocapitalize: "off" });
       const host = input({ value: s.host || "", placeholder: "gpu.example.org", maxlength: "253", "data-k": "ssh-host", disabled: !head, autocapitalize: "off" });
@@ -10640,7 +10646,8 @@ async function runtimeSheet() {
         h("p", { class: "hint", text: "A computer you reach over SSH. Approved runs start there by themselves, one at a time, in Docker with no internet unless a run is approved with it." }),
         sshRemoved ? h("div", { class: "stack tight", "data-k": "ssh-removed" },
           h("p", { class: "hint", text: `Removed ${sshRemoved.user}@${sshRemoved.host}. To lock BouncingMoon's key out of it too, delete this line from ~/.ssh/authorized_keys there:` }),
-          copyBlock(sshRemoved.entry, "Copy line")) : null,
+          copyBlock(sshRemoved.entry, "Copy line"),
+          sshRemoved.notice ? h("p", { class: "warn", "data-k": "ssh-removed-notice", text: sshRemoved.notice }) : null) : null,
         h("div", { class: "sshaddr" }, field("User", user), field("Address", host), field("Port", port)),
         ...(() => { const let_ = [h("p", { class: "hint", text: "Sign in to the server as that user and paste this line once." }),
           q.paste ? h("div", { "data-k": "ssh-paste" }, copyBlock(q.paste, "Copy line")) : null];

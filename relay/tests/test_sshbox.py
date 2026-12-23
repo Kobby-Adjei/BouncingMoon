@@ -60,6 +60,9 @@ srv = cfg["servers"].get(alias)
 if not srv or srv.get("down") or dest != srv["ip"]:
     print(f"ssh: connect to host {dest} port {port}: Operation timed out", file=sys.stderr)
     sys.exit(255)
+if srv.get("refused"):
+    print(f"ssh: connect to host {dest} port {port}: Connection refused", file=sys.stderr)
+    sys.exit(255)
 entry = alias
 kh = opts["UserKnownHostsFile"]
 known = [x.split() for x in open(kh).read().splitlines() if x.strip()]
@@ -330,6 +333,8 @@ def test_an_unreachable_server_is_said_plainly_and_the_run_fails_there(own):
 def test_an_approved_run_starts_there_by_itself_comes_back_and_is_ended_there(own, capfd):
     c, app, kobby, labx, fake = own
     ready(c, kobby, fake, labx)
+    with app.state.store.tx() as cx:                                                 # what Check reads from /proc/meminfo on Linux
+        cx.execute("UPDATE ssh_servers SET facts=json_set(facts, '$.mem_mb', 16000) WHERE owner='kobby'")
     code = ("import os\nos.makedirs('out', exist_ok=True)\nopen('out/result.txt', 'w').write('hello from my server')\n"
             "print('METRIC name=ece value=0.5 seed=0 arm=x')\n")
     e = ended(c, kobby, propose(c, kobby, labx, code, preset="pytorch-gpu")["id"])
@@ -346,6 +351,11 @@ def test_an_approved_run_starts_there_by_itself_comes_back_and_is_ended_there(ow
     calls = fake.docker()
     code_run = next(a for a in calls if a[:1] == ["run"] and f"bm-run-{tag}" in a)
     assert code_run[code_run.index("--network") + 1] == "none" and "--gpus" in code_run
+    pkgs_run = next(a for a in calls if a[:1] == ["run"] and f"bm-pkgs-{tag}" in a)
+    for argv in (code_run, pkgs_run):                                               # not root, no capabilities, a memory cap
+        assert argv[argv.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}" and "HOME=/tmp" in argv
+        assert argv[argv.index("--cap-drop") + 1] == "ALL" and argv[argv.index("--security-opt") + 1] == "no-new-privileges"
+        assert argv[argv.index("--memory") + 1] == "14400m"
     assert ["kill", f"bm-run-{tag}", f"bm-pkgs-{tag}"] in calls                   # ended there by name
     assert tag not in fake.runs()                                                   # and its folder is gone
     # the run token went on stdin only: never in ssh's arguments; the private key is in no answer, log or output
@@ -521,12 +531,14 @@ def test_the_watchdog_ends_what_no_live_run_holds_on_the_server_and_leaves_other
 
 
 def test_the_start_script_carries_the_token_on_stdin_and_installs_nothing():
-    s = sshbox.start_script("ab12cd34-7", {"BM_HUB": "https://hub.example", "BM_RUN": "tok-123"})
+    s = sshbox.start_script("ab12cd34-7", {"BM_HUB": "https://hub.example", "BM_RUN": "tok-123", "BM_IMAGE": "img:1"})
     assert "BM_NO_INSTALL=1" in s and "BM_TAG=ab12cd34-7" in s and "export BM_RUN='tok-123'" in s
     assert "/opt/bm" in s and '$HOME/.bm/runs/ab12cd34-7' in s                    # the default stays Lambda's; this run's is set first
     assert "get.docker.com" not in s and "apt-get" not in s
     with pytest.raises(AssertionError):
-        sshbox.start_script("x; rm -rf ~", {})
+        sshbox.start_script("x; rm -rf ~", {"BM_IMAGE": "img"})
+    with pytest.raises(AssertionError):
+        sshbox.start_script("ab12cd34-7", {"BM_IMAGE": "img; rm -rf ~"})        # written in the run's folder for bm_end
     from relay import lambdaboot
     x = lambdaboot.env_of({"BM_HUB": "h", "BM_RUN": "t", "BM_SECONDS": "5", "BM_IMAGE": "img", "BM_TAG": "ab12cd34-7", "BM_NO_INSTALL": "1"})
     assert x["no_install"] and "bm-run-ab12cd34-7" in lambdaboot.run_argv(x, "/w", "/p")
@@ -551,7 +563,7 @@ def test_a_name_that_points_inside_a_network_is_refused_before_ssh_and_a_rebind_
         assert len(fake.calls()) == n                                               # ssh was never called
     fake.dns[HOST] = [fake.cfg["servers"][HOST]["ip"]]
     nowhere = c.put("/cloud/ssh", headers=H(kobby), json={"user": "ubuntu", "host": "nowhere.example.org"})
-    assert nowhere.status_code == 200 and "Couldn't find nowhere.example.org" in c.post("/cloud/ssh/check", headers=H(kobby)).text
+    assert nowhere.status_code == 200 and "Couldn't reach nowhere.example.org on port 22 over SSH" in c.post("/cloud/ssh/check", headers=H(kobby)).text
     c.put("/cloud/ssh", headers=H(kobby), json={"user": "ubuntu", "host": HOST})
     assert c.post("/cloud/ssh/check", headers=H(kobby)).json()["ready"]
     c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"runs_on": ["cloud"], "cloud_spec": {"provider": "ssh"}})
@@ -584,7 +596,7 @@ def test_a_server_is_removed_only_when_no_run_is_on_it_and_the_line_to_delete_is
     assert gone.status_code == 200, gone.text
     got = gone.json()
     assert got["server"] is None and got["fingerprint"] is None and not got["rows"] and not got["ready"]
-    assert got["removed"] == {"host": HOST, "user": "ubuntu", "entry": entry}
+    assert got["removed"] == {"host": HOST, "user": "ubuntu", "entry": entry, "notice": None}
     assert not c.get("/cloud", headers=H(kobby)).json()["has_ssh_server"]
     assert not c.get(f"/labs/{labx['id']}", headers=H(kobby)).json()["runtime"]["ready"]
     assert c.delete("/cloud/ssh", headers=H(kobby)).status_code == 400              # nothing left to remove
@@ -594,3 +606,155 @@ def test_a_server_is_removed_only_when_no_run_is_on_it_and_the_line_to_delete_is
     assert c.get("/cloud/ssh", headers=H(kobby)).json()["entry"] == entry
     c.put("/cloud/ssh", headers=H(kobby), json={"user": "ubuntu", "host": HOST})
     assert c.post("/cloud/ssh/check", headers=H(kobby)).json()["ready"]
+
+
+# ---------------------------------------------------------------- what the review found
+def test_a_run_folder_a_run_left_unremovable_is_cleaned_by_a_throwaway_container(own):
+    c, app, kobby, labx, fake = own
+    ready(c, kobby, fake, labx)
+    remote = sshbox.Remote(app.state.cloud.ssh.server("kobby"), app.state.cloud.ssh.key("kobby"), app.state.cloud.ssh.tmp)
+    tag = f"{app.state.cloud.ssh_watch.hub_id}-77"
+    d = os.path.join(fake.home(), sshbox.RUNS, tag)
+    os.makedirs(os.path.join(d, "work", "stuck"))
+    open(os.path.join(d, "work", "stuck", "f"), "w").write("x")
+    open(os.path.join(d, "image"), "w").write("python:3.12-slim\n")
+    os.chmod(os.path.join(d, "work", "stuck"), 0o500)                # as a root-owned folder is to the login user
+    try:
+        remote.terminate([tag])
+        assert ["run", "--rm", "--network", "none", "-v", f"{d}:/d", "python:3.12-slim", "rm", "-rf", "/d/work", "/d/pkgs"] in fake.docker()
+    finally:
+        os.chmod(os.path.join(d, "work", "stuck"), 0o700)
+    remote.terminate([tag])
+    assert tag not in fake.runs()
+    assert sshbox.facts_of("mem_kb=16384000\n")["mem_mb"] == 16000 and sshbox.facts_of("mem_kb=\n")["mem_mb"] is None
+
+
+def test_a_server_gone_for_good_closes_its_runs_after_a_grace_and_nothing_waits_for_ever(own, monkeypatch):
+    c, app, kobby, labx, fake = own
+    ready(c, kobby, fake, labx)
+    cloud, watch = app.state.cloud, app.state.cloud.ssh_watch
+    server = cloud.ssh.server("kobby")
+    k = sshbox.skey(server)
+    late = watch.begin("kobby", server, None, -1)                   # past its deadline, on a server that's gone
+    watch.release(late)
+    fake.set(down=True)
+    watch.sweep()
+    assert watch.busy(k) and not rows(app)[-1]["ended"]              # tried again next round, for a while
+    # meanwhile a run waits for the server, up to WAIT_MAX, then ends in words
+    monkeypatch.setattr(sshbox, "WAIT_MAX", 1)
+    fake.set(down=False)
+    e = ended(c, kobby, propose(c, kobby, labx, "print(1)")["id"], 30)
+    assert e["status"] == "failed" and "It waited 1 minute for your server and another run was still on it" in e["error"], e
+    # Remove goes ahead when all that's left is past its deadline, and says so
+    gone = c.delete("/cloud/ssh", headers=H(kobby))
+    assert gone.status_code == 200 and "may still be on this server" in gone.json()["removed"]["notice"], gone.text
+    ready(c, kobby, fake, labx)
+    fake.set(down=True)
+    monkeypatch.setattr(sshbox, "SWEEP_GRACE", 0)
+    watch.sweep()
+    r = next(r for r in rows(app) if r["id"] == late)
+    assert r["ended"] and r["why"] == "Couldn't reach the server to end this run: end it there." and not watch.busy(k)
+    # a row whose key is gone closes the same way
+    keyless = watch.begin("nobody", server, None, -1)
+    watch.release(keyless)
+    watch.sweep()
+    assert next(r for r in rows(app) if r["id"] == keyless)["why"] == sshbox.GAVE_UP
+
+
+def test_one_computer_under_two_server_entries_keeps_the_other_ones_live_run(own):
+    c, app, kobby, labx, fake = own
+    ready(c, kobby, fake, labx)
+    cloud, watch = app.state.cloud, app.state.cloud.ssh_watch
+    by_22 = cloud.ssh.server("kobby")
+    by_2222 = {**by_22, "port": 2222}                                # the same computer, another entry (the fake ignores the port)
+    remote = sshbox.Remote(by_22, cloud.ssh.key("kobby"), cloud.ssh.tmp)
+
+    def start(tag):
+        remote.call(f'd="$HOME/{sshbox.RUNS}/{tag}"; mkdir -p "$d"\n'
+                    f'nohup python3 -c \'import os, time; os.setsid(); time.sleep(120)\' </dev/null >/dev/null 2>&1 &\necho $! > "$d/pid"\n')
+        return int(open(os.path.join(fake.home(), sshbox.RUNS, tag, "pid")).read())
+    live = watch.begin("kobby", by_2222, None, 3600)                  # going now, under the other entry
+    old = watch.begin("kobby", by_22, None, 3600)
+    watch.release(old)
+    pid_live, pid_old = start(watch.tag(live)), start(watch.tag(old))
+    assert watch.sweep() == 1
+    assert fake.runs() == [watch.tag(live)]
+    os.kill(pid_live, 0)                                             # still going
+    # and the server can't be changed under a run going on it
+    no = c.put("/cloud/ssh", headers=H(kobby), json={"user": "ubuntu", "host": HOST, "port": 2222})
+    assert no.status_code == 200                                     # the run is on the 2222 entry, not this one
+    no = c.put("/cloud/ssh", headers=H(kobby), json={"user": "ubuntu", "host": HOST, "port": 22})
+    assert no.status_code == 400 and "A run is going on this server. Stop it or let it end, then change the server." in no.text
+    assert c.put("/cloud/ssh", headers=H(kobby), json={"user": "ubuntu", "host": HOST, "port": 2222}).status_code == 200   # the same: fine
+    watch.release(live)
+    watch.sweep()
+    assert not fake.runs()
+    del pid_old
+
+
+def test_a_gpu_run_is_refused_at_approval_on_a_server_with_no_gpu_docker_can_use(own):
+    c, app, kobby, labx, fake = own
+    fake.set(env={"FAKE_GPUS": ""})
+    ready(c, kobby, fake, labx)
+    view = c.get(f"/labs/{labx['id']}", headers=H(kobby)).json()
+    assert view["runtime"]["provider"] == "Your server" and view["runtime"]["gpu"] is None
+    x = c.post("/experiments", headers=H(kobby), json={"thread": labx["thread"], "title": "Needs a GPU", "minutes": 2,
+                                                         "code": "print(1)", "preset": "pytorch-gpu"}).json()
+    no = c.post(f"/experiments/{x['id']}/approve", headers=H(kobby), json={})
+    assert no.status_code == 400 and "This server has no GPU Docker can use." in no.text, no.text
+    with app.state.store.tx() as cx:                                 # GPUs there, but Docker can't reach them: the same
+        cx.execute("UPDATE ssh_servers SET facts=json_set(facts, '$.gpus', json('[\"NVIDIA A10\"]'), '$.gpu_docker', json('false'))")
+    no = c.post(f"/experiments/{x['id']}/approve", headers=H(kobby), json={})
+    assert no.status_code == 400 and "This server has no GPU Docker can use." in no.text, no.text
+    assert c.get(f"/labs/{labx['id']}", headers=H(kobby)).json()["runtime"]["gpu"] is None
+    with app.state.store.ro() as cx:                                 # and agents aren't told to ask for one
+        card = app.state.labs.capabilities(cx, cx.execute("SELECT * FROM labs WHERE id=?", (labx["id"],)).fetchone())
+    assert "the head's own server, over SSH." in card and "Use preset pytorch-gpu" not in card and "No GPU is available now" in card
+    e = ended(c, kobby, propose(c, kobby, labx, "print('cpu is fine')")["id"])
+    assert e["status"] == "done", e["error"]
+
+
+def test_a_member_sees_where_runs_go_in_one_line_not_the_setup_form():
+    src = open(os.path.join(os.path.dirname(__file__), "..", "web", "app.js")).read()
+    part = src[src.index("const sshDetail = () => {"):]
+    part = part[:part.index("const q = sshq || {}")]
+    assert "if (!head)" in part and "Runs go to ${nm(now.head)}'s server${g ? `: ${g}` : \"\"}." in part and "input(" not in part
+
+
+def test_waiting_runs_start_again_in_the_order_they_were_approved(own, monkeypatch):
+    c, app, kobby, labx, fake = own
+    ready(c, kobby, fake, labx)
+    hub, cloud = app.state.experiments.hub, app.state.cloud
+    hub.on_cloud_run = lambda eid: None
+    a, b = propose(c, kobby, labx, "print('a')"), propose(c, kobby, labx, "print('b')")
+    with app.state.store.tx() as cx:                                 # b was approved first
+        cx.execute("UPDATE experiments SET decided=? WHERE id=?", (100.0, b["id"]))
+        cx.execute("UPDATE experiments SET decided=? WHERE id=?", (200.0, a["id"]))
+    order = []
+    monkeypatch.setattr(cloud, "run_experiment", lambda eid: order.append(eid))
+    cloud.restarted()
+    assert [e for e in order if e in (a["id"], b["id"])] == [b["id"], a["id"]]
+
+
+def test_check_is_limited_a_minute_and_every_way_of_not_getting_through_reads_the_same(own):
+    c, app, kobby, labx, fake = own
+    st = c.get("/cloud/ssh", headers=H(kobby)).json()
+    fake.paste(st["paste"])
+    c.put("/cloud/ssh", headers=H(kobby), json={"user": "ubuntu", "host": HOST})
+    said = set()
+    for how in ({"down": True}, {"down": False, "refused": True}):
+        fake.set(**how)
+        r = c.post("/cloud/ssh/check", headers=H(kobby))
+        assert r.status_code == 400
+        said.add(r.json()["detail"].replace(HOST, "X"))
+    fake.set(refused=False)
+    c.put("/cloud/ssh", headers=H(kobby), json={"user": "ubuntu", "host": "nowhere.example.org"})
+    said.add(c.post("/cloud/ssh/check", headers=H(kobby)).json()["detail"].replace("nowhere.example.org", "X"))
+    assert said == {"Couldn't reach X on port 22 over SSH. Check that the server is on, and that the address and port are right."}
+    assert sshbox.said({"user": "u", "host": "X", "port": 22}, 255, "kex_exchange_identification: read: Connection reset", []).args[0] in said
+    assert sshbox.said({"user": "u", "host": "X", "port": 22}, 255, "Host key verification failed.", []).code == "changed"   # kept apart
+    c.put("/cloud/ssh", headers=H(kobby), json={"user": "ubuntu", "host": HOST})
+    for _ in range(sshbox.CHECKS_A_MINUTE - 3):
+        assert c.post("/cloud/ssh/check", headers=H(kobby)).status_code == 200
+    many = c.post("/cloud/ssh/check", headers=H(kobby))
+    assert many.status_code == 429 and "Wait a minute, then press Check again." in many.text

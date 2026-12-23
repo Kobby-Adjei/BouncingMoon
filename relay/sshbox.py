@@ -12,7 +12,12 @@ an address, a port), pastes one line on it that lets the hub's key in, and press
   lambdaboot from installing anything (it isn't root here): a missing Docker or GPU toolkit is said plainly.
 - ends: the hub SSHes in and kills that run alone (its containers by name, its boot process by the pid file), then
   removes its folder. A watchdog (Watch) does the same for any run of this hub's on the server with no live run here,
-  after a hub restart for instance; a run still going when the hub restarts is reached again (Box.attach).
+  after a hub restart for instance; a run still going when the hub restarts is reached again (Box.attach). A server
+  it can't reach is tried again each round until SWEEP_GRACE past the run's deadline; then the row closes, saying to
+  end it there, so no later run waits on it for ever (and a run waits WAIT_MAX at most).
+- runs as the login user in its containers, never root: no capabilities, no way to gain any, at most 90% of the
+  server's memory. What it leaves in its folder is the user's to remove (a throwaway container cleans up otherwise),
+  and out/ comes back with no link followed (lambdaboot.out_files).
 
 Nothing is billed: the server is the person's, so a run's price is 0. The notebook's cloud minutes count as for any
 cloud run. The keys:
@@ -58,18 +63,23 @@ CONNECT_SECONDS = 15
 CALL_SECONDS = 90                     # one ssh call (a check, a start, an end), all in
 RUNS = ".bm/runs"                     # under the login user's home: each run's own folder, named by its tag
 WAIT_EVERY = 2.0                      # a run waiting for the server looks again this often
+WAIT_MAX = 12 * 3600                  # and gives up after this: said, and it ends without starting
 USER_RE = re.compile(r"^[a-z_][a-z0-9_.-]{0,31}$")
 LABEL_RE = re.compile(r"^(?!-)[A-Za-z0-9-]{1,63}(?<!-)$")
 TAG_RE = re.compile(r"^[0-9a-z]{1,16}-[0-9]{1,12}$")
+IMAGE_RE = re.compile(r"^[A-Za-z0-9._/:@-]{1,200}$")   # the run's image, written in its folder: bm_end cleans up with it
 FP_RE = re.compile(r"SHA256:[A-Za-z0-9+/]{20,64}")
 KEY_OPTIONS = "no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty"   # in front of the key on the server
 METADATA = {"169.254.169.254", "169.254.170.2", "100.100.100.200", "fd00:ec2::254"}      # clouds' own metadata services
+SWEEP_GRACE = 3600                   # past a run's deadline, a server the watchdog can't reach: its row closes after this
+GAVE_UP = "Couldn't reach the server to end this run: end it there."
+CHECKS_A_MINUTE = 10                 # Check, per person
 CHANGED = ("This server's identity changed since you added it. Check with its admin, then press Check again to trust "
            "the new one.")
 
 
 class SSHError(lambdacloud.LambdaError):
-    """In words a person can act on. `code`: unreachable, timeout, changed, denied, refused, bad."""
+    """In words a person can act on. `code`: unreachable, timeout, changed, denied, private, busy, bad."""
 
 
 # ---------------------------------------------------------------- the server's address, checked
@@ -117,9 +127,9 @@ def resolve(host: str, port: int) -> str:
         try:
             found = list(dict.fromkeys(getaddrinfo(host, port)))
         except OSError:
-            raise SSHError(f"Couldn't find {host}. Check the address.", "unreachable") from None
+            found = []
     if not found:
-        raise SSHError(f"Couldn't find {host}. Check the address.", "unreachable")
+        raise unreached({"host": host, "port": port})
     bad = [a for a in found if not public(a)]
     if bad:
         raise SSHError(f"{host} points to {bad[0]}, which isn't an address on the public internet, so BouncingMoon won't "
@@ -219,7 +229,6 @@ def argv_of(server: dict, key_file: str, known_file: str, trust_new: bool, ip: s
 
 def said(server: dict, rc: int, err: str, hide: list) -> SSHError:
     """ssh's own failure, in words: its exit 255 is ssh's, any other is the script's."""
-    where = f"{server['host']} on port {server['port']}"
     e = err or ""
     if rc != 255:                             # the script's own failure: its words, else its last line
         for line in e.splitlines():
@@ -235,15 +244,14 @@ def said(server: dict, rc: int, err: str, hide: list) -> SSHError:
     if "Permission denied" in e:
         return SSHError(f"The server didn't let BouncingMoon in as {server['user']}. Paste the line below on it as "
                         f"{server['user']}, then press Check again.", "denied")
-    if "Could not resolve hostname" in e or "Name or service not known" in e or "nodename nor servname" in e:
-        return SSHError(f"Couldn't find {server['host']}. Check the address.", "unreachable")
-    if "Connection refused" in e:
-        return SSHError(f"{where} refused the connection. Check the port, and that SSH is on.", "unreachable")
-    if any(w in e for w in ("timed out", "No route to host", "Network is unreachable", "Connection closed", "Connection reset",
-                            "kex_exchange_identification", "Broken pipe")):
-        return SSHError(f"Couldn't reach {where}. Check that it's on and the address is right.", "unreachable")
-    last = clean((e.strip().splitlines() or [""])[-1], hide)[:200]
-    return SSHError(f"SSH to {where} failed" + (f": {last}" if last else "") + ".", "unreachable")
+    return unreached(server)
+
+
+def unreached(server: dict) -> SSHError:
+    """Every way of not getting through (no such name, refused, no answer, cut off) in the same words: a Check never
+    tells one port from another, so it can't be used to map someone's network."""
+    return SSHError(f"Couldn't reach {server['host']} on port {server['port']} over SSH. Check that the server is on, and "
+                    "that the address and port are right.", "unreachable")
 
 
 def key_dir(base: Optional[str]) -> str:
@@ -278,7 +286,9 @@ def call(server: dict, key: str, script: str, timeout: float = CALL_SECONDS, tru
         try:
             p = subprocess.run(argv_of(server, kf, kh, trust_new, ip), input=script.encode(), capture_output=True, timeout=timeout, env=env)
         except subprocess.TimeoutExpired:
-            raise SSHError(f"{server['host']} didn't answer in {int(timeout)} seconds. Check that it's on and reachable.", "timeout") from None
+            e = unreached(server)
+            e.code = "timeout"                    # the same words; the code tells a start that may have begun
+            raise e from None
         except OSError:
             raise SSHError("This hub can't run ssh: openssh-client isn't installed here.", "bad") from None
         out, err = p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
@@ -293,12 +303,18 @@ def call(server: dict, key: str, script: str, timeout: float = CALL_SECONDS, tru
 # ---------------------------------------------------------------- what runs on the server
 END_FN = r'''bm_end() {
   d="$HOME/RUNS/$1"
+  i=$(cat "$d/image" 2>/dev/null)
+  case "$i" in ''|*[!A-Za-z0-9._/:@-]*) i= ;; esac
   docker kill "bm-run-$1" "bm-pkgs-$1" >/dev/null 2>&1
   p=$(cat "$d/pid" 2>/dev/null)
   case "$p" in ''|*[!0-9]*) p= ;; esac
   if [ -n "$p" ]; then kill -TERM -- "-$p" 2>/dev/null; kill -TERM "$p" 2>/dev/null; sleep 1; kill -KILL -- "-$p" 2>/dev/null; kill -KILL "$p" 2>/dev/null; fi
   docker kill "bm-run-$1" "bm-pkgs-$1" >/dev/null 2>&1
-  rm -rf "$d"
+  rm -rf "$d" 2>/dev/null
+  if [ -d "$d" ] && [ -n "$i" ]; then
+    docker run --rm --network none -v "$d:/d" "$i" rm -rf /d/work /d/pkgs >/dev/null 2>&1
+    rm -rf "$d" 2>/dev/null
+  fi
 }
 '''.replace("RUNS", RUNS)
 PROBE = r'''echo "python3=$(python3 -c 'import sys; print(sys.version.split()[0])' 2>/dev/null)"
@@ -308,13 +324,14 @@ if docker info 2>/dev/null | grep -qi nvidia; then echo gpu_docker=yes; else ech
 echo "gpus=$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | tr '\n' '|')"
 echo "disk_kb=$(df -Pk "$HOME" 2>/dev/null | awk 'NR==2{print $4}')"
 echo "user=$(id -un)"
+echo "mem_kb=$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null)"
 '''
 
 
 def start_script(tag: str, env: dict) -> str:
     """Writes the run's user_data to its folder and starts it in its own session, in the background, so ssh returns at
     once. The run token is in this text only (stdin), never in an argument; the file deletes itself as it starts."""
-    assert TAG_RE.match(tag)
+    assert TAG_RE.match(tag) and IMAGE_RE.match(env.get("BM_IMAGE", ""))
     ud = lambdacloud.user_data(env).replace("#!/bin/bash\n", '#!/bin/bash\nrm -f "$0"\n', 1)
     eof = "BM_EOF_" + secrets.token_hex(8)
     return (f'''set -e
@@ -323,6 +340,7 @@ command -v python3 >/dev/null 2>&1 || {{ echo "BM-SAY python3 isn't installed on
 mkdir -p "$HOME/{RUNS}" && chmod 700 "$HOME/.bm" "$HOME/{RUNS}"
 export BM_HOME="$HOME/{RUNS}/{tag}" BM_NO_INSTALL=1 BM_TAG={tag}
 rm -rf "$BM_HOME" && mkdir -m 700 "$BM_HOME"
+echo {env["BM_IMAGE"]} > "$BM_HOME/image"
 cat > "$BM_HOME/start.sh" <<'{eof}'
 {ud}{eof}
 nohup python3 -c 'import os, sys; os.setsid(); os.execvp("bash", ["bash", sys.argv[1]])' "$BM_HOME/start.sh" </dev/null >/dev/null 2>&1 &
@@ -391,10 +409,12 @@ def facts_of(out: str) -> dict:
     except ValueError:
         disk = None
     user = kv.get("user", "").strip()
+    mem = kv.get("mem_kb", "").strip()
     f = {"python": py if re.match(r"^\d+\.\d+(\.\d+)?\S{0,20}$", py) else None,
          "docker": kv.get("docker", "").strip() if kv.get("docker", "").strip() in ("yes", "no", "missing") else "missing",
          "gpu_docker": kv.get("gpu_docker", "").strip() == "yes", "gpus": gpus,
-         "disk_gb": round(disk / 2**20) if disk is not None else None, "user": user if USER_RE.match(user) else None}
+         "disk_gb": round(disk / 2**20) if disk is not None else None, "user": user if USER_RE.match(user) else None,
+         "mem_mb": int(mem) // 1024 if mem.isdigit() and int(mem) >= 1024 else None}
     f["ok"] = bool(f["python"] and f["docker"] == "yes")
     return f
 
@@ -464,11 +484,11 @@ class Servers:
             return False
         return bool(json.loads(r["facts"] or "{}").get("ok"))
 
-    def label(self, owner: str) -> Optional[str]:
-        """What the notebook says the server has: its first GPU, else 'your server'."""
+    def gpu(self, owner: str) -> Optional[str]:
+        """The GPU a run can use there: the server's first, when Docker can reach it (the last Check said so)."""
         s = self.server(owner)
-        g = (s or {}).get("facts", {}).get("gpus") or []
-        return g[0] if g else None
+        f = (s or {}).get("facts") or {}
+        return (f.get("gpus") or [None])[0] if f.get("gpu_docker") else None
 
     def state(self, owner: str) -> dict:
         pub = self.public_key(owner)
@@ -480,30 +500,40 @@ class Servers:
                 "fingerprint": r["fingerprint"], "changed": bool(r["changed"]), "changed_to": r["changed_to"],
                 "checked": r["checked"], "facts": facts, "rows": rows_of(facts, r["user"] or ""), "ready": self.ready(owner)}
 
-    def save(self, owner: str, user, host, port) -> dict:
+    def save(self, owner: str, user, host, port, busy=lambda key: False) -> dict:
+        """Where the server is. A change is refused while a run is going on the one there now (`busy(skey)`): its end
+        goes to where it started."""
         s = server_in(user, host, port)
         self.public_key(owner)
         with self.store.tx() as c:
             r = c.execute("SELECT * FROM ssh_servers WHERE owner=?", (owner,)).fetchone()
             same = r and (r["user"], r["host"], r["port"]) == (s["user"], s["host"], s["port"])
+            if not same and r and r["host"] and busy(skey({"user": r["user"], "host": r["host"], "port": r["port"]})):
+                raise SSHError("A run is going on this server. Stop it or let it end, then change the server.", "busy")
             if not same:                          # another server: nothing known about it yet
                 c.execute("UPDATE ssh_servers SET user=?, host=?, port=?, known_hosts=NULL, fingerprint=NULL, changed_to=NULL, "
                           "changed=0, facts=NULL, checked=NULL, updated=? WHERE owner=?", (s["user"], s["host"], s["port"], self.now(), owner))
         return self.state(owner)
 
-    def remove(self, owner: str, busy) -> dict:
+    def remove(self, owner: str, busy, overdue=lambda key: False) -> dict:
         """Forget the server: where it is, its pinned host key, what Check found. Refused while a run is going there
-        (`busy(skey)`). The key pair stays (adding a server again needs no new line); the answer says which line to
-        delete on the server so the key can't get in there any more."""
+        (`busy(skey)`), unless every run still recorded there is past its deadline (`overdue(skey)`): the watchdog goes
+        on trying to end those, and the answer says so. The key pair stays (adding a server again needs no new line);
+        the answer says which line to delete on the server so the key can't get in there any more."""
         r = self.row(owner)
         if not r or not r["host"]:
             raise SSHError("There's no server to remove.", "bad")
-        if busy(skey({"user": r["user"], "host": r["host"], "port": r["port"]})):
-            raise SSHError("A run is going on this server. Stop it or let it end, then remove the server.", "busy")
+        k, notice = skey({"user": r["user"], "host": r["host"], "port": r["port"]}), None
+        if busy(k):
+            if not overdue(k):
+                raise SSHError("A run is going on this server. Stop it or let it end, then remove the server.", "busy")
+            notice = ("A run that went past its time limit may still be on this server. BouncingMoon keeps trying to end it "
+                      "for up to an hour; if it can't, end it on the server.")
         with self.store.tx() as c:
             c.execute("UPDATE ssh_servers SET user=NULL, host=NULL, port=NULL, known_hosts=NULL, fingerprint=NULL, changed_to=NULL, "
                       "changed=0, facts=NULL, checked=NULL, updated=? WHERE owner=?", (self.now(), owner))
-        return {**self.state(owner), "removed": {"host": r["host"], "user": r["user"], "entry": entry_of(r["public_key"])}}
+        return {**self.state(owner), "removed": {"host": r["host"], "user": r["user"], "entry": entry_of(r["public_key"]),
+                                                 "notice": notice}}
 
     def changed(self, owner: str, new: Optional[str]) -> None:
         with self.store.tx() as c:
@@ -560,7 +590,19 @@ class Watch(lambdacloud.Watch):
     def secret(self, r) -> Optional[str]:
         return self.vault.ai_key(r["owner"], KEY_NAME)
 
+    def overdue(self, key: str) -> bool:
+        """Runs are recorded on the server, and every one is past its deadline: what's left is the watchdog's to end."""
+        now = self.now()
+        with self.store.ro() as c:
+            rows = c.execute("SELECT deadline FROM ssh_runs WHERE skey=? AND ended IS NULL", (key,)).fetchall()
+        return bool(rows) and all(now >= r["deadline"] for r in rows)
+
     def sweep(self) -> int:
+        """One round. For each server with a row open and no live run here, every run of this hub's on it is ended but
+        the live ones, of every server row: one computer can be under two (its name and its IP, two people sharing one
+        login), and a sweep for one must never end the other's run. A server it can't reach (or whose key is gone) is
+        tried again next round, until the run is SWEEP_GRACE past its deadline: then its row closes, in words that say
+        to end it there, so nothing waits on it for ever."""
         rows = self.open_rows()
         if not rows:
             return 0
@@ -568,6 +610,7 @@ class Watch(lambdacloud.Watch):
         with self.lock:
             live = set(self.live)
         going = lambda r: r["id"] in live and now < r["deadline"]
+        keep = {self.tag(r["id"]) for r in rows if going(r)}
         by: dict = {}
         for r in rows:
             by.setdefault(r["skey"], []).append(r)
@@ -576,20 +619,24 @@ class Watch(lambdacloud.Watch):
             if not todo:
                 continue
             secret = next((s for s in (self.secret(r) for r in todo) if s), None)
-            if not secret:
-                for r in todo:
-                    if r["why"] is None:
-                        with self.store.tx() as c:
-                            c.execute("UPDATE ssh_runs SET why=? WHERE id=?", ("The key for this server is gone, so BouncingMoon "
-                                                                               "can't end the run there: end it on the server.", r["id"]))
-                continue
-            try:
-                Remote(json.loads(todo[0]["server"]), secret, self.tmp).sweep(self.hub_id, {self.tag(r["id"]) for r in group if going(r)})
-            except SSHError:
-                continue                          # next round
+            swept = False
+            if secret:
+                try:
+                    Remote(json.loads(todo[0]["server"]), secret, self.tmp).sweep(self.hub_id, keep)
+                    swept = True
+                except SSHError:
+                    pass                          # next round
             for r in todo:
-                self.ended(r["id"], "Ended by the watchdog: " + ("past its deadline." if now >= r["deadline"] else "no live run."))
-                ended += 1
+                if swept:
+                    self.ended(r["id"], "Ended by the watchdog: " + ("past its deadline." if now >= r["deadline"] else "no live run."))
+                    ended += 1
+                elif now >= r["deadline"] + SWEEP_GRACE:
+                    self.ended(r["id"], GAVE_UP)
+                    ended += 1
+                elif not secret and r["why"] is None:
+                    with self.store.tx() as c:
+                        c.execute("UPDATE ssh_runs SET why=? WHERE id=?", ("The key for this server is gone, so BouncingMoon "
+                                                                           "can't end the run there: end it on the server.", r["id"]))
         return ended
 
 
@@ -639,6 +686,9 @@ class Box(lambdacloud.LambdaBox):
         env = {"BM_HUB": self.hub_url, "BM_RUN": self.tok, "BM_SECONDS": str(self.seconds), "BM_GPU": "1" if self.gpu else "0",
                "BM_NETWORK": "1" if self.network else "0", "BM_IMAGE": image, "BM_PACKAGES": "\n".join(self.packages),
                "BM_ENV": json.dumps(self.env)}
+        mem = (self.server.get("facts") or {}).get("mem_mb")
+        if isinstance(mem, int) and mem > 0:          # its containers may take 90% of the server's memory, no more
+            env["BM_MEMORY_MB"] = str(max(256, mem * 9 // 10))
         try:
             self.api.launch(tag, env)
         except SSHError as e:
@@ -713,9 +763,12 @@ class Box(lambdacloud.LambdaBox):
 
 
 # ---------------------------------------------------------------- the addresses the app uses
-def mount(app, hub, servers: Servers, busy=lambda key: False) -> None:
-    """`busy(skey)`: a run is going on that server now (sandbox.Cloud: its watch's open rows, or a run holding it)."""
+def mount(app, hub, servers: Servers, busy=lambda key: False, overdue=lambda key: False, now=time.monotonic) -> None:
+    """`busy(skey)`: a run is going on that server now (sandbox.Cloud: its watch's open rows, or a run holding it).
+    `overdue(skey)`: every run still recorded there is past its deadline, and none holds it."""
     auth = hub.auth
+    checks: dict = {}                          # person -> when their last Checks were (one minute's worth)
+    lock = threading.Lock()
 
     def person(me: dict) -> str:
         if me["role"] != "human":
@@ -736,13 +789,21 @@ def mount(app, hub, servers: Servers, busy=lambda key: False) -> None:
     @app.put("/cloud/ssh")
     def ssh_save(body: dict = Body(...), me: dict = Depends(auth)):
         b = body if isinstance(body, dict) else {}
-        return guard(servers.save, person(me), b.get("user"), b.get("host"), b.get("port"))
+        return guard(servers.save, person(me), b.get("user"), b.get("host"), b.get("port"), busy)
 
     @app.post("/cloud/ssh/check")
     def ssh_check(me: dict = Depends(auth)):
-        return guard(servers.check, person(me))
+        """At most CHECKS_A_MINUTE a person: a Check opens a connection from this hub, and mustn't become a port scanner."""
+        who, t = person(me), now()
+        with lock:
+            seen = [x for x in checks.get(who, []) if t - x < 60]
+            if len(seen) >= CHECKS_A_MINUTE:
+                checks[who] = seen
+                raise HTTPException(429, "That's a lot of Checks in a minute. Wait a minute, then press Check again.")
+            checks[who] = seen + [t]
+        return guard(servers.check, who)
 
     @app.delete("/cloud/ssh")
     def ssh_remove(me: dict = Depends(auth)):
         """Forget your server (not while a run is going there): the answer has the line to delete on it."""
-        return guard(servers.remove, person(me), busy)
+        return guard(servers.remove, person(me), busy, overdue)

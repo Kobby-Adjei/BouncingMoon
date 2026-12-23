@@ -2245,7 +2245,7 @@ class Labs:
                 if ready:
                     gpus.append(f"{'an' if g['gpu'][0] in 'AEHLR' else 'a'} {g['gpu']} on Hugging Face, for an approved run_experiment")
             elif size["provider"] == "ssh":
-                gpu_ = cloud.ssh.label(r["head"]) if cloud else None
+                gpu_ = cloud.ssh.gpu(r["head"]) if cloud else None      # one Docker can reach
                 modal = bool(cloud and cloud.can_run(r["head"], "modal"))
                 lines.append("- Compute: the head's own server, over SSH" + (f" ({gpu_})" if gpu_ else "") + ". An approved run_experiment "
                              "runs there sealed in Docker, with no internet unless approved with it. One run at a time: another waits "

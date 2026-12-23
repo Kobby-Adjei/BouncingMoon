@@ -10,6 +10,7 @@ import socket
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 
@@ -32,7 +33,8 @@ if not args or args[0] in ("pull", "kill"):
 if args[0] == "info":
     print("Runtimes: io.containerd.runc.v2 nvidia runc")
     sys.exit(0)
-takes = {"--name", "-v", "-w", "-e", "--pids-limit", "--shm-size", "--network", "--gpus", "--memory", "--cpus"}
+takes = {"--name", "-v", "-w", "-e", "--pids-limit", "--shm-size", "--network", "--gpus", "--memory", "--cpus", "--user",
+         "--cap-drop", "--security-opt"}
 i, mounts, env, wd = 1, {}, {}, None
 while i < len(args):
     a = args[i]
@@ -595,3 +597,39 @@ def test_a_long_log_reaches_the_hub_whole_and_a_backlog_keeps_its_metric_lines()
     part, at = h.log_since(tok, at)
     assert "".join(part).endswith("the end\n") and h.log_since(tok, at) == ([], at)
     h.close(tok)
+
+
+def test_out_files_never_follow_a_link_the_code_left(tmp_path):
+    """The code is root in its container and can put anything in out/: a link to a folder of the machine's (~/.ssh)
+    in place of out/ itself, links in place of files, a pipe, a folder. Only out/'s own plain files come back."""
+    home = tmp_path / "home" / ".ssh"
+    home.mkdir(parents=True)
+    (home / "id_ed25519").write_text("-----BEGIN OPENSSH PRIVATE KEY-----\nsecret\n")
+    work = tmp_path / "work"
+    work.mkdir()
+    os.symlink(home, work / "out")                                   # out/ is a link out of the run's folder
+    said = []
+    ship = type("Ship", (), {"say": lambda self, t: said.append(t)})()
+    assert lambdaboot.out_files(str(work), ship) == [] and "wasn't a plain folder" in said[-1]
+    assert b"secret" not in lambdaboot.pack_out(str(work))
+    os.remove(work / "out")
+    (work / "elsewhere").mkdir()
+    (work / "elsewhere" / "x.txt").write_text("x")
+    os.symlink(work / "elsewhere", work / "out")                     # a link that stays inside: refused too
+    assert lambdaboot.out_files(str(work)) == []
+    os.remove(work / "out")
+    out = work / "out"
+    out.mkdir()
+    (out / "a.txt").write_text("kept")
+    os.symlink(home / "id_ed25519", out / "key.txt")                 # a link in place of a file
+    os.symlink(home, out / "dir")
+    os.mkfifo(out / "pipe")                                          # would block a plain open
+    (out / "sub").mkdir()
+    (out / "sub" / "deep.txt").write_text("not read")
+    (out / "big.bin").write_bytes(b"0" * (lambdaboot.FILE_MAX + 1))
+    got = lambdaboot.out_files(str(work))
+    assert [(n, d) for n, d, _ in got] == [("a.txt", b"kept")]
+    import io as io_
+    with tarfile.open(fileobj=io_.BytesIO(lambdaboot.pack_out(str(work))), mode="r:gz") as t:
+        members = t.getmembers()
+        assert [m.name for m in members] == ["a.txt"] and members[0].isreg() and t.extractfile("a.txt").read() == b"kept"

@@ -826,7 +826,7 @@ class Cloud:
                 "cpus": hfjobs.FLAVORS[s["hf_cpu"]]["cpus"] if hf else None if lam or own else s["cpus"],
                 "memory_gb": hfjobs.FLAVORS[s["hf_cpu"]]["memory_gb"] if hf else None if lam or own else s["memory_gb"], "gpus": [],
                 "gpu": hfjobs.FLAVORS[s["hf_gpu"]]["gpu"] if hf else lambdacloud.label_of(s["lambda_gpus"][0]) if lam
-                else self.ssh.label(lab["head"]) if own else s["gpu"], "spec": s,
+                else self.ssh.gpu(lab["head"]) if own else s["gpu"], "spec": s,
                 "docker": True, "release": None, "reported": True, "last_seen": None,
                 "rule": runs_code(lab),
                 "ready": self.can_run(lab["head"], s["provider"])}
@@ -1438,8 +1438,8 @@ class Cloud:
                     hub.lab_changed(c, lab["thread"])
             # ended without a time (Run again with no Modal key, before it was recorded as 0): it never ran
             c.execute("UPDATE code_reruns SET seconds=0, finished=COALESCE(finished, created) WHERE status!='running' AND seconds IS NULL")
-            waiting = [r[0] for r in c.execute("SELECT id FROM experiments WHERE status='approved' AND runner=? AND stop_requested=0",
-                                               (CLOUD,))]
+            waiting = [r[0] for r in c.execute("SELECT id FROM experiments WHERE status='approved' AND runner=? AND stop_requested=0"
+                                               " ORDER BY decided, rowid", (CLOUD,))]
             live = [r[0] for r in c.execute("SELECT DISTINCT t.experiment FROM model_tokens t JOIN experiments e ON e.id=t.experiment"
                                             " WHERE t.revoked IS NULL AND e.status!='running'")] if c.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='model_tokens'").fetchone() else []
@@ -1547,7 +1547,7 @@ class Cloud:
     def ssh_wait(self, eid: str, key: str) -> bool:
         """Hold the server for this run, after any run on it now and any approved before it: True once held, False when
         the run was stopped (or taken elsewhere) while it waited. Its log says it waits."""
-        ex, told = self.hub.experiments, False
+        ex, told, t0 = self.hub.experiments, False, time.monotonic()
         with self.ssh_cv:
             q = self.ssh_queue.setdefault(key, [])
             if eid not in q:
@@ -1565,11 +1565,17 @@ class Cloud:
                 told = True
             with self.hub.store.ro() as c:
                 r = c.execute("SELECT status, stop_requested FROM experiments WHERE id=?", (eid,)).fetchone()
-            if not r or r["status"] != "approved" or r["stop_requested"]:
+            late = time.monotonic() - t0 > sshbox.WAIT_MAX
+            if not r or r["status"] != "approved" or r["stop_requested"] or late:
                 with self.ssh_cv:
                     if eid in self.ssh_queue.get(key, []):
                         self.ssh_queue[key].remove(eid)
                     self.ssh_cv.notify_all()
+                if late and r and r["status"] == "approved" and not r["stop_requested"]:
+                    w = sshbox.WAIT_MAX
+                    n, unit = (round(w / 3600), "hour") if w >= 3600 else (max(1, round(w / 60)), "minute")
+                    ex.cloud_finish(eid, None, f"It waited {n} {unit}{'' if n == 1 else 's'} for your server and another run was "
+                                               "still on it, so it didn't start. Run it again once the server is free.", [])
                 return False
             with self.ssh_cv:
                 self.ssh_cv.wait(sshbox.WAIT_EVERY)
@@ -1633,6 +1639,11 @@ class Cloud:
                 return ex.cloud_finish(eid, None, f"{lab['head']}'s server isn't ready: open Where code runs and press Check.", [])
             if not self.ssh_wait(eid, sshbox.skey(server)):
                 return
+            now_ = self.ssh.server(lab["head"]) if self.ssh.ready(lab["head"]) else None      # edited, or changed, while it waited
+            if not now_ or sshbox.skey(now_) != sshbox.skey(server):
+                return ex.cloud_finish(eid, None, f"{lab['head']}'s server changed while this run waited, so it didn't start. "
+                                                  "Run it again.", [])
+            server = now_
         with hub.store.ro() as c:
             lab_left = self.lab_left(c, lab)
         if lab_left < x["minutes"] * 60:
@@ -2037,7 +2048,8 @@ def mount(app, hub, cloud: Cloud) -> None:
                 "task_minutes": TASK_SECONDS // 60}
 
     lambdacloud.mount(app)
-    sshbox.mount(app, hub, cloud.ssh, busy=lambda key: cloud.ssh_watch.busy(key) or key in cloud.ssh_holder)
+    sshbox.mount(app, hub, cloud.ssh, busy=lambda key: cloud.ssh_watch.busy(key) or key in cloud.ssh_holder,
+                 overdue=lambda key: key not in cloud.ssh_holder and cloud.ssh_watch.overdue(key))
 
     @app.get("/cloud/lambda")
     def lambda_types(lab: Optional[str] = None, me: dict = Depends(auth)):

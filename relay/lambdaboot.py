@@ -25,6 +25,7 @@ import json
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -52,7 +53,17 @@ def env_of(e) -> dict:
             "packages": [p for p in e.get("BM_PACKAGES", "").split("\n") if p.strip()],
             "code_env": json.loads(e.get("BM_ENV") or "{}"),
             "home": e.get("BM_HOME") or "/opt/bm", "docker": e.get("BM_DOCKER") or "docker",
-            "no_install": e.get("BM_NO_INSTALL") == "1", "tag": e.get("BM_TAG") or ""}
+            "no_install": e.get("BM_NO_INSTALL") == "1", "tag": e.get("BM_TAG") or "",
+            "memory_mb": int(e["BM_MEMORY_MB"]) if (e.get("BM_MEMORY_MB") or "").isdigit() else None}
+
+
+def hardened(x: dict) -> list:
+    """A person's own server (BM_TAG): the login user, not root, with no capabilities, under a memory cap. What they
+    write is then the user's to remove, and code can't act as root on someone's computer."""
+    if not x.get("tag"):
+        return []
+    argv = ["--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"]
+    return argv + (["--memory", f"{x['memory_mb']}m"] if x.get("memory_mb") else [])
 
 
 def name_of(x: dict, what: str) -> str:
@@ -66,13 +77,13 @@ def install_argv(x: dict, pkgs: str) -> list:
     script = ("python -I -m pip install --quiet --disable-pip-version-check --no-input --root-user-action=ignore --target /pkgs "
               + " ".join(shlex.quote(p) for p in x["packages"]) + f" && printf %s {shlex.quote(SITE_HOOK)} > /pkgs/sitecustomize.py")
     return [x["docker"], "run", "--rm", "--name", name_of(x, "pkgs"), "--init", "-v", f"{pkgs}:/pkgs", "-w", "/tmp", "--pids-limit", "512",
-            x["image"], "sh", "-c", script]
+            *hardened(x), x["image"], "sh", "-c", script]
 
 
 def run_argv(x: dict, work: str, pkgs: str) -> list:
     """The code: its folder the only thing mounted, the packages read-only, no network unless approved with it."""
     argv = [x["docker"], "run", "--rm", "--name", name_of(x, "run"), "--init", "-v", f"{work}:/work", "-w", "/work",
-            "-e", "PYTHONUNBUFFERED=1", "-e", "MPLBACKEND=Agg", "--pids-limit", "512", "--shm-size", "8g"]
+            "-e", "PYTHONUNBUFFERED=1", "-e", "MPLBACKEND=Agg", "--pids-limit", "512", "--shm-size", "8g", *hardened(x)]
     if not x["network"]:
         argv += ["--network", "none"]
     if x["packages"]:
@@ -210,16 +221,65 @@ def fetch(x: dict, hub: Hub, work: str, ship: Ship) -> None:
     os.remove(path)
 
 
-def send_out(hub: Hub, work: str, code: int, ship: Ship) -> None:
-    buf, out = io.BytesIO(), os.path.join(work, "out")
+def out_files(work: str, ship=None) -> list:
+    """out/'s plain files at its top, as (name, bytes, mtime). The code was root in its container: no link is followed
+    (out/ itself could point at ~/.ssh), and nothing but a regular file, opened with O_NOFOLLOW, is read."""
+    out = os.path.join(work, "out")
+    try:
+        st = os.lstat(out)
+    except OSError:
+        return []
+    if not stat.S_ISDIR(st.st_mode) or os.path.realpath(out) != os.path.join(os.path.realpath(work), "out"):
+        if ship:
+            ship.say("[bm] out/ wasn't a plain folder in the run's folder, so no files came back.")
+        return []
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    try:
+        dfd = os.open(out, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | nofollow)
+    except OSError:
+        return []
+    files = []
+    try:
+        d = os.fstat(dfd)
+        if (d.st_dev, d.st_ino) != (st.st_dev, st.st_ino):       # swapped since the lstat
+            return []
+        for n in sorted(os.listdir(dfd)):
+            if len(files) >= FILES_MAX:
+                break
+            try:
+                s = os.stat(n, dir_fd=dfd, follow_symlinks=False)
+                if not stat.S_ISREG(s.st_mode) or s.st_size > FILE_MAX:
+                    continue
+                fd = os.open(n, os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0), dir_fd=dfd)
+            except OSError:
+                continue
+            with os.fdopen(fd, "rb") as f:
+                s = os.fstat(f.fileno())
+                if not stat.S_ISREG(s.st_mode) or s.st_size > FILE_MAX:
+                    continue
+                data = f.read(FILE_MAX + 1)
+            if len(data) <= FILE_MAX:
+                files.append((n, data, int(s.st_mtime)))
+    finally:
+        os.close(dfd)
+    return files
+
+
+def pack_out(work: str, ship=None) -> bytes:
+    buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as t:
-        for n in sorted(os.listdir(out))[:FILES_MAX] if os.path.isdir(out) else []:
-            p = os.path.join(out, n)
-            if os.path.isfile(p) and os.path.getsize(p) <= FILE_MAX:
-                t.add(p, arcname=n)
+        for n, data, mtime in out_files(work, ship):
+            info = tarfile.TarInfo(n)
+            info.size, info.mtime, info.mode = len(data), mtime, 0o644
+            t.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def send_out(hub: Hub, work: str, code: int, ship: Ship) -> None:
+    body = pack_out(work, ship)
     for i in range(14):                           # through a hub restart too: about seven minutes in all
         try:
-            hub.ask("out", data=buf.getvalue(), headers={"X-BM-Exit": str(code), "Content-Type": "application/gzip"}, timeout=300).read()
+            hub.ask("out", data=body, headers={"X-BM-Exit": str(code), "Content-Type": "application/gzip"}, timeout=300).read()
             return
         except urllib.error.HTTPError as e:
             if e.code == 409 or e.code == 404 and i >= 6:   # it has the answer; or the run is over at the hub (a 404 for
