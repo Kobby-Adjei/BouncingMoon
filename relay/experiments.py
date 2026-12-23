@@ -137,17 +137,25 @@ IPYTHON = "ipython>=9,<10"
 NOTEBOOK_RUNNER = '''# The notebook's code cells, run in order in one namespace. Some cells use IPython's own syntax (! and % lines),
 # so each cell goes through IPython's rewriter first, as Jupyter does, and then runs as Python.
 import sys as _bm_sys, linecache as _bm_lines, ast as _bm_ast, inspect as _bm_inspect, traceback as _bm_traceback
+import builtins as _bm_builtins, __future__ as _bm_future
+import os as _bm_os
+_bm_os.environ.setdefault("MPLBACKEND", "Agg")      # no screen on the machine: figures are drawn for savefig
 from IPython.core.interactiveshell import InteractiveShell as _bm_Shell
 from IPython.display import display
-_bm_shell = _bm_Shell.instance(user_ns=globals(), user_module=_bm_sys.modules["__main__"])
-_bm_shell.enable_gui = lambda gui=None: None         # %matplotlib inline: no window here, figures are saved to files
-_bm_loop = None
+_bm_shell = _bm_Shell.instance(user_ns=globals(), user_module=_bm_sys.modules["__main__"], colors="nocolor")
+# %matplotlib inline would show each figure as text and then throw it away: here figures stay, for savefig
+_bm_shell.enable_matplotlib = lambda gui=None: (None, "agg")
+exit = getattr(_bm_builtins, "exit", _bm_sys.exit)  # Python's own: IPython's ask an interactive shell to close
+quit = getattr(_bm_builtins, "quit", _bm_sys.exit)
+_bm_loop, _bm_flags = None, _bm_ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
 for _bm_n, _bm_src in enumerate(_bm_cells, 1):
     _bm_name = f"cell {_bm_n}"
     _bm_py = _bm_shell.transform_cell(_bm_src)
     _bm_lines.cache[_bm_name] = (len(_bm_py), None, _bm_py.splitlines(True), _bm_name)
     try:
-        _bm_code = compile(_bm_py, _bm_name, "exec", flags=_bm_ast.PyCF_ALLOW_TOP_LEVEL_AWAIT, dont_inherit=True)
+        _bm_code = compile(_bm_py, _bm_name, "exec", flags=_bm_flags, dont_inherit=True)
+        for _bm_f in _bm_future.all_feature_names:   # a __future__ import holds for the cells after it, as in Jupyter
+            _bm_flags |= _bm_code.co_flags & getattr(_bm_future, _bm_f).compiler_flag
         _bm_ran = eval(_bm_code, globals())
         if _bm_code.co_flags & _bm_inspect.CO_COROUTINE:   # a cell that awaits at its top level, as Jupyter allows
             if _bm_loop is None:
@@ -257,7 +265,7 @@ def packages_words(missing: list, cloud: bool, own_pip: bool = False) -> str:
             f"{'are' if many else 'is'}n't in its requirements or already on the machine"
             + (" (the cloud has numpy, pandas, scipy, matplotlib, scikit-learn and the audio and image packages; a GPU run adds torch)"
                if cloud else "") + f". Add {'them' if many else 'it'} to requirements, or the run stops at the import."
-            + (" Its own pip install can't work: the run has no internet." if own_pip else ""))
+            + (" Its own pip install won't work, since the run has no internet." if own_pip else ""))
 
 
 def ended(hub, c, row, status: str, said: str) -> None:
@@ -1381,9 +1389,10 @@ class Experiments:
             # what it will miss on its machine: said now to its proposer and on the run, never a reason to refuse it
             in_cloud = CLOUD_RUNNER in pool and runner in (None, CLOUD_RUNNER)
             warns, said_warns = [], ""
-            missing = packages_missing(body.code, body.filename, reqs, body.preset, in_cloud, online=bool(body.network))
+            online = bool(body.network) or not in_cloud    # a connected machine may run it outside a container, online
+            missing = packages_missing(body.code, body.filename, reqs, body.preset, in_cloud, online=online)
             if missing:
-                own_pip = not body.network and bool(re.search(r"pip[\w\s\"',\-\[\]]*install", body.code))
+                own_pip = not online and bool(re.search(r"pip[\w\s\"',\-\[\]]*install", body.code))
                 warns.append(f"{and_list(missing)} {'are' if len(missing) > 1 else 'is'}n't installed and not in its requirements")
                 said_warns += " Careful: " + packages_words(missing, in_cloud, own_pip)
             over, gb = self.models_over_cap(c, lab, body.code) if in_cloud else ([], 0.0)

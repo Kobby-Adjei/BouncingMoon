@@ -384,3 +384,23 @@ def test_a_cloud_notebooks_ipython_lines_run_instead_of_stopping_it():
             f.write(script)
         r = subprocess.run([sys.executable, "-u", path], cwd=d, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
     assert r.returncode == 3 and "never" not in r.stdout                   # sys.exit keeps its code, as in plain Python
+
+    def run(*cells):
+        script, ipy = notebook_script(nb(*cells))
+        assert ipy
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "cell.py")
+            with open(path, "w") as f:
+                f.write(script)
+            return subprocess.run([sys.executable, "-u", path], cwd=d, capture_output=True, text=True, timeout=120,
+                                  stdin=subprocess.DEVNULL)
+    for ends, code in (("exit()", 0), ("quit()", 0), ("exit(3)", 3)):      # Python's exit, not IPython's shell-closing one
+        r = run("!echo hi", ends, "print('never')")
+        assert r.returncode == code and "never" not in r.stdout, (ends, r.stderr)
+    r = run("from __future__ import annotations\n!echo hi", "def h(x: Undefined) -> None:\n    pass\nprint('ok')")
+    assert r.returncode == 0 and "ok" in r.stdout, r.stderr                  # a __future__ import holds for later cells
+    r = run("len?")
+    assert r.returncode == 0 and "\x1b[" not in r.stdout                    # no colour codes in the run's log
+    if importlib.util.find_spec("matplotlib"):
+        r = run("%matplotlib inline\nimport matplotlib.pyplot as plt\nplt.plot([1, 2]); plt.show()\nprint('axes', len(plt.gcf().axes))")
+        assert r.returncode == 0 and "axes 1" in r.stdout, r.stderr          # show() doesn't throw the figure away

@@ -1501,7 +1501,7 @@ class Cloud:
             if x["filename"].endswith(".ipynb"):          # a notebook: its code cells, in order, as one script
                 from .experiments import IPYTHON, notebook_script
                 code, ipy = notebook_script(x["code"])
-                if ipy and not any(re.match(r"ipython\b", r.strip(), re.I) for r in reqs):
+                if ipy and not any(re.split(r"[\[<>=!~ ;@]", r.strip(), maxsplit=1)[0].lower() == "ipython" for r in reqs):
                     extra += (IPYTHON,)
             network = bool(x["network"]) if "network" in x.keys() else False
             calls = {}
@@ -1605,8 +1605,8 @@ class Cloud:
             ex.set_staged(eid, [f"{f['name']}:{f['sha256']}" for f in staged])     # what a run again has to match
             ex.cloud_log(eid, self.staged_note(staged, st.get("short") or (), st.get("left") or ""))
             if ipy:
-                ex.cloud_log(eid, "Some cells use IPython's own lines (! and %), so every cell runs through IPython first, "
-                                  "as in Jupyter.\n")
+                ex.cloud_log(eid, "Every cell runs through IPython first, as in Jupyter, because this notebook uses what only "
+                                  "IPython runs (! or % lines, display, or await outside a function).\n")
             # its output goes to the cell as it comes, whole lines only and with the run's model token taken out (a token
             # cut across two chunks would otherwise slip past the scrub)
             secret = calls["env"]["BM_MODEL_TOKEN"] if models else None
