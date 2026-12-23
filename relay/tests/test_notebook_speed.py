@@ -3,8 +3,10 @@ asking at once wait for one build, writes during a build queue one more build (n
 with gzip. Source texts stay out of the read."""
 import gzip
 import json
+import os
 import threading
 import time
+import traceback
 
 from relay import notebook as NB
 from relay.tests.test_hosted import H, SCRIPT, SEEN, lab, setup, until  # noqa: F401  (lab is a fixture)
@@ -240,6 +242,9 @@ def test_any_write_builds_it_again_even_one_that_wakes_nobody(board, monkeypatch
     assert b.json()["lab"]["budget"] == 42
 
 
+RUNS = 40
+
+
 def test_a_read_finds_each_tasks_files_by_index_and_opens_no_connection_per_run(board, monkeypatch):
     """What made a 2,000-cell notebook's read take 25 s: each run opened the database again (only to say whether it has
     the lab's files, which the notebook doesn't show), and each task's files were found by reading all the lab's files."""
@@ -249,7 +254,7 @@ def test_a_read_finds_each_tasks_files_by_index_and_opens_no_connection_per_run(
                                                  (labx["id"], 1)))
     assert "lab_files_by_task" in plan
     with app.state.store.tx() as db:
-        for i in range(5):
+        for i in range(RUNS):
             db.execute("INSERT INTO experiments(id,thread,proposed_by,title,why,filename,code,preset,requirements,inputs,minutes,runner,"
                        "status,created,updated,approved_by,log) VALUES (?,?,'claude','t','','main.py','print(1)','data','[]','[]',5,"
                        "'cloud','done',?,?,'kobby','')", (f"ex_{i:010d}", labx["thread"], i, i))
@@ -257,12 +262,15 @@ def test_a_read_finds_each_tasks_files_by_index_and_opens_no_connection_per_run(
     real = type(app.state.store).ro
 
     def ro(self):
-        opened.append(1)
+        # only the notebook's own reads count: sign-in and other threads' reads don't grow with runs, and on a slow
+        # machine they came to 9 and failed the old "fewer than 5" with only 5 runs
+        if any(f.filename.endswith(os.path.join("relay", "notebook.py")) for f in traceback.extract_stack()):
+            opened.append(1)
         return real(self)
     monkeypatch.setattr(type(app.state.store), "ro", ro)
     r = c.get(f"/labs/{labx['id']}/notebook", headers=H(kobby))
-    assert r.status_code == 200 and sum(x["kind"] == "experiment" for x in r.json()["cells"]) == 5
-    assert len(opened) < 5
+    assert r.status_code == 200 and sum(x["kind"] == "experiment" for x in r.json()["cells"]) == RUNS
+    assert len(opened) < RUNS // 4          # a few reads for the whole notebook, never one a run
     # a run read on its own still says whether it has the lab's files
     with app.state.store.ro() as cx:
         row = cx.execute("SELECT * FROM experiments WHERE id='ex_0000000000'").fetchone()
