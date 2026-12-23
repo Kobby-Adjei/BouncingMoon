@@ -708,6 +708,7 @@ class Cloud:
         self.SSHBox = sshbox.Box                   # approved runs on the head's own server, over SSH
         self.ssh = sshbox.Servers(hub.store, hub.now, hub.vault)            # each person's server and its Check
         self.ssh_watch = sshbox.Watch(hub.store, hub.now, hub.vault)       # every run started on a server, and its watchdog
+        self.ssh_watch.tmp = self.ssh.tmp
         self.ssh_queue: dict = {}                  # server -> runs waiting for it, in order (one run at a time a server)
         self.ssh_holder: dict = {}                 # server -> the run on it now, from this process
         self.ssh_cv = threading.Condition()
@@ -2036,7 +2037,7 @@ def mount(app, hub, cloud: Cloud) -> None:
                 "task_minutes": TASK_SECONDS // 60}
 
     lambdacloud.mount(app)
-    sshbox.mount(app, hub, cloud.ssh)
+    sshbox.mount(app, hub, cloud.ssh, busy=lambda key: cloud.ssh_watch.busy(key) or key in cloud.ssh_holder)
 
     @app.get("/cloud/lambda")
     def lambda_types(lab: Optional[str] = None, me: dict = Depends(auth)):

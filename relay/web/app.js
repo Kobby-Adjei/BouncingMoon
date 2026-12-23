@@ -10396,7 +10396,7 @@ async function runtimeSheet() {
   const loadLam = async () => { if (!head || !cloud.has_lambda_key) return; try { lamq = await api("GET", `/cloud/lambda?lab=${enc(lab.id)}`); lamErr = ""; } catch (x) { lamq = null; lamErr = x.message || "Couldn't read Lambda's GPUs."; } };
   await loadLam();
   // your own server: where it is, the line that lets the hub in, and what its last Check found (never the private key)
-  let sshq = null, sshErr = "";
+  let sshq = null, sshErr = "", sshRemoved = null;      // sshRemoved: the server just removed, and the line to delete on it
   if (head) { try { sshq = await api("GET", "/cloud/ssh"); } catch {} }
   const body = h("div", { class: "stack" });
   const set = async (patch, said) => { await api("PUT", `/labs/${enc(lab.id)}`, patch); if (LAB !== lab.id) return; await refresh(true); paint(); if (said) done(null, said); };
@@ -10445,14 +10445,15 @@ async function runtimeSheet() {
     const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
     const toggle = (value, name) => ids.includes(value) ? save(ids.filter((x) => x !== value), `${cap(name)} is out of this notebook`)
       : save([...ids, value], ids.length ? `${cap(name)} added: runs go to whichever is idle` : `Code in this notebook now runs on ${name}`);
-    const opt = (value, name, about, onPick, icon, ticked) => { const on = ticked !== undefined ? ticked : ids.includes(value), first = on && ids.length > 1 && ids[0] === value;
+    const opt = (value, name, about, onPick, icon, ticked, more) => { const on = ticked !== undefined ? ticked : ids.includes(value), first = on && ids.length > 1 && ids[0] === value;
       return h("div", { class: "optrow" }, h("button", { class: "opt", type: "button", role: "checkbox", "aria-checked": String(on), disabled: !head, "data-k": "rt-" + value,
         onclick: async (e) => { const all = [...e.currentTarget.closest(".sheet, body").querySelectorAll('[data-k^="rt-"]')]; all.forEach((x) => { x.disabled = true; });   // one save at a time: each sends the whole list
           try { await onPick(); } catch (x) { offerErr.textContent = x.message || "That didn't work."; } all.forEach((x) => { x.disabled = !head; }); } },
         h("span", { class: "box", "aria-hidden": "true" }, on ? ICON.check() : null), icon ? h("span", { class: "rtic", "aria-hidden": "true" }, icon()) : null,
         h("span", { class: "grow" }, h("span", { text: name }), h("span", { class: "about", text: about + (first ? " · the default" : "") }))),
         on && !first && ids.length > 1 && head ? h("button", { class: "link quiet", type: "button", "data-k": "rt-default-" + value,
-          onclick: () => save([value, ...ids.filter((x) => x !== value)], `${name} is the default`).catch((x) => { offerErr.textContent = x.message; }) }, "Make default") : null); };
+          onclick: () => save([value, ...ids.filter((x) => x !== value)], `${name} is the default`).catch((x) => { offerErr.textContent = x.message; }) }, "Make default") : null,
+        more || null); };
     const tokenForm = adding === "cloud" ? h("div", { class: "stack tight", style: "padding:10px 12px" },
       h("p", { class: "hint", text: "The cloud machine runs on Modal, with your own Modal key: a free account at modal.com. Add it in Keys, then pick Cloud here." }),
       h("div", null, h("button", { class: "btn primary", type: "button", "data-k": "modal-to-keys", onclick: () => openKeys("modal", true) }, "Add your Modal key in Keys")))
@@ -10606,6 +10607,16 @@ async function runtimeSheet() {
           + "Prices are Lambda's, read just now." }));
     };
     // your own server: its address, the one line to paste on it, Check, and what Check found
+    const removeServer = async () => {
+      const s = (sshq && sshq.server) || {};
+      const got = await sheet({ title: "Remove your server?", body: h("p", { text: `BouncingMoon forgets ${s.user}@${s.host} and its identity. Runs stop going there.` }),
+        yes: "Remove server", busy: "Removing…", danger: true, run: () => api("DELETE", "/cloud/ssh") });
+      if (!got || got === true) return;
+      sshq = got; sshRemoved = got.removed; sshErr = ""; cloud.has_ssh_server = false; adding = "ssh";
+      if (LAB === lab.id && body.isConnected) paint();
+    };
+    const sshMore = () => head && sshq && sshq.server ? ib(IC.more, "More", { "data-k": "ssh-more", "aria-haspopup": "menu",
+      onclick: (e) => menu(e.currentTarget, [{ label: "Remove server…", icon: "trash", danger: true, run: removeServer }]) }) : null;
     const sshDetail = () => {
       const q = sshq || {}, s = q.server || {};
       const user = input({ value: s.user || "", placeholder: "ubuntu", maxlength: "32", "data-k": "ssh-user", disabled: !head, autocapitalize: "off" });
@@ -10627,6 +10638,9 @@ async function runtimeSheet() {
       return h("div", { class: "rtdetail stack", "data-k": "ssh-detail" },
         h("h3", { class: "rtname" }, IC.computer(), "Your own server"),
         h("p", { class: "hint", text: "A computer you reach over SSH. Approved runs start there by themselves, one at a time, in Docker with no internet unless a run is approved with it." }),
+        sshRemoved ? h("div", { class: "stack tight", "data-k": "ssh-removed" },
+          h("p", { class: "hint", text: `Removed ${sshRemoved.user}@${sshRemoved.host}. To lock BouncingMoon's key out of it too, delete this line from ~/.ssh/authorized_keys there:` }),
+          copyBlock(sshRemoved.entry, "Copy line")) : null,
         h("div", { class: "sshaddr" }, field("User", user), field("Address", host), field("Port", port)),
         ...(() => { const let_ = [h("p", { class: "hint", text: "Sign in to the server as that user and paste this line once." }),
           q.paste ? h("div", { "data-k": "ssh-paste" }, copyBlock(q.paste, "Copy line")) : null];
@@ -10658,7 +10672,7 @@ async function runtimeSheet() {
             async () => { if (cloud.has_lambda_key || on_("lambda")) { await pickCloud("lambda", "Lambda Labs"); await loadLam(); paint(); } else { adding = adding === "lambda" ? null : "lambda"; paint(); } }, IC.cloud, on_("lambda")),
           opt(val("ssh"), "Your own server", cloud.has_ssh_server && sshq && sshq.facts ? `${(sshq.facts.gpus || []).join(", ") || "No GPU"} · one run at a time · no internet`
             : "A computer you reach over SSH. Runs start there by themselves.",
-            async () => { if (cloud.has_ssh_server || on_("ssh")) { adding = null; await pickCloud("ssh", "your own server"); } else { adding = adding === "ssh" ? null : "ssh"; paint(); } }, IC.computer, on_("ssh")),
+            async () => { if (cloud.has_ssh_server || on_("ssh")) { adding = null; await pickCloud("ssh", "your own server"); } else { adding = adding === "ssh" ? null : "ssh"; paint(); } }, IC.computer, on_("ssh"), sshMore()),
           tokenForm),
         h("div", { class: "rtgroup" }, IC.computer(), "Your computers"),
         h("div", { class: "opts", role: "group", "aria-label": "Your computers" },

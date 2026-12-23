@@ -11,6 +11,7 @@ import json
 import os
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -54,11 +55,12 @@ if dest is None or cmd != ["bash -s"] or flags.get("-F") != "/dev/null" or opts.
     print("fake ssh: not called as the hub calls it", file=sys.stderr)
     sys.exit(254)
 port = int(flags.get("-p", "22"))
-srv = cfg["servers"].get(dest)
-if not srv or srv.get("down"):
+alias = opts.get("HostKeyAlias")                           # the name the pin is under; dest is the address it resolved to
+srv = cfg["servers"].get(alias)
+if not srv or srv.get("down") or dest != srv["ip"]:
     print(f"ssh: connect to host {dest} port {port}: Operation timed out", file=sys.stderr)
     sys.exit(255)
-entry = dest if port == 22 else f"[{dest}]:{port}"
+entry = alias
 kh = opts["UserKnownHostsFile"]
 known = [x.split() for x in open(kh).read().splitlines() if x.strip()]
 mine = [x for x in known if x[0] == entry]
@@ -81,9 +83,14 @@ from cryptography.hazmat.primitives import serialization
 pub = serialization.load_ssh_private_key(open(key, "rb").read(), None).public_key().public_bytes(
     serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH).decode().split()[:2]
 ak = os.path.join(srv["home"], ".ssh", "authorized_keys")
-if not os.path.exists(ak) or not any(x.split()[:2] == pub for x in open(ak).read().splitlines()) or flags.get("-l") != srv["user"]:
+lines = [x.split() for x in open(ak).read().splitlines()] if os.path.exists(ak) else []
+let_in = [x for x in lines if x[:2] == pub or x[1:3] == pub]
+if not let_in or flags.get("-l") != srv["user"]:
     print(f"{flags.get('-l')}@{dest}: Permission denied (publickey).", file=sys.stderr)
     sys.exit(255)
+if let_in[0][:2] != pub and "no-pty" in let_in[0][0].split(",") and "-T" not in args:      # the key may never get a terminal
+    print("PTY allocation request failed on channel 0", file=sys.stderr)
+    sys.exit(1)
 env = {"PATH": srv["bin"] + ":" + os.environ["PATH"], "HOME": srv["home"], "USER": srv["user"], "LOGNAME": srv["user"],
        "FAKE_DOCKER_LOG": cfg["docker_log"], **srv.get("env", {})}
 sys.exit(subprocess.run(["bash", "-s"], env=env, cwd=srv["home"]).returncode)
@@ -124,13 +131,16 @@ class Fake:
             os.chmod(p, 0o755)
         os.symlink(sys.executable, os.path.join(self.bin, "python3"))
         self.cfg = {"log": os.path.join(self.dir, "ssh.log"), "docker_log": os.path.join(self.dir, "docker.log"), "servers": {}}
+        self.dns = {}
         self.add(HOST)
 
     def add(self, host, user="ubuntu", **env):
         home = os.path.join(self.dir, "home-" + host)
         os.makedirs(home, exist_ok=True)
         line, fp = host_key()
-        self.cfg["servers"][host] = {"home": home, "bin": self.bin, "user": user, "hostkey": line, "fp": fp,
+        ip = f"54.0.0.{len(self.cfg['servers']) + 7}"          # what the name resolves to (the fake's DNS): public
+        self.dns[host] = [ip]
+        self.cfg["servers"][host] = {"home": home, "bin": self.bin, "user": user, "hostkey": line, "fp": fp, "ip": ip,
                                      "env": {"FAKE_GPUS": "NVIDIA A10", **env}}
         self.save()
         return home
@@ -152,6 +162,11 @@ class Fake:
         """The line the app shows, run on the server as its user would."""
         subprocess.run(["bash", "-c", line], env={"HOME": self.home(host), "PATH": os.environ["PATH"]}, check=True)
 
+    def getaddrinfo(self, host, port):
+        if host not in self.dns:
+            raise OSError("Name or service not known")
+        return list(self.dns[host])
+
     def calls(self):
         return [json.loads(x) for x in open(self.cfg["log"])] if os.path.exists(self.cfg["log"]) else []
 
@@ -169,6 +184,7 @@ def own(board, monkeypatch, tmp_path):
     c, app, kobby, labx = board
     fake = Fake(tmp_path / "srv")
     monkeypatch.setattr(sshbox, "SSH_BIN", fake.ssh)
+    monkeypatch.setattr(sshbox, "getaddrinfo", fake.getaddrinfo)
     monkeypatch.setattr(sshbox, "WAIT_EVERY", 0.2)
     monkeypatch.setattr(lambdacloud, "POLL", 0.2)
     tokens = []
@@ -236,7 +252,8 @@ def test_the_key_is_made_once_and_a_check_pins_the_server_and_says_what_it_has(o
     c, app, kobby, labx, fake = own
     st = c.get("/cloud/ssh", headers=H(kobby)).json()
     assert st["public_key"].startswith("ssh-ed25519 ") and st["server"] is None and not st["ready"]
-    assert st["paste"] == f"mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '{st['public_key']} bouncingmoon' >> ~/.ssh/authorized_keys"
+    assert st["entry"] == f"no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty {st['public_key']} bouncingmoon"
+    assert st["paste"] == f"mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '{st['entry']}' >> ~/.ssh/authorized_keys"
     assert c.get("/cloud/ssh", headers=H(kobby)).json()["public_key"] == st["public_key"]          # made once
     no = c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"cloud_spec": {"provider": "ssh"}})
     assert no.status_code == 400 and "press Check first" in no.text
@@ -276,19 +293,24 @@ def test_the_address_user_and_port_cant_smuggle_an_ssh_option(own):
            {"user": "ubuntu", "host": "a b"}, {"user": "ubuntu", "host": "ssh://gpu.example.org"}, {"user": "ubuntu", "host": "127.0.0.1"},
            {"user": "ubuntu", "host": "169.254.169.254"}, {"user": "ubuntu", "host": "localhost"}, {"user": "ubuntu", "host": "::1"},
            {"user": "ubuntu", "host": "fe80::1%eth0"}, {"user": "ubuntu", "host": "1.2.3"}, {"user": "ubuntu", "host": ""},
+           {"user": "ubuntu", "host": "10.0.0.5"}, {"user": "ubuntu", "host": "192.168.1.2"}, {"user": "ubuntu", "host": "100.64.0.1"},
+           {"user": "ubuntu", "host": "203.0.113.7"}, {"user": "ubuntu", "host": "fd00:ec2::254"}, {"user": "ubuntu", "host": "::ffff:10.0.0.5"},
            {"user": "ubuntu", "host": HOST, "port": 0}, {"user": "ubuntu", "host": HOST, "port": 70000},
            {"user": "ubuntu", "host": HOST, "port": "22 -oProxyCommand=sh"}, {"user": "ubuntu", "host": HOST, "port": [22]}]
     for b in bad:
         r = c.put("/cloud/ssh", headers=H(kobby), json=b)
         assert r.status_code == 400, (b, r.text)
-    for host in ("203.0.113.7", "2001:db8::7", "[2001:db8::7]", "gpu-1.lab.example.org", "Box.Example.Org."):
+    for host in ("54.0.0.7", "2600:1f18::7", "[2600:1f18::7]", "gpu-1.lab.example.org", "Box.Example.Org."):
         assert c.put("/cloud/ssh", headers=H(kobby), json={"user": "ubuntu", "host": host, "port": "2222"}).status_code == 200, host
     # however it was stored, the address goes after "--" and the user after -l: never where ssh reads options
-    argv = sshbox.argv_of({"user": "ubuntu", "host": HOST, "port": 22}, "/k", "/kh", False)
-    assert argv[argv.index("--") + 1] == HOST and argv[-1] == "bash -s" and argv[argv.index("-l") + 1] == "ubuntu"
+    argv = sshbox.argv_of({"user": "ubuntu", "host": HOST, "port": 22}, "/k", "/kh", False, "54.0.0.7")
+    assert argv[argv.index("--") + 1] == "54.0.0.7" and argv[-1] == "bash -s" and argv[argv.index("-l") + 1] == "ubuntu"
+    assert f"HostKeyAlias={HOST}" in argv
     assert "StrictHostKeyChecking=yes" in argv and "IdentitiesOnly=yes" in argv and "-F" in argv
     with pytest.raises(sshbox.SSHError):
-        sshbox.argv_of({"user": "ubuntu", "host": "-oProxyCommand=sh", "port": 22}, "/k", "/kh", False)
+        sshbox.argv_of({"user": "ubuntu", "host": "-oProxyCommand=sh", "port": 22}, "/k", "/kh", False, "54.0.0.7")
+    with pytest.raises(sshbox.SSHError):
+        sshbox.argv_of({"user": "ubuntu", "host": HOST, "port": 22}, "/k", "/kh", False, "10.0.0.5")
     assert not any(a.startswith("-oProxy") for call in fake.calls() for a in call)
 
 
@@ -329,8 +351,11 @@ def test_an_approved_run_starts_there_by_itself_comes_back_and_is_ended_there(ow
     # the run token went on stdin only: never in ssh's arguments; the private key is in no answer, log or output
     argv = " ".join(" ".join(a) for a in fake.calls())
     assert fake.tokens and not any(t in argv for t in fake.tokens) and "BM_RUN" not in argv
-    for call in fake.calls():
-        assert call[call.index("--") + 1] == HOST and call[-1] == "bash -s"
+    for call in fake.calls():                                                       # to the address it resolved to, pinned by name
+        assert call[call.index("--") + 1] == fake.dns[HOST][0] and f"HostKeyAlias={HOST}" in call and call[-1] == "bash -s"
+        key_file = call[call.index("-i") + 1]
+        assert key_file.startswith(app.state.cloud.ssh.tmp + os.sep) and not os.path.exists(key_file)     # the hub's folder, gone after
+    assert os.listdir(app.state.cloud.ssh.tmp) == [] and stat.S_IMODE(os.stat(app.state.cloud.ssh.tmp).st_mode) == 0o700
     out, err = capfd.readouterr()
     whole = json.dumps(e) + out + err + open(fake.cfg["docker_log"]).read() + c.get("/cloud/ssh", headers=H(kobby)).text
     assert not any(p in whole for p in private(app))
@@ -355,7 +380,7 @@ def test_stop_ends_the_run_on_the_server(own):
     until(dead, 10)
     assert not fake.runs() and all(r["ended"] for r in rows(app))
     rec = rows(app)[-1]
-    sshbox.Remote(json.loads(rec["server"]), app.state.cloud.ssh.key("kobby")).terminate([rec["instance"]])   # again: nothing to do
+    sshbox.Remote(json.loads(rec["server"]), app.state.cloud.ssh.key("kobby"), app.state.cloud.ssh.tmp).terminate([rec["instance"]])   # again: nothing to do
 
 
 def test_one_run_at_a_time_a_second_waits_and_says_so(own):
@@ -459,7 +484,7 @@ def test_the_watchdog_ends_what_no_live_run_holds_on_the_server_and_leaves_other
     ready(c, kobby, fake, labx)
     cloud, watch = app.state.cloud, app.state.cloud.ssh_watch
     server, key = cloud.ssh.server("kobby"), cloud.ssh.key("kobby")
-    remote = sshbox.Remote(server, key)
+    remote = sshbox.Remote(server, key, cloud.ssh.tmp)
 
     def start(tag):                                               # a run's folder and its process, as the start script leaves them
         remote.call(f'd="$HOME/{sshbox.RUNS}/{tag}"; mkdir -p "$d"\n'
@@ -510,3 +535,62 @@ def test_the_start_script_carries_the_token_on_stdin_and_installs_nothing():
     assert pub.startswith("ssh-ed25519 ") and "PRIVATE KEY" in base64.b64decode(k).decode()
     assert sshbox.clean(f"oops {base64.b64decode(k).decode()} and {k}", sshbox.hidden(k)).count("[key]") >= 2
     assert k not in sshbox.clean(f"x {k}", sshbox.hidden(k))
+
+
+def test_a_name_that_points_inside_a_network_is_refused_before_ssh_and_a_rebind_changes_nothing(own):
+    c, app, kobby, labx, fake = own
+    st = c.get("/cloud/ssh", headers=H(kobby)).json()
+    fake.paste(st["paste"])
+    c.put("/cloud/ssh", headers=H(kobby), json={"user": "ubuntu", "host": HOST})
+    for inside in (["10.0.0.5"], ["127.0.0.1"], ["169.254.169.254"], ["54.0.0.7", "192.168.1.9"], ["fd00:ec2::254"]):
+        fake.dns[HOST] = inside
+        n = len(fake.calls())
+        r = c.post("/cloud/ssh/check", headers=H(kobby))
+        bad = next(a for a in inside if not sshbox.public(a))
+        assert r.status_code == 400 and f"{HOST} points to {bad}, which isn't an address on the public internet" in r.text, (inside, r.text)
+        assert len(fake.calls()) == n                                               # ssh was never called
+    fake.dns[HOST] = [fake.cfg["servers"][HOST]["ip"]]
+    nowhere = c.put("/cloud/ssh", headers=H(kobby), json={"user": "ubuntu", "host": "nowhere.example.org"})
+    assert nowhere.status_code == 200 and "Couldn't find nowhere.example.org" in c.post("/cloud/ssh/check", headers=H(kobby)).text
+    c.put("/cloud/ssh", headers=H(kobby), json={"user": "ubuntu", "host": HOST})
+    assert c.post("/cloud/ssh/check", headers=H(kobby)).json()["ready"]
+    c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"runs_on": ["cloud"], "cloud_spec": {"provider": "ssh"}})
+    fake.dns[HOST] = ["10.1.2.3"]                                                  # the name moves inside after the Check
+    e = ended(c, kobby, propose(c, kobby, labx, "print(1)")["id"])
+    assert e["status"] == "failed" and f"{HOST} points to 10.1.2.3" in e["error"], e
+    assert not any("10.1.2.3" in a for call in fake.calls() for a in call)
+
+
+def test_the_key_folder_is_the_hubs_own_and_emptied_when_the_hub_starts(own):
+    c, app, kobby, labx, fake = own
+    d = app.state.cloud.ssh.tmp
+    assert d.startswith(app.state.store.dir) and stat.S_IMODE(os.stat(d).st_mode) == 0o700
+    open(os.path.join(d, "left-by-a-crash"), "w").write("x")
+    again = sshbox.Servers(app.state.store, time.time, app.state.cloud.ssh.vault)          # the hub starting again
+    assert again.tmp == d and os.listdir(d) == []
+
+
+def test_a_server_is_removed_only_when_no_run_is_on_it_and_the_line_to_delete_is_given(own):
+    c, app, kobby, labx, fake = own
+    ready(c, kobby, fake, labx)
+    entry = c.get("/cloud/ssh", headers=H(kobby)).json()["entry"]
+    x = propose(c, kobby, labx, "import time\nprint('going', flush=True)\ntime.sleep(30)")
+    until(lambda: "going" in c.get(f"/experiments/{x['id']}", headers=H(kobby)).json()["log"], 40)
+    no = c.delete("/cloud/ssh", headers=H(kobby))
+    assert no.status_code == 400 and "A run is going on this server. Stop it or let it end, then remove the server." in no.text
+    c.post(f"/experiments/{x['id']}/stop", headers=H(kobby))
+    ended(c, kobby, x["id"], 30)
+    gone = c.delete("/cloud/ssh", headers=H(kobby))
+    assert gone.status_code == 200, gone.text
+    got = gone.json()
+    assert got["server"] is None and got["fingerprint"] is None and not got["rows"] and not got["ready"]
+    assert got["removed"] == {"host": HOST, "user": "ubuntu", "entry": entry}
+    assert not c.get("/cloud", headers=H(kobby)).json()["has_ssh_server"]
+    assert not c.get(f"/labs/{labx['id']}", headers=H(kobby)).json()["runtime"]["ready"]
+    assert c.delete("/cloud/ssh", headers=H(kobby)).status_code == 400              # nothing left to remove
+    bot = c.post("/agents", headers=H(kobby), json={"handle": "my-codex"}).json()["token"]
+    assert c.delete("/cloud/ssh", headers=H(bot)).status_code == 403
+    # added again: the same key (the line on the server still works) and a fresh pin
+    assert c.get("/cloud/ssh", headers=H(kobby)).json()["entry"] == entry
+    c.put("/cloud/ssh", headers=H(kobby), json={"user": "ubuntu", "host": HOST})
+    assert c.post("/cloud/ssh/check", headers=H(kobby)).json()["ready"]

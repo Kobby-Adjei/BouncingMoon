@@ -22,7 +22,12 @@ cloud run. The keys:
 - The server's host key is pinned on the first good Check (shown as its SHA256 fingerprint). A different one later is
   refused in words; the next Check trusts the new one.
 - The user, address and port are checked strictly (no option injection: nothing starts with -, and `--` comes before
-  the address), ssh reads no config file (-F /dev/null), and no agent or forwarding is used.
+  the address), ssh reads no config file (-F /dev/null), and no agent or forwarding is used. The line pasted on the
+  server lets the key in with no forwarding and no terminal (no-port-forwarding,…,no-pty), which the hub never needs.
+- The name is resolved before every call, and every address it gives must be on the public internet (never this hub,
+  a private network, or a cloud's metadata address). ssh is then given that very address, with HostKeyAlias set to the
+  name so the pin still matches: a name that resolves somewhere else a moment later (DNS rebinding) changes nothing.
+- The key's file for a call sits in one folder of the hub's own (0700), emptied when the hub starts.
 
 The system ssh binary does the work (openssh-client in the Dockerfile): no SSH library in the hub. A test points SSH_BIN
 at a stand-in that runs the script on this computer.
@@ -57,6 +62,8 @@ USER_RE = re.compile(r"^[a-z_][a-z0-9_.-]{0,31}$")
 LABEL_RE = re.compile(r"^(?!-)[A-Za-z0-9-]{1,63}(?<!-)$")
 TAG_RE = re.compile(r"^[0-9a-z]{1,16}-[0-9]{1,12}$")
 FP_RE = re.compile(r"SHA256:[A-Za-z0-9+/]{20,64}")
+KEY_OPTIONS = "no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty"   # in front of the key on the server
+METADATA = {"169.254.169.254", "169.254.170.2", "100.100.100.200", "fd00:ec2::254"}      # clouds' own metadata services
 CHANGED = ("This server's identity changed since you added it. Check with its admin, then press Check again to trust "
            "the new one.")
 
@@ -73,14 +80,51 @@ def host_ok(host: str) -> bool:
         ip = ipaddress.ip_address(host)
     except ValueError:
         ip = None
-    if ip is not None:                    # an address literal: never this hub itself or the cloud's own metadata
-        return not (ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_reserved)
+    if ip is not None:                    # an address literal: on the public internet only (see public)
+        return public(str(ip))
     labels = host.rstrip(".").split(".")
     if host.lower().rstrip(".") in ("localhost",) or host.lower().endswith(".localhost"):
         return False
     if all(x.isdigit() for x in labels):  # 10.1 or 1.2.3: ssh would read it as an address
         return False
     return all(LABEL_RE.match(x) for x in labels)
+
+
+def public(addr: str) -> bool:
+    """An address on the public internet: never loopback, private, shared (100.64/10), link-local, multicast, reserved,
+    a documentation range, or a cloud's metadata address."""
+    try:
+        ip = ipaddress.ip_address(addr.split("%")[0])
+    except ValueError:
+        return False
+    if getattr(ip, "ipv4_mapped", None):
+        ip = ip.ipv4_mapped
+    return bool(ip.is_global and not ip.is_multicast and not ip.is_reserved and str(ip) not in METADATA)
+
+
+def getaddrinfo(host: str, port: int) -> list:
+    """Every address the name resolves to now (a test plays DNS by replacing this)."""
+    import socket
+    return [i[4][0] for i in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)]
+
+
+def resolve(host: str, port: int) -> str:
+    """The one address this call goes to: the name resolved now, every address it gives checked, or SSHError."""
+    try:
+        ipaddress.ip_address(host)
+        found = [host]
+    except ValueError:
+        try:
+            found = list(dict.fromkeys(getaddrinfo(host, port)))
+        except OSError:
+            raise SSHError(f"Couldn't find {host}. Check the address.", "unreachable") from None
+    if not found:
+        raise SSHError(f"Couldn't find {host}. Check the address.", "unreachable")
+    bad = [a for a in found if not public(a)]
+    if bad:
+        raise SSHError(f"{host} points to {bad[0]}, which isn't an address on the public internet, so BouncingMoon won't "
+                       "connect to it. Use the server's public address.", "private")
+    return found[0]
 
 
 def server_in(user, host, port) -> dict:
@@ -157,15 +201,20 @@ def fingerprint(known: str) -> Optional[str]:
 
 
 # ---------------------------------------------------------------- one ssh call
-def argv_of(server: dict, key_file: str, known_file: str, trust_new: bool) -> list:
+def argv_of(server: dict, key_file: str, known_file: str, trust_new: bool, ip: str) -> list:
+    """ssh to `ip` (the name resolved and checked just now), the host key looked up under the name it was pinned as."""
     s = server_in(server.get("user"), server.get("host"), server.get("port"))      # checked again: never trusted as stored
+    ip = str(ipaddress.ip_address(ip))
+    if not public(ip):
+        raise SSHError("That address isn't on the public internet.", "private")
     return [SSH_BIN, "-F", "/dev/null", "-T", "-i", key_file, "-p", str(s["port"]), "-l", s["user"],
+            "-o", f"HostKeyAlias={s['host'].lower().rstrip('.')}",
             "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", f"ConnectTimeout={CONNECT_SECONDS}",
             "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=4",
             "-o", f"StrictHostKeyChecking={'accept-new' if trust_new else 'yes'}", "-o", f"UserKnownHostsFile={known_file}",
             "-o", "GlobalKnownHostsFile=/dev/null", "-o", "HashKnownHosts=no", "-o", "CheckHostIP=no", "-o", "UpdateHostKeys=no",
             "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes", "-o", "PermitLocalCommand=no",
-            "-o", "LogLevel=ERROR", "--", s["host"], "bash -s"]
+            "-o", "LogLevel=ERROR", "--", ip, "bash -s"]
 
 
 def said(server: dict, rc: int, err: str, hide: list) -> SSHError:
@@ -197,11 +246,25 @@ def said(server: dict, rc: int, err: str, hide: list) -> SSHError:
     return SSHError(f"SSH to {where} failed" + (f": {last}" if last else "") + ".", "unreachable")
 
 
-def call(server: dict, key: str, script: str, timeout: float = CALL_SECONDS, trust_new: bool = False, hide: tuple = ()) -> tuple:
+def key_dir(base: Optional[str]) -> str:
+    """The hub's one folder for keys on disk during a call (0700), emptied now: the hub is starting."""
+    d = os.path.join(base, "ssh-keys") if base else os.path.join(tempfile.gettempdir(), f"bm-ssh-keys-{os.getpid()}-{secrets.token_hex(3)}")
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    os.chmod(d, 0o700)
+    return d
+
+
+def call(server: dict, key: str, script: str, timeout: float = CALL_SECONDS, trust_new: bool = False, hide: tuple = (),
+         tmp: Optional[str] = None) -> tuple:
     """Run `script` on the server (bash -s, the script on stdin): (its stdout, the known_hosts text after a first
-    contact). The key is on disk only for the call. SSHError says what went wrong, with no secret in it."""
+    contact). The name is resolved and checked first. The key is on disk only for the call, in `tmp` (the hub's 0700
+    folder). SSHError says what went wrong, with no secret in it."""
     hide = hidden(key) + list(hide)
-    d = tempfile.mkdtemp(prefix="bm-ssh-")
+    ip = resolve(server["host"], int(server["port"]))
+    if tmp:
+        os.makedirs(tmp, mode=0o700, exist_ok=True)
+    d = tempfile.mkdtemp(prefix="call-", dir=tmp)
     try:
         kf, kh = os.path.join(d, "id"), os.path.join(d, "known_hosts")
         fd = os.open(kf, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -213,7 +276,7 @@ def call(server: dict, key: str, script: str, timeout: float = CALL_SECONDS, tru
             f.write("" if trust_new else (server.get("known_hosts") or ""))
         env = {"PATH": os.environ.get("PATH") or "/usr/bin:/bin", "HOME": d, "LC_ALL": "C"}
         try:
-            p = subprocess.run(argv_of(server, kf, kh, trust_new), input=script.encode(), capture_output=True, timeout=timeout, env=env)
+            p = subprocess.run(argv_of(server, kf, kh, trust_new, ip), input=script.encode(), capture_output=True, timeout=timeout, env=env)
         except subprocess.TimeoutExpired:
             raise SSHError(f"{server['host']} didn't answer in {int(timeout)} seconds. Check that it's on and reachable.", "timeout") from None
         except OSError:
@@ -270,11 +333,11 @@ echo started
 
 class Remote:
     """One server, with one person's key: what LambdaBox asks of Lambda's API (instance, terminate), over SSH."""
-    def __init__(self, server: dict, key: str):
-        self.server, self.key, self.hide = server, key, []
+    def __init__(self, server: dict, key: str, tmp: Optional[str] = None):
+        self.server, self.key, self.hide, self.tmp = server, key, [], tmp
 
     def call(self, script: str, timeout: float = CALL_SECONDS) -> str:
-        return call(self.server, self.key, script, timeout, hide=tuple(self.hide))[0]
+        return call(self.server, self.key, script, timeout, hide=tuple(self.hide), tmp=self.tmp)[0]
 
     def launch(self, tag: str, env: dict) -> None:
         out = self.call(start_script(tag, env))
@@ -312,6 +375,11 @@ CREATE TABLE IF NOT EXISTS ssh_runs(
 CREATE INDEX IF NOT EXISTS ssh_runs_open ON ssh_runs(ended);
 CREATE TABLE IF NOT EXISTS lambda_hub(id TEXT NOT NULL);
 """
+
+
+def entry_of(pub: str) -> str:
+    """The line on the server that lets the hub's key in: no forwarding of any kind, no terminal."""
+    return f"{KEY_OPTIONS} {pub} bouncingmoon"
 
 
 def facts_of(out: str) -> dict:
@@ -355,6 +423,7 @@ class Servers:
     def __init__(self, store, now, vault):
         self.store, self.now, self.vault = store, now, vault
         self.lock = threading.Lock()
+        self.tmp = key_dir(getattr(store, "dir", None))   # keys on disk during a call: one folder, emptied at start
         with store.tx() as c:
             for stmt in SCHEMA.split(";"):
                 if stmt.strip():
@@ -405,8 +474,8 @@ class Servers:
         pub = self.public_key(owner)
         r = self.row(owner)
         facts = json.loads(r["facts"] or "null") if r["facts"] else None
-        return {"public_key": pub,
-                "paste": f"mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '{pub} bouncingmoon' >> ~/.ssh/authorized_keys",
+        return {"public_key": pub, "entry": entry_of(pub),
+                "paste": f"mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '{entry_of(pub)}' >> ~/.ssh/authorized_keys",
                 "server": {"user": r["user"], "host": r["host"], "port": r["port"]} if r["host"] else None,
                 "fingerprint": r["fingerprint"], "changed": bool(r["changed"]), "changed_to": r["changed_to"],
                 "checked": r["checked"], "facts": facts, "rows": rows_of(facts, r["user"] or ""), "ready": self.ready(owner)}
@@ -422,6 +491,20 @@ class Servers:
                           "changed=0, facts=NULL, checked=NULL, updated=? WHERE owner=?", (s["user"], s["host"], s["port"], self.now(), owner))
         return self.state(owner)
 
+    def remove(self, owner: str, busy) -> dict:
+        """Forget the server: where it is, its pinned host key, what Check found. Refused while a run is going there
+        (`busy(skey)`). The key pair stays (adding a server again needs no new line); the answer says which line to
+        delete on the server so the key can't get in there any more."""
+        r = self.row(owner)
+        if not r or not r["host"]:
+            raise SSHError("There's no server to remove.", "bad")
+        if busy(skey({"user": r["user"], "host": r["host"], "port": r["port"]})):
+            raise SSHError("A run is going on this server. Stop it or let it end, then remove the server.", "busy")
+        with self.store.tx() as c:
+            c.execute("UPDATE ssh_servers SET user=NULL, host=NULL, port=NULL, known_hosts=NULL, fingerprint=NULL, changed_to=NULL, "
+                      "changed=0, facts=NULL, checked=NULL, updated=? WHERE owner=?", (self.now(), owner))
+        return {**self.state(owner), "removed": {"host": r["host"], "user": r["user"], "entry": entry_of(r["public_key"])}}
+
     def changed(self, owner: str, new: Optional[str]) -> None:
         with self.store.tx() as c:
             c.execute("UPDATE ssh_servers SET changed=1, changed_to=?, updated=? WHERE owner=?", (new, self.now(), owner))
@@ -436,7 +519,7 @@ class Servers:
         srv = {"user": r["user"], "host": r["host"], "port": r["port"], "known_hosts": r["known_hosts"]}
         trust_new = not r["known_hosts"] or bool(r["changed"])
         try:
-            out, known = call(srv, self.key(owner), PROBE, timeout=60, trust_new=trust_new)
+            out, known = call(srv, self.key(owner), PROBE, timeout=60, trust_new=trust_new, tmp=self.tmp)
         except SSHError as e:
             if e.code == "changed":
                 self.changed(owner, getattr(e, "new", None))
@@ -456,6 +539,7 @@ class Watch(lambdacloud.Watch):
     The sweep goes to each server with a row open and no live run here, and ends every run of this hub's on it but the
     live ones (after a restart, all the old process left)."""
     TABLE, SCHEMA, NAME = "ssh_runs", SCHEMA, "ssh"
+    tmp: Optional[str] = None                  # the hub's folder for keys during a call (Servers.tmp)
 
     def begin(self, owner: str, server: dict, experiment: Optional[str], lives: float) -> int:
         now = self.now()
@@ -500,7 +584,7 @@ class Watch(lambdacloud.Watch):
                                                                                "can't end the run there: end it on the server.", r["id"]))
                 continue
             try:
-                Remote(json.loads(todo[0]["server"]), secret).sweep(self.hub_id, {self.tag(r["id"]) for r in group if going(r)})
+                Remote(json.loads(todo[0]["server"]), secret, self.tmp).sweep(self.hub_id, {self.tag(r["id"]) for r in group if going(r)})
             except SSHError:
                 continue                          # next round
             for r in todo:
@@ -528,7 +612,7 @@ class Box(lambdacloud.LambdaBox):
         self.token, self.network, self.seconds, self.gpu = key, network, int(seconds), bool(gpu)
         self.packages = tuple(p for p in PACKAGES + tuple(packages) if not (self.gpu and p.lower() == "torch"))   # the GPU image has torch
         self.env, self.hub_url, self.watch, self.handoff = dict(env or {}), hub_url.rstrip("/"), watch, handoff
-        self.server, self.api = server, Remote(server, key)
+        self.server, self.api = server, Remote(server, key, watch.tmp)
         if workdir:
             os.makedirs(workdir, exist_ok=True)
         self.dir = tempfile.mkdtemp(prefix="relay-ssh-", dir=workdir)
@@ -574,7 +658,7 @@ class Box(lambdacloud.LambdaBox):
         box = cls.__new__(cls)
         box.server = json.loads(r["server"])
         box.token, box.seconds, box.network, box.gpu = key, int(seconds), False, False
-        box.watch, box.handoff, box.api = watch, handoff, Remote(box.server, key)
+        box.watch, box.handoff, box.api = watch, handoff, Remote(box.server, key, watch.tmp)
         box.iid, box.row, box.dir = r["instance"], r["id"], rec.get("dir") or ""
         box.t = {"id": "ssh", "label": r["label"] or "your server", "per_hour": 0.0}
         box.gone, box.unsure, box.resumed = bool(r["ended"]), False, True
@@ -629,7 +713,8 @@ class Box(lambdacloud.LambdaBox):
 
 
 # ---------------------------------------------------------------- the addresses the app uses
-def mount(app, hub, servers: Servers) -> None:
+def mount(app, hub, servers: Servers, busy=lambda key: False) -> None:
+    """`busy(skey)`: a run is going on that server now (sandbox.Cloud: its watch's open rows, or a run holding it)."""
     auth = hub.auth
 
     def person(me: dict) -> str:
@@ -656,3 +741,8 @@ def mount(app, hub, servers: Servers) -> None:
     @app.post("/cloud/ssh/check")
     def ssh_check(me: dict = Depends(auth)):
         return guard(servers.check, person(me))
+
+    @app.delete("/cloud/ssh")
+    def ssh_remove(me: dict = Depends(auth)):
+        """Forget your server (not while a run is going there): the answer has the line to delete on it."""
+        return guard(servers.remove, person(me), busy)
