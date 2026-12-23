@@ -6,6 +6,11 @@ both draw what this says). The rules, in order:
   arms     names with several values each (arms x seeds): a dot per seed and a mean tick per arm; with exactly two arms
            the difference of the means is said above the chart and marked on it
   named    one value per name: horizontal bars from 0, largest first, the names in their own column
+
+A chart that names its baseline (one of its names) and which way is better, over arms or named values, is first drawn
+against it: the baseline is the line at 0 and each other name a bar of its difference (its mean's) from it, best first,
+above the baseline to the right and below it to the left, with one line above it saying how many beat the baseline. Bars from
+0 of the raw values would draw 9.56 and 9.55 alike.
   groups   several series over the same names: dots, each series its own mark
   ordered  numbers along x, in order: a line
 
@@ -19,7 +24,7 @@ CATS_MAX = 24                 # names a chart shows whole; past this the table i
 TINY = 0.01                   # a spread under 1% of the values: bars from 0 would all look the same
 QUARTER = 0.25                # bars only when the spread is at least a quarter of the largest value
 KIND_FORM = {"strip": "dots", "bar": "bars", "line": "line"}
-NAME = {"dots": "Dots", "bars": "Bars", "line": "A line", "table": "A table", "number": "One number"}
+NAME = {"dots": "Dots", "bars": "Bars", "line": "A line", "table": "A table", "number": "One number", "versus": "Differences"}
 
 
 def sig4(v: float) -> float:
@@ -88,18 +93,23 @@ def pick(b: dict, every: list | None = None, flat: bool = True) -> dict:
     else:
         rule = "groups"
     centre = [_mean(groups[(0, c)]) for c in cats] if rule == "arms" else vals
-    spread, top = max(vals) - min(vals), max(abs(v) for v in centre)
+    spread, top = max(centre) - min(centre), max(abs(v) for v in centre)     # bars of means: the means' own spread, not the seeds'
     bars_ok = not off and (min(centre) <= 0 or spread >= QUARTER * top)
     forms = {"ordered": ["line", "dots"], "many": [], "arms": ["dots", "bars"], "named": ["bars", "dots"], "groups": ["dots", "bars"]}[rule]
     forms = [f for f in forms if f != "bars" or bars_ok]
+    vs = versus(b, rule, cats, groups)
+    if vs:
+        forms.insert(0, "versus")
     if line_ok and "line" not in forms and rule != "many":
         forms.append("line")
     if rule == "many" and line_ok:
         forms.append("line")
     forms.append("table")
     first = forms[0]
-    chose = asked if asked in forms and rule != "many" else first
+    chose = "versus" if vs else asked if asked in forms and rule != "many" else first
     out = {"rule": rule, "pick": chose, "forms": forms, "offset": off and chose in ("dots", "line")}
+    if vs:
+        out["versus"] = vs
     arms = [{"name": c, "n": len(groups[(0, c)]), "mean": _mean(groups[(0, c)])} for c in cats] if rule == "arms" else []
     if rule == "arms" and len(arms) == 2 and all(a["n"] >= 2 for a in arms):
         lo, hi = sorted(arms, key=lambda a: a["mean"])
@@ -108,8 +118,53 @@ def pick(b: dict, every: list | None = None, flat: bool = True) -> dict:
     return out
 
 
+def versus(b: dict, rule: str, cats: list, groups: dict) -> dict | None:
+    """Each name against the chart's baseline, when it names one: {base, value, better, rows: [{name, d, v, n}]}, the
+    rows best first (lowest difference first when which way is better isn't said), d the name's mean less the
+    baseline's. None when the chart has no baseline among its names, is more than one series, or has nothing to set
+    against it."""
+    base = b.get("baseline")
+    if rule not in ("arms", "named") or not base or base not in cats or len(cats) < 2:
+        return None
+    if rule == "arms" and len(cats) == 2:
+        return None                            # two arms: the dots and the difference of their means say it already
+    better = b.get("better") if b.get("better") in ("lower", "higher") else None
+    bv = _mean(groups[(0, base)])
+    rows = [{"name": c, "v": _mean(groups[(0, c)]), "n": len(groups[(0, c)])} for c in cats if c != base]
+    for r in rows:
+        r["d"] = r["v"] - bv
+    rows.sort(key=lambda r: -r["d"] if better == "higher" else r["d"])
+    return {"base": base, "value": bv, "n": len(groups[(0, base)]), "better": better, "rows": rows}
+
+
+def versus_says(vs: dict) -> str:
+    """The one line above a chart against its baseline: how many beat it, by the means alone (the gates judge it)."""
+    rows, base, better, n = vs["rows"], vs["base"], vs["better"], len(vs["rows"])
+    avg = " on average" if any(r["n"] > 1 for r in rows) or vs["n"] > 1 else ""
+    if better is None:                          # which way is better isn't said: above and below, never "beat"
+        up, down = sum(r["d"] > 0 for r in rows), sum(r["d"] < 0 for r in rows)
+        if n == 1:
+            return f"{rows[0]['name']} is {'above' if up else 'below' if down else 'level with'} {base}{avg}."
+        for k, way in ((up, "above"), (down, "below")):
+            if k == n:
+                return f"{'Both' if n == 2 else f'All {n}'} are {way} {base}{avg}."
+        return f"{up} of {n} {'is' if up == 1 else 'are'} above {base}{avg}."
+    won = [r for r in rows if (r["d"] < 0 if better == "lower" else r["d"] > 0)]
+    if not won:
+        return f"{rows[0]['name']} didn't beat {base}{avg}." if n == 1 else f"Neither beat {base}{avg}." if n == 2 else f"None of the {n} beat {base}{avg}."
+    if len(won) == n:
+        return f"{won[0]['name']} beat {base}{avg}." if n == 1 else f"{'Both' if n == 2 else f'All {n}'} beat {base}{avg}."
+    if len(won) == 1:
+        return f"{won[0]['name']} beat {base}{avg}, the other{'' if n == 2 else ' ' + str(n - 1)} didn't."
+    return f"{len(won)} of {n} beat {base}{avg}."
+
+
 def _why(rule, chose, asked, out, cats, arms, nser, off, bars_ok) -> str:
     """Which rule picked the form, short: what the ⓘ beside the chart says."""
+    if chose == "versus":
+        each = {a["n"] for a in arms}
+        return (f"Differences from {out['versus']['base']}, because the chart names it as the baseline"
+                + (f": each bar is the mean of its {next(iter(each))} seeds less {out['versus']['base']}'s." if len(each) == 1 and next(iter(each)) > 1 else "."))
     each = {a["n"] for a in arms}
     seeds = "" if not each else f"{next(iter(each))} seeds each" if len(each) == 1 else f"{min(each)} to {max(each)} seeds"
     say = {

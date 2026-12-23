@@ -209,3 +209,99 @@ def test_a_line_runs_through_its_points_in_x_order():
               "const n = walk(r.svg); return { pts: n.find((x) => x.tag === 'polyline').props.points, end: n.filter((x) => x.props.class === 'cf-v').map((x) => x.props.text) }; })()")
     xs = [float(p.split(",")[0]) for p in got["pts"].split()]
     assert xs == sorted(xs) and got["end"] == ["9"]
+
+
+# ---- a chart against its baseline (Dec 22: five arms of code perplexity drawn as bars from 0 all looked the same, and a
+# reader took "taller" for better; the baseline beat every arm)
+from relay.chartform import versus_says
+
+SURGERY = arms(("untouched Pythia", [13.7866, 11.5740, 7.6423, 9.5538, 5.1723]),
+               ("1 layer", [13.8241, 11.5746, 7.7032, 9.5732, 5.1804]),
+               ("3 neighbouring layers", [13.8262, 11.5555, 7.6442, 9.5907, 5.1995]),
+               ("3 scattered layers", [13.8967, 11.6350, 7.6975, 9.6429, 5.1965]),
+               ("3 random layers", [13.9750, 11.6974, 7.7324, 9.6891, 5.2301]))
+
+
+def test_bars_of_arm_means_are_judged_by_the_means_spread_not_the_seeds():
+    f = pick(chart("bar", SURGERY))                     # seeds from 5.2 to 14.0, means from 9.546 to 9.665
+    assert f["rule"] == "arms" and "bars" not in f["forms"] and f["pick"] == "dots" and "asked for bars" in f["why"]
+    assert "bars" in pick(chart("strip", PYB))["forms"]  # means 0.873 and 0.534: bars from 0 show that
+
+
+def test_a_chart_with_a_baseline_is_drawn_as_each_names_difference_from_it():
+    f = pick(chart("bar", SURGERY, baseline="untouched Pythia", better="lower"))
+    assert f["pick"] == "versus" and f["forms"][0] == "versus" and f["forms"][-1] == "table"
+    vs = f["versus"]
+    assert vs["base"] == "untouched Pythia" and round(vs["value"], 4) == 9.5458 and vs["better"] == "lower"
+    assert [r["name"] for r in vs["rows"]] == ["3 neighbouring layers", "1 layer", "3 scattered layers", "3 random layers"]
+    assert [round(r["d"], 3) for r in vs["rows"]] == [0.017, 0.025, 0.068, 0.119]
+    assert versus_says(vs) == "None of the 4 beat untouched Pythia on average."
+    assert "Differences from untouched Pythia" in f["why"] and "mean of its 5 seeds" in f["why"]
+    g2 = [["untouched Pythia", 11.5740], ["3 neighbouring layers", 11.5555], ["1 layer", 11.5746], ["3 scattered layers", 11.6350]]
+    one = pick(chart("bar", g2, baseline="untouched Pythia", better="lower"))
+    assert one["rule"] == "named" and one["versus"]["rows"][0]["name"] == "3 neighbouring layers" and one["versus"]["rows"][0]["d"] < 0
+    assert versus_says(one["versus"]) == "3 neighbouring layers beat untouched Pythia, the other 2 didn't."
+    hi = pick(chart("bar", g2, baseline="untouched Pythia", better="higher"))["versus"]
+    assert [r["name"] for r in hi["rows"]][0] == "3 scattered layers" and versus_says(hi) == "2 of 3 beat untouched Pythia."
+    plain = pick(chart("bar", g2, baseline="untouched Pythia"))["versus"]      # which way is better not said: no "beat"
+    assert plain["better"] is None and versus_says(plain) == "2 of 3 are above untouched Pythia."
+    says = lambda pts, better=None: versus_says(pick(chart("bar", pts, baseline="A", better=better))["versus"])
+    assert says([["A", 1], ["B", 2], ["C", 0.5]]) == "1 of 2 is above A."
+    assert says([["A", 1], ["B", 2]]) == "B is above A." and says([["A", 1], ["B", 0.5]]) == "B is below A."
+    assert says([["A", 1], ["B", 2], ["C", 3]]) == "Both are above A." and says([["A", 1], ["B", 2], ["C", 3]], "higher") == "Both beat A."
+    assert says([["A", 1], ["B", 2], ["C", 3]], "lower") == "Neither beat A." and says([["A", 1], ["B", 2]], "lower") == "B didn't beat A."
+    assert says([["A", 1], ["B", 0.5], ["C", 3]], "lower") == "B beat A, the other didn't."
+    two = pick(chart("strip", PYB, baseline="pythia-160m", better="lower"))      # two arms: the dots and their difference say it
+    assert two["pick"] == "dots" and "versus" not in two and two["diff"]
+
+
+def test_a_baseline_must_be_one_of_the_charts_names_and_better_lower_or_higher():
+    import pytest
+    with pytest.raises(SHOW.ShowError, match="baseline: one of the chart's names"):
+        chart("bar", SURGERY, baseline="Pythia")
+    with pytest.raises(SHOW.ShowError, match="better: lower or higher"):
+        chart("bar", SURGERY, baseline="untouched Pythia", better="down")
+    assert "baseline?, better?: lower|higher" in SHOW.DESCRIPTION
+
+
+def test_a_runs_chart_of_its_declared_metric_is_drawn_against_the_declared_baseline():
+    rows = [{"name": "code_perplexity", "value": v, "seed": str(i + 1), "arm": a} for a, vs in
+            (("pythia_original", [13.7866, 11.5740, 7.6423]), ("adjacent_layers", [13.8262, 11.5555, 7.6442]),
+             ("scattered_layers", [13.8967, 11.6350, 7.6975])) for i, v in enumerate(vs)]
+    b = SHOW.run_charts(rows, {"metric": "code_perplexity", "arm": "adjacent_layers", "baseline": "pythia_original", "higher": False})[0]
+    assert b["baseline"] == "pythia original" and b["better"] == "lower" and b["form"]["pick"] == "versus"
+    assert versus_says(b["form"]["versus"]) == "Neither beat pythia original on average."
+    rows = [{"name": "acc", "value": v + i / 100, "seed": str(i), "arm": a} for a, v in ((None, 0.5), ("tuned", 0.6), ("other", 0.55)) for i in range(3)]
+    b = SHOW.run_charts(rows, {"metric": "acc", "arm": "tuned", "baseline": None, "bar": 0.58, "higher": True})[0]
+    assert "baseline" not in b and b["form"]["pick"] != "versus"          # a test against a bar: rows with no arm aren't its baseline
+
+
+def test_the_app_and_the_shared_page_draw_the_differences_and_say_the_same():
+    b = chart("bar", SURGERY, baseline="untouched Pythia", better="lower")
+    page = readonly.show_chart(b)
+    assert "class='cf-bar cf-vbar'" in page and "class=cf-zero" in page and ">+0.017<" in page and ">+0.119<" in page
+    assert "<b>None of the 4 beat untouched Pythia on average.</b>" in page and "lower is better, bars to the right are worse" in page
+    assert "untouched Pythia, 9.546" in page and page.index("3 neighbouring layers") < page.index("3 random layers")
+    f = wire(pick(b))
+    got = _js(f"(() => {{ const b = {_blk(b, f)}; const r = cfVersus(b, cfData(b), b.form, 560); "
+              f"return {{ says: cfVersusSays(b.form.versus), t: texts(r.svg) }}; }})()")
+    assert got["says"] == versus_says(f["versus"])
+    assert "+0.017" in got["t"] and "+0.119" in got["t"] and "untouched Pythia, 9.546" in got["t"]
+    win = chart("bar", [["base", 10.0], ["a", 9.9], ["b", 10.2]], baseline="base", better="lower")
+    t = _js(f"(() => {{ const b = {_blk(win)}; return texts(cfVersus(b, cfData(b), b.form, 560).svg); }})()")
+    assert t == ["base, 10", "a", "−0.100", "b", "+0.200"]        # 3 significant digits of the largest gap
+    assert ">−0.100<" in readonly.show_chart(win) and ">+0.200<" in readonly.show_chart(win)
+    small = chart("bar", [["base", 1000.5], ["B", 1000.8], ["C", 1000.2], ["D", 1000.9]], baseline="base", better="lower")
+    t = _js(f"(() => {{ const b = {_blk(small)}; return texts(cfVersus(b, cfData(b), b.form, 560).svg); }})()")
+    assert [x for x in t if x[0] in "+−"] == ["−0.300", "+0.300", "+0.400"] and ">−0.300<" in readonly.show_chart(small)
+    narrow = chart("bar", [["base", 1.0], ["learning rate warmup with cosine decay one", 1.0113], ["learning rate warmup with cosine decay two", 0.9887]],
+                   baseline="base", better="lower")
+    for W in (260, 320):                                        # every label inside the chart, however narrow
+        got = _js(f"(() => {{ const b = {_blk(narrow)}; const r = cfVersus(b, cfData(b), b.form, {W}); "
+                  f"return walk(r.svg).filter((n) => n.tag === 'text' && /^[+−]/.test(n.props.text)).map((n) => [+n.props.x, n.props['text-anchor'], n.props.text]); }})()")
+        for x, anchor, txt in got:
+            w = len(txt) * 7.4
+            assert (x + w if anchor == "start" else x) <= W and (x - w if anchor == "end" else x) >= 0, (W, x, anchor, txt)
+    # the direction words go with the differences only: under dots they'd be false
+    dots = _js(f"(() => {{ const b = {_blk(b, f)}; return b.form.pick; }})()")
+    assert dots == "versus" and "bars to the right" not in readonly.show_chart({**b, "form": {**pick(b), "pick": "dots"}})

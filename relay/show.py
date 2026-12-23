@@ -69,7 +69,9 @@ DESCRIPTION = (
     "{type: table, title?, columns: [..], rows: [[..]]}; "
     "{type: compare, title?, left: {title, items}, right: {title, items}}; "
     "{type: metric, label, value, unit?, delta?, delta_label?, better?: up|down}; "
-    "{type: chart, kind: strip|bar|line, title?, x_label?, y_label?, series: [{name?, points: [[x, y], ...] or [y, ...]}]}; "
+    "{type: chart, kind: strip|bar|line, title?, x_label?, y_label?, series: [{name?, points: [[x, y], ...] or [y, ...]}], "
+    "baseline?, better?: lower|higher} (baseline: the name the others are measured against, e.g. the untouched model; "
+    "give it and which way is better whenever there is one, and each name is drawn as its difference from it); "
     "{type: callout, tone: note|warning, text} (a warning needs a choices block with exactly two options: the recommendation "
     "first with primary: true, then the alternative. Use a note if the person has nothing to do); "
     "{type: link, label, to: {kind: cell|run|paper|file, id} or {kind: url, url: https://…}}; "
@@ -414,7 +416,7 @@ def block(b, i: int) -> dict:
                 "delta": None if b.get("delta") is None else _num(b["delta"], f"{where}.delta"),
                 "delta_label": _text(b.get("delta_label"), f"{where}.delta_label", LABEL_MAX, required=False), "better": better}
     if t == "chart":
-        _keys(b, where, {"type", "kind", "title", "x_label", "y_label", "series"}, {"kind", "series"})
+        _keys(b, where, {"type", "kind", "title", "x_label", "y_label", "series", "baseline", "better"}, {"kind", "series"})
         if b["kind"] not in CHART_KINDS:
             raise ShowError(f"{where}.kind: strip, bar or line (a grid of numbers is type heatmap; points on a plane, type scatter).")
         series, total = [], 0
@@ -439,9 +441,19 @@ def block(b, i: int) -> dict:
             raise ShowError(f"{where}.series: at most {POINTS_MAX * 2} points in all.")
         if b["kind"] == "line" and any(isinstance(p[0], str) for s in series for p in s["points"]):
             raise ShowError(f"{where}: a line chart's x values are numbers.")
-        return {"type": t, "kind": b["kind"], "title": _text(b.get("title"), f"{where}.title", TITLE_MAX, required=False),
-                "x_label": _text(b.get("x_label"), f"{where}.x_label", LABEL_MAX, required=False),
-                "y_label": _text(b.get("y_label"), f"{where}.y_label", LABEL_MAX, required=False), "series": series}
+        out = {"type": t, "kind": b["kind"], "title": _text(b.get("title"), f"{where}.title", TITLE_MAX, required=False),
+               "x_label": _text(b.get("x_label"), f"{where}.x_label", LABEL_MAX, required=False),
+               "y_label": _text(b.get("y_label"), f"{where}.y_label", LABEL_MAX, required=False), "series": series}
+        if b.get("baseline") is not None:
+            base = _text(b["baseline"], f"{where}.baseline", LABEL_MAX)
+            if base not in {str(p[0]) for s in series for p in s["points"]}:
+                raise ShowError(f"{where}.baseline: one of the chart's names (its x values), the one the others are measured against.")
+            out["baseline"] = base
+        if b.get("better") is not None:
+            if b["better"] not in ("lower", "higher"):
+                raise ShowError(f"{where}.better: lower or higher (which way is good).")
+            out["better"] = b["better"]
+        return out
     if t == "picture":
         _keys(b, where, {"type", "file", "title", "caption"}, {"file", "title"})
         f = b["file"].strip() if isinstance(b["file"], str) else ""
@@ -584,6 +596,8 @@ def run_charts(rows: list, test: Optional[dict] = None, cap: int = RUN_CHARTS) -
                 pts += [[names_[a], m["value"]] for m in mine[:each]]
                 who += [m["who"] for m in mine[:each]]
             b = {"type": "chart", "kind": "strip", "x_label": "version", "series": [{"points": pts}]}
+            if declared and test.get("baseline") is not None and test["baseline"] in names_:     # a bar isn't a version on the chart     # drawn against the declared baseline, which way is better said
+                b["baseline"], b["better"] = names_[test["baseline"]], "higher" if test.get("higher", True) else "lower"
         elif None not in seeds and len(set(seeds)) == len(seeds):
             col = _label(_readable(arms[0]), 30) if arms[0] else "every seed"
             b = {"type": "chart", "kind": "strip", "x_label": "version" if arms[0] else None,

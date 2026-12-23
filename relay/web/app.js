@@ -98,7 +98,7 @@ const IC = {
   send: p16("M2.5 8h9M8 4.2L11.8 8 8 11.8"),
   link: p16("M6.8 9.2a2.6 2.6 0 0 0 3.7 0l2-2a2.6 2.6 0 0 0-3.7-3.7l-.8.8", "M9.2 6.8a2.6 2.6 0 0 0-3.7 0l-2 2a2.6 2.6 0 0 0 3.7 3.7l.8-.8"),
   // a chart's forms, in its ⋯ (showChart): one number, dots, bars, a line, a table
-  cf_number: () => CF_ICON.number(), cf_dots: () => CF_ICON.dots(), cf_bars: () => CF_ICON.bars(), cf_line: () => CF_ICON.line(), cf_table: () => CF_ICON.table(),
+  cf_number: () => CF_ICON.number(), cf_dots: () => CF_ICON.dots(), cf_bars: () => CF_ICON.bars(), cf_line: () => CF_ICON.line(), cf_table: () => CF_ICON.table(), cf_versus: () => CF_ICON.versus(),
 };
 
 // ---- the theme: the system's by default, or the one picked in View › Theme (theme.js applies it before the first paint)
@@ -7541,11 +7541,12 @@ function showChoices(c, x, b) {
 // the ⓘ says which rule picked it. Ink on paper: colour is for state only, so series differ by shape and lines by dashes
 const SERIES_INK = ["fill:var(--ink)", "fill:var(--bg)", "fill:var(--ink);fill-opacity:.4", "fill:var(--bg);stroke-dasharray:3 2"];
 const SERIES_DASH = ["", "6 4", "2 3", "9 3 2 3"];
-const CF_NAME = { number: "Number", dots: "Dots", bars: "Bars", line: "Line", table: "Table" };
+const CF_NAME = { number: "Number", dots: "Dots", bars: "Bars", line: "Line", table: "Table", versus: "Differences" };
 const CF_ICON = {
   number: p16("M3 6.5h10M3 9.5h10"),
   dots: () => i16(...[[4.5, 4.5], [4.5, 10], [11.5, 7], [11.5, 12.5]].map(([cx, cy]) => s("circle", { cx, cy, r: "1.7", fill: "currentColor", stroke: "none" })), s("path", { d: "M2 7.3h5M9 9.8h5" })),
   bars: p16("M2.2 2v12", "M2.2 4h10.5M2.2 8h6.8M2.2 12h4"),
+  versus: p16("M6.5 2v12", "M6.5 4h6M6.5 8h-4M6.5 12h3.5"),
   line: p16("M2 12.5l3.6-5 3.2 2.6L14 3.5"),
   table: () => i16(s("rect", { x: "2", y: "3", width: "12", height: "10", rx: "1.2" }), s("path", { d: "M2 6.4h12M2 9.7h12M6.6 3v10" })),
   info: () => i16(s("circle", { cx: "8", cy: "8", r: "6" }), s("path", { d: "M8 7.2v4" }), s("circle", { cx: "8", cy: "4.9", r: ".5", fill: "currentColor" })),
@@ -7692,6 +7693,51 @@ function cfRows(b, d, f, W, kind) {
   });
   return { svg, base: ax.offset ? ax.fmt(ax.list[0]) : null };
 }
+// each name against the chart's baseline (chartform.versus): the baseline is the line at 0, each other name a bar of its
+// difference, best first; above it to the right, below it to the left, so a bar's length is the gap and not the value
+function cfVersus(b, d, f, W) {
+  const vs = f.versus, rows = vs.rows, unit = b.y_label ? " " + b.y_label : "";
+  const ref = 10 * Math.max(...rows.map((r) => Math.abs(r.d))) || vs.value, lab = (r) => cfSign(r.d, ref);     // 3 significant digits of the largest gap
+  const room = (sg) => Math.max(0, ...rows.filter((r) => Math.sign(r.d) === sg).map((r) => cfW(lab(r), true))) + 14;
+  const lo = Math.min(0, ...rows.map((r) => r.d)), hi = Math.max(0, ...rows.map((r) => r.d)), span = hi - lo || 1;
+  const PL = lo < 0 ? room(-1) : 0, R = room(1);
+  const maxName = Math.max(24, Math.min(Math.max(...rows.map((r) => cfW(r.name))), W * 0.38, W - PL - R - 56)), names = rows.map((r) => cfWrap(r.name, maxName));
+  const L = Math.ceil(maxName) + 16;
+  const x = (v) => L + PL + (v - lo) / span * Math.max(40, W - L - PL - R), x0 = x(0);
+  const top = 24, rowH = (k) => Math.max(36, names[k].length * 18 + 14);
+  let yy = top; const ys = rows.map((r, k) => { const at = yy + rowH(k) / 2; yy += rowH(k); return at; });
+  const H = yy + 4, head = `${vs.base}, ${shownum(vs.value)}`, hw = cfW(head);
+  const svg = s("svg", { class: "plot sb-chart", width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: "img",
+    "aria-label": `${b.title ? b.title + ". " : ""}Against ${vs.base} (${shownum(vs.value)}): ${rows.map((r) => `${r.name} ${lab(r)}`).join(", ")}.` },
+    s("text", { class: "cf-tick", x: Math.max(hw / 2, Math.min(W - hw / 2, x0)).toFixed(1), y: 14, "text-anchor": "middle", text: head }));
+  rows.forEach((r, k) => {
+    const cy = ys[k], xe = x(r.d), w = Math.abs(xe - x0), sg = r.d >= 0 ? 1 : -1, rr = Math.min(4, w / 2), t0 = cy - 10, b0 = cy + 10;
+    names[k].forEach((ln, j) => svg.append(s("text", { class: "cf-name", x: L - 10, y: (cy + 4.5 + (j - (names[k].length - 1) / 2) * 18).toFixed(1), "text-anchor": "end", text: ln })));
+    const dd = w < 0.5 ? `M${x0} ${t0}h0.5V${b0}h-0.5Z` : `M${x0.toFixed(1)} ${t0.toFixed(1)}H${(xe - sg * rr).toFixed(1)}a${rr} ${rr} 0 0 ${sg > 0 ? 1 : 0} ${sg * rr} ${rr}V${(b0 - rr).toFixed(1)}a${rr} ${rr} 0 0 ${sg > 0 ? 1 : 0} ${-sg * rr} ${rr}H${x0.toFixed(1)}Z`;
+    const tip = `${r.name}: ${shownum(r.v)}${unit} against ${shownum(vs.value)} for ${vs.base}${r.n > 1 || vs.n > 1 ? ", means of their seeds" : ""}`;
+    svg.append(s("path", { class: "cf-bar cf-vbar", d: dd, "data-tip": tip }),
+      s("text", { class: "cf-v", x: (sg > 0 ? Math.max(xe, x0 + 0.5) + 7 : xe - 7).toFixed(1), y: (cy + 4.5).toFixed(1), "text-anchor": sg > 0 ? "start" : "end", text: lab(r) }));
+  });
+  svg.append(s("line", { class: "cf-zero", x1: x0.toFixed(1), x2: x0.toFixed(1), y1: top - 4, y2: H - 4 }));
+  return { svg, base: null };
+}
+// the one line above a chart against its baseline: how many beat it (chartform.versus_says, the same words)
+function cfVersusSays(vs) {
+  const rows = vs.rows, base = vs.base, n = rows.length, avg = rows.some((r) => r.n > 1) || vs.n > 1 ? " on average" : "";
+  const all = n === 2 ? "Both" : `All ${n}`;
+  if (!vs.better) {                                    // which way is better isn't said: above and below, never "beat"
+    const up = rows.filter((r) => r.d > 0).length, down = rows.filter((r) => r.d < 0).length;
+    if (n === 1) return `${rows[0].name} is ${up ? "above" : down ? "below" : "level with"} ${base}${avg}.`;
+    if (up === n) return `${all} are above ${base}${avg}.`;
+    if (down === n) return `${all} are below ${base}${avg}.`;
+    return `${up} of ${n} ${up === 1 ? "is" : "are"} above ${base}${avg}.`;
+  }
+  const won = rows.filter((r) => vs.better === "lower" ? r.d < 0 : r.d > 0);
+  if (!won.length) return n === 1 ? `${rows[0].name} didn't beat ${base}${avg}.` : n === 2 ? `Neither beat ${base}${avg}.` : `None of the ${n} beat ${base}${avg}.`;
+  if (won.length === n) return n === 1 ? `${won[0].name} beat ${base}${avg}.` : `${all} beat ${base}${avg}.`;
+  if (won.length === 1) return `${won[0].name} beat ${base}${avg}, the other${n === 2 ? "" : " " + (n - 1)} didn't.`;
+  return `${won.length} of ${n} beat ${base}${avg}.`;
+}
 // a line over an ordered x: a crosshair finds the nearest x and says every series' value there
 function cfLine(b, d, f, W, dotsOnly, tipAt) {
   d = { ...d, ser: d.ser.map((x) => ({ ...x, points: [...x.points].sort((p, q) => p[0] - q[0]) })) };     // drawn in x order
@@ -7784,6 +7830,8 @@ function cfMore(b, f, cur, key, redraw) {
 // notebook's read leaves them out, so a big notebook stays small)
 function cfWhy(b, f, d) {
   if (f.why) return f.why;
+  if (f.pick === "versus") { const each = uniq(d.cols.map((c) => c.pts.length));
+    return `Differences from ${f.versus.base}, because the chart names it as the baseline` + (f.rule === "arms" && each.length === 1 && each[0] > 1 ? `: each bar is the mean of its ${each[0]} seeds less ${f.versus.base}'s.` : "."); }
   const cur = f.pick, asked = { strip: "dots", bar: "bars", line: "line" }[b.kind], ns = d.ser.length, nc = d.cols.length;
   const each = uniq(d.cols.map((c) => c.pts.length)), seeds = each.length === 1 ? `${each[0]} seeds each` : `${Math.min(...each)} to ${Math.max(...each)} seeds`;
   const barsOk = f.forms.includes("bars");
@@ -7822,7 +7870,10 @@ function showChart(b, o = {}) {           // o.own: the hub's own chart of a run
     cur === "line" ? pic(26, 10, s("line", { x1: 1, x2: 25, y1: 5, y2: 5, style: "stroke:var(--ink)", "stroke-width": "2", "stroke-dasharray": SERIES_DASH[k % 4] || null }))
       : pic(12, 12, s("circle", { cx: 6, cy: 6, r: 4.5, style: `stroke:var(--ink);${SERIES_INK[k % 4]}`, "stroke-width": "1.4" })), x.name || `series ${k + 1}`))) : null;
   let say = null;
-  if (f.diff) {
+  if (f.versus && cur === "versus") {
+    const bt = f.versus.better, dir = bt ? `${bt} is better, bars to the right are ${bt === "lower" ? "worse" : "better"}` : `bars to the right are above it`;
+    say = h("p", { class: "cf-say" }, h("b", { text: cfVersusSays(f.versus) }), h("span", { class: "dim", text: ` · ${dir}` }));
+  } else if (f.diff) {
     const up = /higher is better/.test(b.title || ""), [n1, n2] = f.diff.seeds, unit = b.y_label ? ` ${b.y_label}` : "";
     say = h("p", { class: "cf-say" }, h("b", { text: up ? f.diff.higher : f.diff.lower }), ` is ${up ? "higher" : "lower"} by `, h("b", { text: cfFix(f.diff.by, Math.max(...d.cols.map((c) => Math.abs(cfMean(c.pts.map((p) => p.v)))))) }), unit,
       h("span", { class: "dim", text: n1 === n2 ? ` · mean of ${n1} seeds each` : ` · means of ${n1} and ${n2} seeds` }));
@@ -7835,7 +7886,7 @@ function showChart(b, o = {}) {           // o.own: the hub's own chart of a run
   const paint = (W) => {
     drawnAt = W;
     if (cur === "table") { fill(fig, h("div", { class: "sb-scroll" }, cfTable(b, d, f))); cap.textContent = b.cut || ""; cap.hidden = !b.cut; return; }
-    const r = cur === "line" ? cfLine(b, d, f, W, false, tipAt) : cur === "bars" ? cfRows(b, d, f, W, "bars")
+    const r = cur === "versus" ? cfVersus(b, d, f, W) : cur === "line" ? cfLine(b, d, f, W, false, tipAt) : cur === "bars" ? cfRows(b, d, f, W, "bars")
       : f.rule === "named" || (f.rule === "many" && !d.multi) ? cfRows(b, d, f, W, "dots") : f.rule === "ordered" ? cfLine(b, d, f, W, true, tipAt) : cfDots(b, d, f, W);
     fill(fig, r.svg);
     const words = [r.base ? `The axis counts up from ${r.base}.` : null, cur === "bars" && f.rule === "arms" ? `Each bar is the mean of its seeds.` : null, b.cut || null].filter(Boolean).join(" ");
