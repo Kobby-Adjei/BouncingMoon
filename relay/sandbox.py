@@ -1497,6 +1497,12 @@ class Cloud:
             reqs = json.loads(x["requirements"] or "[]")
             gpu = size["gpu"] if x["preset"] == "pytorch-gpu" else None
             extra = tuple(reqs) + (("torch",) if gpu and not any(r.lower().startswith("torch") for r in reqs) else ())
+            code, ipy = x["code"], False
+            if x["filename"].endswith(".ipynb"):          # a notebook: its code cells, in order, as one script
+                from .experiments import IPYTHON, notebook_script
+                code, ipy = notebook_script(x["code"])
+                if ipy and not any(re.match(r"ipython\b", r.strip(), re.I) for r in reqs):
+                    extra += (IPYTHON,)
             network = bool(x["network"]) if "network" in x.keys() else False
             calls = {}
             if models:                                # its model token and the hub's address: never a key
@@ -1598,13 +1604,9 @@ class Cloud:
             staged = self.stage(box, lab, tuple(json.loads(x["inputs"] or "[]")), code=x["code"], state=st, who=x["proposed_by"])
             ex.set_staged(eid, [f"{f['name']}:{f['sha256']}" for f in staged])     # what a run again has to match
             ex.cloud_log(eid, self.staged_note(staged, st.get("short") or (), st.get("left") or ""))
-            code = x["code"]
-            if x["filename"].endswith(".ipynb"):          # a notebook: run its code cells in order
-                try:
-                    code = "\n\n".join("".join(c["source"]) if isinstance(c["source"], list) else c["source"]
-                                       for c in json.loads(x["code"])["cells"] if c.get("cell_type") == "code")
-                except Exception:
-                    pass
+            if ipy:
+                ex.cloud_log(eid, "Some cells use IPython's own lines (! and %), so every cell runs through IPython first, "
+                                  "as in Jupyter.\n")
             # its output goes to the cell as it comes, whole lines only and with the run's model token taken out (a token
             # cut across two chunks would otherwise slip past the scrub)
             secret = calls["env"]["BM_MODEL_TOKEN"] if models else None

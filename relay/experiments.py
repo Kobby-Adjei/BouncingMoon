@@ -117,6 +117,75 @@ def imports_of(code: str, filename: str = "main.py") -> list:
     return out
 
 
+def _strip_bom(t: str) -> str:
+    return t[1:] if t.startswith("\ufeff") else t
+
+
+def notebook_cells(code: str) -> Optional[list]:
+    """A notebook's code cells' source, in order, or None when it isn't a notebook's JSON."""
+    try:
+        raw = [x for x in (json.loads(code).get("cells") or []) if isinstance(x, dict) and x.get("cell_type") == "code"]
+        return [_strip_bom("".join(map(str, x.get("source") or [])) if isinstance(x.get("source"), list) else str(x.get("source") or ""))
+                for x in raw]
+    except (ValueError, AttributeError, TypeError):
+        return None
+
+
+# IPython runs a cloud notebook's ! and % lines (BSD licence). 9.x needs Python 3.11 or later, as every run image has.
+IPYTHON = "ipython>=9,<10"
+
+NOTEBOOK_RUNNER = '''# The notebook's code cells, run in order in one namespace. Some cells use IPython's own syntax (! and % lines),
+# so each cell goes through IPython's rewriter first, as Jupyter does, and then runs as Python.
+import sys as _bm_sys, linecache as _bm_lines, ast as _bm_ast, inspect as _bm_inspect, traceback as _bm_traceback
+from IPython.core.interactiveshell import InteractiveShell as _bm_Shell
+from IPython.display import display
+_bm_shell = _bm_Shell.instance(user_ns=globals(), user_module=_bm_sys.modules["__main__"])
+_bm_shell.enable_gui = lambda gui=None: None         # %matplotlib inline: no window here, figures are saved to files
+_bm_loop = None
+for _bm_n, _bm_src in enumerate(_bm_cells, 1):
+    _bm_name = f"cell {_bm_n}"
+    _bm_py = _bm_shell.transform_cell(_bm_src)
+    _bm_lines.cache[_bm_name] = (len(_bm_py), None, _bm_py.splitlines(True), _bm_name)
+    try:
+        _bm_code = compile(_bm_py, _bm_name, "exec", flags=_bm_ast.PyCF_ALLOW_TOP_LEVEL_AWAIT, dont_inherit=True)
+        _bm_ran = eval(_bm_code, globals())
+        if _bm_code.co_flags & _bm_inspect.CO_COROUTINE:   # a cell that awaits at its top level, as Jupyter allows
+            if _bm_loop is None:
+                import asyncio as _bm_asyncio
+                _bm_loop = _bm_asyncio.new_event_loop()
+            _bm_loop.run_until_complete(_bm_ran)
+    except Exception as _bm_err:                     # as Python itself would say it, from the cell's line on
+        _bm_tb = _bm_err.__traceback__
+        while _bm_tb is not None and _bm_tb.tb_frame.f_code.co_filename != _bm_name and _bm_tb.tb_next is not None:
+            _bm_tb = _bm_tb.tb_next
+        _bm_traceback.print_exception(type(_bm_err), _bm_err, _bm_tb if not isinstance(_bm_err, SyntaxError) else None)
+        _bm_sys.exit(1)
+'''
+
+
+def notebook_script(code: str) -> tuple:
+    """A cloud machine runs one Python file, so a notebook's code cells become one: (the script, whether it needs
+    IPython). Cells that are all plain Python are joined as they are. When a cell has IPython's own syntax (!ls,
+    x = !cmd, %pip, %timeit, %%time, obj?), or the notebook uses IPython's display, every cell runs through IPython's
+    rewriter first, as Jupyter does, so those lines run instead of stopping the run at its first one."""
+    cells = notebook_cells(code)
+    if cells is None:
+        return code, False
+    plain = "\n\n".join(cells)
+    needs = any(_needs_ipython(c) for c in cells) or "IPython" in imports_of(plain) or re.search(r"(?<![\w.])display\(", plain)
+    if not needs:
+        return plain, False
+    return "_bm_cells = " + repr(cells) + "\n" + NOTEBOOK_RUNNER, True
+
+
+def _needs_ipython(src: str) -> bool:
+    try:
+        compile(src, "cell", "exec", dont_inherit=True)
+        return False
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return True
+
+
 def syntax_problem(code: str, filename: str = "main.py") -> Optional[str]:
     """Why Python can't read a run's code, in words for the agent that wrote it, or None when it reads. A run that
     can't be read would only fail on its machine after its packages install, and on a GPU that's paid minutes for
@@ -127,17 +196,13 @@ def syntax_problem(code: str, filename: str = "main.py") -> Optional[str]:
     first line): Jupyter rewrites those before Python sees them, so the hub lets them through rather than refuse code
     that runs. The hub reads with Python 3.12, which reads all the run images' Pythons do (3.11, 3.12); a connected
     machine running its own newer Python may read a little more."""
-    def strip_bom(t):
-        return t[1:] if t.startswith("\ufeff") else t
     if not filename.endswith(".ipynb"):
-        cells, flags = [(None, strip_bom(code))], 0
+        cells, flags = [(None, _strip_bom(code))], 0
     else:
-        try:
-            raw = [x for x in (json.loads(code).get("cells") or []) if isinstance(x, dict) and x.get("cell_type") == "code"]
-            cells = [(i, strip_bom("".join(map(str, x.get("source") or [])) if isinstance(x.get("source"), list) else str(x.get("source") or "")))
-                     for i, x in enumerate(raw, 1)]
-        except (ValueError, AttributeError, TypeError):
+        got = notebook_cells(code)
+        if got is None:
             return None                                  # not a notebook's JSON: propose says so itself
+        cells = list(enumerate(got, 1))
         import ast
         flags = ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
     for n, src in cells:
@@ -155,7 +220,7 @@ def syntax_problem(code: str, filename: str = "main.py") -> Optional[str]:
     return None
 
 
-def packages_missing(code: str, filename: str, requirements: list, preset: str, cloud: bool) -> list:
+def packages_missing(code: str, filename: str, requirements: list, preset: str, cloud: bool, online: bool = True) -> list:
     """The modules a run imports that its machine won't have: not Python's own, not on the machine already (the
     cloud's packages, or its preset's image), and not in its requirements (Dec 18: v7b stopped at its first line
     because pyarrow and transformers weren't listed). A warning only: a name the hub doesn't know may still be there."""
@@ -166,6 +231,8 @@ def packages_missing(code: str, filename: str, requirements: list, preset: str, 
     has = {_norm(x) for x in ((CLOUD_HAS + (TORCH_HAS if PRESETS.get(preset, {}).get("gpu") else ())) if cloud
                               else (tuple(PRESETS.get(preset, {}).get("packages") or ()) + IMAGE_HAS.get(preset, ())))}
     has |= {_norm(x) for x in PRESETS.get(preset, {}).get("packages") or ()}
+    if filename.endswith(".ipynb"):              # a notebook always has IPython: the cloud's runner, Jupyter's kernel
+        has.add("ipython")
     reqs = {_norm(re.split(r"[\[<>=!~ ;@]", r, maxsplit=1)[0]) for r in requirements or []}
     pips = (code or "").lower()
     out = []
@@ -175,20 +242,22 @@ def packages_missing(code: str, filename: str, requirements: list, preset: str, 
             continue
         if any(r.startswith(k + "-") for r in reqs):     # google-cloud-storage brings google; a plugin brings its base
             continue
-        if re.search(r"pip[\w\s\"',\-\[\]]*install[^\n]*\b" + re.escape(m.lower()) + r"\b", pips):
-            continue                                    # it installs that itself
+        if online and re.search(r"pip[\w\s\"',\-\[\]]*install[^\n]*\b" + re.escape(m.lower()) + r"\b", pips):
+            continue                                    # it installs that itself: only with the internet (a run without has none)
         out.append(m)
     return out
 
 
-def packages_words(missing: list, cloud: bool) -> str:
-    """Said to the agent that proposed the run, and on the run for its approver."""
+def packages_words(missing: list, cloud: bool, own_pip: bool = False) -> str:
+    """Said to the agent that proposed the run, and on the run for its approver. own_pip: its code pip-installs
+    packages itself, which a run without the internet can't."""
     many = len(missing) > 1
     named = [f"{m} (pip name {PIP_OF[_norm(m)][0]})" if _norm(m) in PIP_OF and PIP_OF[_norm(m)][0] != _norm(m) else m for m in missing]
     return (f"It imports {and_list(named, 6)}, which "
             f"{'are' if many else 'is'}n't in its requirements or already on the machine"
             + (" (the cloud has numpy, pandas, scipy, matplotlib, scikit-learn and the audio and image packages; a GPU run adds torch)"
-               if cloud else "") + f". Add {'them' if many else 'it'} to requirements, or the run stops at the import.")
+               if cloud else "") + f". Add {'them' if many else 'it'} to requirements, or the run stops at the import."
+            + (" Its own pip install can't work: the run has no internet." if own_pip else ""))
 
 
 def ended(hub, c, row, status: str, said: str) -> None:
@@ -1312,10 +1381,11 @@ class Experiments:
             # what it will miss on its machine: said now to its proposer and on the run, never a reason to refuse it
             in_cloud = CLOUD_RUNNER in pool and runner in (None, CLOUD_RUNNER)
             warns, said_warns = [], ""
-            missing = packages_missing(body.code, body.filename, reqs, body.preset, in_cloud)
+            missing = packages_missing(body.code, body.filename, reqs, body.preset, in_cloud, online=bool(body.network))
             if missing:
+                own_pip = not body.network and bool(re.search(r"pip[\w\s\"',\-\[\]]*install", body.code))
                 warns.append(f"{and_list(missing)} {'are' if len(missing) > 1 else 'is'}n't installed and not in its requirements")
-                said_warns += " Careful: " + packages_words(missing, in_cloud)
+                said_warns += " Careful: " + packages_words(missing, in_cloud, own_pip)
             over, gb = self.models_over_cap(c, lab, body.code) if in_cloud else ([], 0.0)
             if over:
                 from .sandbox import MODELS_STAGE_MAX

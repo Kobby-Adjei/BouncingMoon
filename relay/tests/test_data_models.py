@@ -974,6 +974,10 @@ def test_a_run_missing_a_package_or_over_the_model_cap_is_told_when_proposed(boa
     assert EX.packages_missing("this isn't python (", "main.py", [], "data", True) == []
     assert EX.packages_missing("import sklearn", "main.py", [], "data", False) == []    # the preset brings scikit-learn
     assert EX.packages_missing("import sklearn", "main.py", [], "python", False) == ["sklearn"]
+    pip = "import os\nos.system('pip install pyarrow')\nimport pyarrow"   # its own pip install: only a run with the internet can
+    assert EX.packages_missing(pip, "main.py", [], "data", True) == []
+    assert EX.packages_missing(pip, "main.py", [], "data", True, online=False) == ["pyarrow"]
+    assert "no internet" in EX.packages_words(["pyarrow"], True, own_pip=True)
     assert "sklearn (pip name scikit-learn)" in EX.packages_words(["sklearn"], False)
     c, app, kobby, labx = board
     net.routes = model_routes()
