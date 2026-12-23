@@ -618,7 +618,8 @@ def mount(app, hub) -> None:
         owner = me["role"] == "admin" or me.get("owner")
         with store.ro() as c:
             rows = c.execute(
-                "SELECT t.family, t.handle, t.client_id, MIN(t.created) AS since, MAX(t.created) AS last, k.name AS app,"
+                "SELECT t.family, t.handle, t.client_id, MAX(t.created) AS last, k.name AS app,"
+                " (SELECT MIN(f.created) FROM oauth_tokens f WHERE f.family=t.family) AS since,"
                 " MAX(t.resource) AS resource, MAX(t.scope) AS scope"
                 " FROM oauth_tokens t LEFT JOIN oauth_clients k ON k.client_id=t.client_id"
                 " WHERE t.revoked IS NULL AND t.expires>? AND (? OR t.person=?) GROUP BY t.family ORDER BY last DESC",

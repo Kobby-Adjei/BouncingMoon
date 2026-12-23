@@ -55,6 +55,7 @@ CALLS_PER_MINUTE = 120        # tool calls per key or connection
 MAX_BATCH = 20                # JSON-RPC messages in one request
 SEEN_EVERY = 15               # seconds: "last used" needs no finer than this
 READ_BACK_SECONDS = 600       # a yes counts for the read-back given in the last 10 minutes
+YES_AFTER = 2.0               # ... and given at least this long ago, in an earlier request: a sentence takes longer to say
 READ_BACKS_MAX = 2000
 FILE_CHARS = 6000             # read_file: characters at a time
 
@@ -70,7 +71,8 @@ INSTRUCTIONS = (
     "retry, hand on or drop tasks, sign off a step, change the question or the rules for every run, add or remove agents, "
     "turn autopilot on or off, and stop or resume a notebook. "
     "Every act that spends, starts, stops, discards or changes something answers first with a sentence to read to them: "
-    "read it aloud, wait for their yes, then call the same tool again with the same arguments and confirm=true. Never "
+    "read it aloud, wait for their yes, then call the same tool again with the same arguments and confirm=true. A note, "
+    "an answer or an ask whose words would also approve or decline something answers first the same way. Never "
     "pass confirm=true before they said yes to that sentence. Act only on what they asked for. "
     "Each act is recorded in the notebook's history as theirs, done via this app. "
     "Keys, secrets, billing and spending limits, account settings and deleting a notebook stay in the BouncingMoon app: "
@@ -182,29 +184,37 @@ ACT_TOOLS = [
     {"name": "ask_notebook", "title": "Ask a notebook's agents",
      "description": "Ask or tell a notebook's agents something new, as the box at the bottom of the notebook does: it becomes a "
                     "task for the lead agent, or for the agent named in to. Use it to start work, such as a search for prior papers. "
-                    "To change or add to a task an agent already has, use note_task.",
-     "inputSchema": {"type": "object", "properties": {
+                    "To change or add to a task an agent already has, use note_task. Words such as \"approve it\" while a run "
+                    "waits for this person's OK would approve it: then it answers first with what they would approve; read "
+                    "that to the person and call again with confirm=true after their yes.",
+     "inputSchema": _confirming({"type": "object", "properties": {
          "lab": {"type": "string", "description": LAB_ABOUT},
          "what": {"type": "string", "description": "What to ask or tell, in the person's words (1000 characters at most)"},
          "to": {"type": "string", "description": "Optional: the agent's name. Leave it out for the lead agent"}},
-         "required": ["lab", "what"], "additionalProperties": False}},
+         "required": ["lab", "what"], "additionalProperties": False})},
     {"name": "answer", "title": "Answer an agent",
      "description": "Answer the question an agent asked on its task: one of the options it offered, or a short answer in "
-                    "words. Its answer goes back to the agent as the person's.",
-     "inputSchema": _task_arg({"answer": {"type": "string", "description": "One of its options, or a short answer"}}, ("task", "answer"))},
+                    "words. Its answer goes back to the agent as the person's. An option that approves a run or locks an idea, "
+                    "or a bare yes while a run waits for this person's OK, answers first with what it would do: read that to "
+                    "the person and call again with confirm=true after their yes.",
+     "inputSchema": _confirming(_task_arg({"answer": {"type": "string", "description": "One of its options, or a short answer"}},
+                                          ("task", "answer")))},
     {"name": "note_task", "title": "Add a note to a task",
      "description": "Tell an agent something about a task it has, as a reply on the task's cell in the app does. While the "
                     "agent works on it, the note reaches it with its next step (a connected agent reads \"Note from <person> on "
                     "task N: …\" at the end of its next tool result), so a change of plan lands in the work under way. If the "
                     "task is waiting to start, the note goes with what it asks. If it is done, the task goes back to its agent "
                     "with the note; if stuck, the agent tries again with it; if stopped, it carries on with it. If the agent has "
-                    "a question open, these words are its answer. A bare yes such as \"go ahead\" approves what waits for this "
-                    "person's OK there (a run, or work it hands on), and a bare no to \"Start it?\" declines the run, as in the "
-                    "app, so say a note in full words. A sign-off is given with sign_off, not here. The head, whoever gave the "
+                    "a question open, these words are its answer. A bare yes such as \"go ahead\" would approve what waits for "
+                    "this person's OK there (a run, or work it hands on), and a bare no to \"Start it?\" would decline the "
+                    "run, as in the app. Then it answers first with what those words would do: read that to the person and "
+                    "call again with confirm=true after their yes. A plain note goes at once. A sign-off is given with "
+                    "sign_off, not here. The head, whoever gave the "
                     "task and the agent's own person can reply on it; sending a done or stuck task back is for the head or "
                     "the giver.",
-     "inputSchema": _task_arg({"text": {"type": "string", "description": f"What to tell the agent, in the person's words "
-                                                                       f"({NOTE_MAX} characters at most)"}}, ("task", "text"))},
+     "inputSchema": _confirming(_task_arg({"text": {"type": "string", "description": f"What to tell the agent, in the person's "
+                                                                                   f"words ({NOTE_MAX} characters at most)"}},
+                                          ("task", "text")))},
     {"name": "approve_run", "title": "Approve a run",
      "description": "Approve a run that waits for this person's OK, as the Approve button does. Only the run's approver can. "
                     "Answers first with what it runs, for how long and what it costs: read that to the person and call again "
@@ -298,6 +308,10 @@ APP_ONLY_WORDS = ("That stays in the BouncingMoon app: keys, secrets, billing an
                   "deleting a notebook aren't done from here. Do that in the app.")
 
 
+def _clock() -> float:
+    return time.monotonic()
+
+
 def via_name(name: Optional[str]) -> str:
     """An app's registered name as the history says it: "(via ChatGPT)". Its own words, without brackets or anything that
     isn't a name, at most 30 characters, cut at a word; "an app" when nothing is left."""
@@ -359,7 +373,8 @@ def mount(app, hub) -> None:
             # apps connected with Allow as this person (oauth.py): each one ends with DELETE /oauth/connections/<id>
             apps = [{"id": r["family"], "app": r["app"] or "An app", "scope": "act" if r["scope"] == "act" else "read",
                      "since": r["since"], "last_active": r["last"]} for r in c.execute(
-                "SELECT t.family, MIN(t.created) AS since, MAX(t.created) AS last, MAX(t.scope) AS scope, k.name AS app"
+                "SELECT t.family, (SELECT MIN(f.created) FROM oauth_tokens f WHERE f.family=t.family) AS since, MAX(t.created) AS last,"
+                "  MAX(t.scope) AS scope, k.name AS app"
                 " FROM oauth_tokens t LEFT JOIN oauth_clients k ON k.client_id=t.client_id WHERE t.person=? AND t.resource='person'"
                 " AND t.revoked IS NULL AND t.expires>? GROUP BY t.family ORDER BY last DESC", (h, now()))] \
                 if c.execute("SELECT 1 FROM sqlite_master WHERE name='oauth_tokens'").fetchone() else []
@@ -491,6 +506,8 @@ def mount(app, hub) -> None:
         raise Refused(f"No notebook {ref} that you're in. my_notebooks lists yours.")
 
     def task_n(args) -> int:
+        if isinstance(args.get("task"), bool):
+            raise Refused("task: the task's number, such as 12.")
         try:
             return int(args.get("task"))
         except (TypeError, ValueError):
@@ -1218,6 +1235,11 @@ def mount(app, hub) -> None:
             raise Refused("to: the member's name.")
         if to.lower() == (t["owner"] or "").lower():
             raise Refused(f"{to} has {task_words(t)} already.")
+        with store.ro() as c:
+            inside = c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (t["lab"], to.lower())).fetchone()
+            lab_name = (c.execute("SELECT name FROM labs WHERE id=?", (t["lab"],)).fetchone() or {"name": "the notebook"})["name"]
+        if not inside:
+            raise Refused(f"{to} isn't in {lab_name}. Add them first, or give the task to one of its members.")
         return f"Take {task_words(t)}, from {t['owner']} and give it to {to}, with its notes."
 
     def ask_drop_task(me, args):
@@ -1457,22 +1479,111 @@ def mount(app, hub) -> None:
     def said_key(me: dict, name: str, args: dict) -> tuple:
         return me["key"], name, json.dumps({k: v for k, v in args.items() if k != "confirm"}, sort_keys=True, default=str)
 
-    def read_back(me: dict, name: str, args: dict) -> Optional[tuple]:
-        """The sentence for the person, unless this is the yes to one read back in the last 10 minutes (then None)."""
-        sentence = ask_first[name](me, args)            # checks again on the yes too: what changed since is said, not done
-        k, t = said_key(me, name, args), time.monotonic()
+    def read_back(me: dict, name: str, args: dict, sentence: str) -> Optional[tuple]:
+        """The sentence for the person, unless this is the yes to it (then None): confirm=true for the very sentence read
+        back to this connection in the last 10 minutes, in an earlier request at least YES_AFTER seconds ago. The sentence is
+        worked out again on the yes; if it changed (the run's cost, the agent's open work), what changed is read back, and
+        nothing is done until the person says yes to that."""
+        k, t = said_key(me, name, args), _clock()
         with read_backs_lock:
-            for old in [x for x, at in read_backs.items() if t - at > READ_BACK_SECONDS]:
+            for old in [x for x, v in read_backs.items() if t - v[1] > READ_BACK_SECONDS]:
                 read_backs.pop(old, None)
-            if args.get("confirm") is True and k in read_backs:
+            was = read_backs.get(k)
+            if (args.get("confirm") is True and was is not None and was[0] == sentence and was[2] != me.get("req")
+                    and t - was[1] >= YES_AFTER):
                 read_backs.pop(k)
                 return None
-            if len(read_backs) >= READ_BACKS_MAX:
-                read_backs.pop(next(iter(read_backs)))
-            read_backs[k] = t
+            if was is not None and was[0] == sentence and (was[2] == me.get("req") or t - was[1] < YES_AFTER):
+                pass                                  # the same sentence again at once: the clock runs from when it was first said
+            else:
+                if len(read_backs) >= READ_BACKS_MAX:
+                    read_backs.pop(next(iter(read_backs)))
+                read_backs[k] = (sentence, t, me.get("req"))
         text = (f"Read this to the person and wait for a yes: {sentence} Then call {name} again with the same arguments "
                 f"and confirm=true.")
         return text, {"needs_confirm": True, "read_back": sentence, "done": False}
+
+    # ------------------------------------------------------------ dictated words that would press a button
+    from .talk import ANSWERISH, Talk, go_ahead as says_go, run_no
+
+    def pressed_by_words(me: dict, text: str, lab_id: str, task: Optional[int] = None) -> list:
+        """What a short yes or no in these words could approve, decline or let go in this notebook (on task `task`, else
+        anywhere in it): runs waiting for this person's OK, and hand-ons waiting for the head's. Plain notes press nothing."""
+        t = " ".join((text or "").split())
+        no = run_no(t)
+        if not (says_go(t) or ANSWERISH.match(t) or no):
+            return []
+        out = []
+        with store.ro() as c:
+            lab = c.execute("SELECT * FROM labs WHERE id=?", (lab_id,)).fetchone()
+            if not lab:
+                return []
+            q = "SELECT * FROM experiments WHERE thread=? AND status='proposed'" + (" AND task=?" if task is not None else "")
+            for e in c.execute(q + " ORDER BY created", (lab["thread"], *((task,) if task is not None else ()))).fetchall():
+                if approver_of(c, labs.hub, e, lab["head"]) == me["handle"]:
+                    out.append(e["id"])
+            runs = out
+            out = []
+            held = []
+            if not no and lab["head"] == me["handle"]:
+                held = (Talk.handed_on(c, task) if task is not None else
+                        c.execute("SELECT * FROM lab_tasks WHERE lab=? AND held='handoff' AND status IN ('waiting','working')"
+                                  " ORDER BY id", (lab_id,)).fetchall())
+        for eid in runs:                         # read outside the transaction: ex.get opens its own
+            try:
+                x = ex.get(me, eid)
+            except ExperimentError:
+                continue
+            out.append(f"{'decline' if no else 'approve'} the run “{x['title']}” from {x['proposed_by']}"
+                       + ("" if no else f", up to {mins(x.get('minutes'))}{where_words(x)}{cost_words(x, lab)}"))
+        out += [f"let {task_words(dict(h))}, go ahead for {h['owner']}" for h in held]
+        return out
+
+    def words_read_back(me: dict, text: str, where: str, pressed: list) -> Optional[str]:
+        if not pressed:
+            return None
+        return spoken.closed(f"Your words “{' '.join(text.split())}” {where} would also " + spoken.join(pressed))
+
+    def ask_note_task(me, args) -> Optional[str]:
+        t = task_row(me, task_n(args))
+        text = str(args.get("text") or "")
+        return words_read_back(me, text, f"on task {t['id']}", pressed_by_words(me, text, t["lab"], t["id"]))
+
+    def ask_ask_notebook(me, args) -> Optional[str]:
+        if args.get("to"):                       # to a named agent: new work for it, never an answer to what waits
+            return None
+        lab = lab_of(me, args.get("lab"))
+        text = str(args.get("what") or "")
+        return words_read_back(me, text, f"in {lab['name']}", pressed_by_words(me, text, lab["id"]))
+
+    def ask_answer(me, args) -> Optional[str]:
+        n = task_n(args)
+        t = task_row(me, n)
+        words = " ".join(str(args.get("answer") or "").split())
+        with store.ro() as c:
+            q = c.execute("SELECT * FROM task_notes WHERE task=? AND kind='ask' AND closed IS NULL ORDER BY id DESC LIMIT 1", (n,)).fetchone()
+            sh = c.execute("SELECT * FROM task_shows WHERE ask=? ORDER BY id DESC LIMIT 1", (q["id"],)).fetchone() if q and \
+                c.execute("SELECT 1 FROM sqlite_master WHERE name='task_shows'").fetchone() else None
+        if sh is not None:                       # one of its buttons: one with an action presses it
+            choice = next((b for b in json.loads(sh["blocks"]) if b["type"] == "choices"), None)
+            o = next((o for o in (choice or {}).get("options") or [] if o["label"].strip().lower() == words.lower()), None)
+            a = (o or {}).get("action") or {}
+            if a.get("kind") == "approve_run":
+                try:
+                    _, x, _, lab, _ = run_of(me, {"run": a["ref"]})
+                    what = (f"approves the run “{x['title']}” from {x['proposed_by']}, up to {mins(x.get('minutes'))}"
+                            f"{where_words(x)}{cost_words(x, lab)}")
+                except Refused:
+                    what = "approves the run it proposed"
+                return spoken.closed(f"Answering “{o['label']}” on task {n} {what}")
+            if a.get("kind") == "lock_idea":
+                return f"Answering “{o['label']}” on task {n} locks the idea it drafted, with its test, so runs can count toward it."
+            if o is not None:
+                return None
+        return words_read_back(me, words, f"on task {n}", pressed_by_words(me, words, t["lab"], n))
+
+    # one step when the words are plain; read back first when they would press a button (a run's OK, a hand-on's)
+    may_act = {"note_task": ask_note_task, "ask_notebook": ask_ask_notebook, "answer": ask_answer}
 
     def labs_touched(me: dict, name: str, args: dict, data) -> set:
         """The notebooks an act was about, for its line in the history."""
@@ -1561,7 +1672,9 @@ def mount(app, hub) -> None:
                                   "BouncingMoon: Account, then Connect your Claude." if me["via"] == "claude" else
                                   f"This connection can only read (Look only). To let {me['via_name']} act for you, remove "
                                   "BouncingMoon in it, connect again and choose Look and act.")
-                asked = read_back(me, name, args) if name in CONFIRMED else None
+                sentence = ask_first[name](me, args) if name in CONFIRMED else \
+                    may_act[name](me, args) if name in may_act else None
+                asked = read_back(me, name, args, sentence) if sentence is not None else None
                 text, data = asked if asked else act(me, name, args)
             else:
                 text, data = handlers[name](me, args)
@@ -1604,6 +1717,7 @@ def mount(app, hub) -> None:
                 return JSONResponse({"detail": e.detail}, status_code=e.status_code)
         from starlette.concurrency import run_in_threadpool
         base = hub.origin(request)
+        me = {**me, "req": secrets.token_hex(8)}     # a read-back and its yes never come in the same request
         if isinstance(msg, list):
             out = [r for r in [await run_in_threadpool(handle, m, me, base) for m in msg] if r is not None]
             return JSONResponse(out) if out else Response(status_code=202)

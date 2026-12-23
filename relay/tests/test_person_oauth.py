@@ -429,3 +429,20 @@ def test_keys_billing_limits_account_and_deleting_stay_in_the_app(hub):
     assert c.get(f"/labs/{x['id']}", headers=H(t["kobby"])).json()["question"] == "Which layer?"
     r = rpc(c, tok, "tools/call", {"name": "teleport", "arguments": {}}).json()
     assert r["error"]["code"] == -32602                                        # an unknown tool is still just unknown
+
+
+def test_connected_since_is_when_it_was_allowed_not_its_last_refresh(hub):
+    c, app, t, x, eid, t1, t2 = hub
+    tokens, cid = connect(c, t["kobby"], "act")
+    with app.state.store.tx() as db:                        # allowed an hour ago; its first access token has run out
+        db.execute("UPDATE oauth_tokens SET created=created-3600")
+        db.execute("UPDATE agents SET created=created-7200 WHERE handle='kobby'")
+        db.execute("UPDATE oauth_tokens SET expires=? WHERE kind='access'", (time.time() - 1,))
+        first = db.execute("SELECT MIN(created) FROM oauth_tokens").fetchone()[0]
+    new = c.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"], "client_id": cid,
+                                       "resource": PERSON}).json()
+    assert new.get("access_token", "").startswith("rly_poat_"), new
+    app_row = c.get("/me/claude-keys", headers=H(t["kobby"])).json()["apps"][0]
+    assert app_row["since"] == first and app_row["last_active"] > first + 3000
+    conn = c.get("/oauth/connections", headers=H(t["kobby"])).json()[0]
+    assert conn["since"] == first and conn["as_you"] is True

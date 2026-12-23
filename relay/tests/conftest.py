@@ -55,3 +55,11 @@ def downloads_through_fetch(monkeypatch, request):
         out.write(data)
         return final, ctype, len(data), hashlib.sha256(data).hexdigest()
     monkeypatch.setattr(research.Research, "download", download)
+
+
+@pytest.fixture(autouse=True)
+def quick_yes(monkeypatch):
+    """A yes to a read-back counts only from a later request at least person_mcp.YES_AFTER seconds on (a person can't
+    say yes faster). Tests say theirs at once; tests/test_person_mcp.py puts the wait back to check it."""
+    from relay import person_mcp
+    monkeypatch.setattr(person_mcp, "YES_AFTER", 0.0)
