@@ -556,6 +556,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                               "counts": cnt, **({"ideas": cnt} if len(cnt) > 1 else {}),     # (ideas: it counts toward more than one)
                               "stop_requested": e["stop_requested"], "replaces": e.get("replaces"), "from_run": e.get("from_run"), "quiet": e.get("quiet"),
                               **({"warnings": e["warnings"]} if e.get("warnings") and e["status"] == "proposed" else {}),
+                              **({"rules": e["rules"], "off_goal": e["off_goal"]} if e.get("rules") else {}),     # its answers to the rules for every run
                               "started": e.get("started"),      # a running run's clock counts from here, not from when it was proposed
                               "held": held_by_autopilot(c, lab["id"], e["id"]) if e["status"] == "proposed" else None,
                               "check": bool(t and t["kind"] == "check"),

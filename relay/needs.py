@@ -198,7 +198,8 @@ class Needs:
                     cap = e["model_cap"] if models and "model_cap" in e.keys() else None
                     ids = json.loads(e["model_ids"]) if "model_ids" in e.keys() and e["model_ids"] else None
                     out.append(it("approval", f"approval:{e['id']}", cell=e["id"], at=e["created"], actor=e["proposed_by"],
-                                  title=e["title"], cap=cap, ids=ids, ap=q.get("ap")))
+                                  title=e["title"], cap=cap, ids=ids, ap=q.get("ap"),
+                                  **({"off_goal": q["off_goal"], "rule_line": q.get("rule_line")} if q.get("off_goal") else {})))
             elif q["kind"] == "join" and head:
                 out.append(it("join", f"join:{r['id']}:{q['who']}", fix="join", at=q.get("at"), who=name(q["who"])))
             elif q["kind"] == "offer" and head:
@@ -206,7 +207,7 @@ class Needs:
             elif q["kind"] in ("budget", "cloud_limit") and head:
                 cap = x["budget"] if q["kind"] == "budget" else x["cloud_limit"]
                 run = {"run": q["run"], "title": q.get("title"), "minutes": q.get("minutes"), "left": q.get("left"),
-                       "run_with": q.get("run_with")} if q.get("run") else {}      # one run asks for more than is left
+                       "run_with": q.get("run_with"), "off_goal": q.get("off_goal")} if q.get("run") else {}      # one run asks for more than is left
                 out.append(it("limit", f"limit:{r['id']}:{q['kind']}:{cap}", fix=q["kind"], limit=q["kind"], cap=cap, **run))
             elif q["kind"] in SETUP:              # a state with no start of its own: kept so the hub knows when it first saw it
                 out.append(it("setup", setup_key(r["id"], q)))
@@ -308,6 +309,9 @@ class Needs:
         if k == "approval":
             label = labels.get(x["cell"])
             what = label[:1].upper() + label[1:] if label else f"“{gist(x['title'])}”"
+            if x.get("off_goal"):                    # it breaks a rule for every run, or doesn't say: reviewed, never one tap
+                why = (x.get("rule_line") or x["off_goal"]).rstrip(".")
+                return f"{what} is off-goal ({why[:1].lower()}{why[1:]}). Review it before it runs"
             if x.get("ap"):                          # past one of autopilot's limits: which one (the row raises it in one tap)
                 return f"{what} {x['ap']['say']}"
             return f"{what} waits for your OK" + (f": calls {', '.join(x['ids'][:2])}{' and more' if len(x['ids']) > 2 else ''}" if x.get("ids") else "") \
@@ -328,7 +332,8 @@ class Needs:
             return chain_line(x["chain"])
         if k == "limit" and x.get("run") and x.get("left") is not None:      # not used up: one run asks for more than is left
             return (f"“{gist(x['title'] or 'A run')}” asks for {x['minutes']} cloud minutes and {x['left']} are left"
-                    + (f": run it with {x['run_with']}, or raise the limit" if x.get("run_with") else ": raise the limit to run it"))
+                    + (f": it's off-goal ({x['off_goal']}), review it first" if x.get("off_goal") else
+                       f": run it with {x['run_with']}, or raise the limit" if x.get("run_with") else ": raise the limit to run it"))
         if k == "limit":
             return (f"Reached its {dollars(x['cap'])} AI budget" if x["limit"] == "budget"
                     else f"Used its {x['cap']} minute{'' if x['cap'] == 1 else 's'} of cloud time")

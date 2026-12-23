@@ -17,7 +17,7 @@ import re
 import threading
 import uuid
 from pathlib import Path
-from typing import Optional
+from typing import Annotated, Optional
 
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -245,6 +245,39 @@ def has_cloud(r) -> bool:
     return "cloud" in machines_of(r)
 
 
+RUN_RULES_MAX, RUN_RULE_CHARS = 3, 160      # rules for every run: pinned to the question by the head
+RUN_RULES_SAY = ("Every run must keep these rules; answer each one, in order, when you propose a run (rules: one {keeps, why} "
+                 "per rule). A run that breaks one, or doesn't answer one, is off-goal and waits for the head's review.")
+
+
+def run_rules_of(r) -> list:
+    """The rules every run in the notebook must keep, in order (the head pins up to 3 to the question). A run an agent
+    proposes answers each one (experiments.off_goal); one that breaks a rule or doesn't answer waits for the head."""
+    try:
+        return json.loads(r["run_rules"] or "[]") if r is not None and "run_rules" in r.keys() else []
+    except ValueError:
+        return []
+
+
+def realign_waiting(c, thread: int, rules: list) -> None:
+    """The head changed the rules every run must keep: each agent's run still waiting for an OK is judged by the rules
+    now, so a run queued before the rules were pinned waits for review, and one waiting on a rule since removed doesn't.
+    Answers follow their rule's text; a new rule is unanswered. A person's own run carries no answers."""
+    from .experiments import align_answers, answers_of
+    for x in c.execute("SELECT e.id, e.rule_answers FROM experiments e JOIN agents a ON a.handle=e.proposed_by"
+                       " WHERE e.thread=? AND e.status='proposed' AND a.role!='human'", (thread,)).fetchall():
+        new = align_answers(rules, None, answers_of(x)) if rules else None
+        c.execute("UPDATE experiments SET rule_answers=? WHERE id=?", (json.dumps(new) if new else None, x["id"]))
+
+
+def run_rules_words(r) -> str:
+    """What an agent reads about them, in its briefing and its task: empty when the notebook has none."""
+    rules = run_rules_of(r)
+    if not rules:
+        return ""
+    return RUN_RULES_SAY + "\n" + "\n".join(f"{i}. {x}" for i, x in enumerate(rules, 1))
+
+
 def brief_of(r) -> str:
     """The brief every agent reads before its work: what the head wrote, or, until they write one, what the lab already
     said in its rules, where it leans and what would change its mind (those columns are kept as they were)."""
@@ -328,6 +361,7 @@ class LabEdit(BaseModel):
     question: Optional[str] = Field(default=None, max_length=600)
     steps: Optional[list[StepIn]] = Field(default=None, min_length=1, max_length=STEPS_MAX)
     rules: Optional[list[str]] = Field(default=None, max_length=20)
+    run_rules: Optional[list[Annotated[str, Field(max_length=400)]]] = Field(default=None, max_length=10)   # what every run must keep (experiments.off_goal): 3 once empties go
     stance: Optional[str] = Field(default=None, max_length=300)
     would_change: Optional[str] = Field(default=None, max_length=300)
     was_brief: Optional[str] = Field(default=None, max_length=BRIEF_MAX)   # what each was when editing began: a newer save
@@ -422,6 +456,8 @@ class Labs:
                 c.execute("ALTER TABLE labs ADD COLUMN waiting INTEGER NOT NULL DEFAULT 0")
             if "papers_only" not in cols:             # agents read only the notebook's own papers until its head opens it
                 c.execute("ALTER TABLE labs ADD COLUMN papers_only INTEGER NOT NULL DEFAULT 0")
+            if "run_rules" not in cols:               # the rules every run must keep, pinned to the question by its head
+                c.execute("ALTER TABLE labs ADD COLUMN run_rules TEXT NOT NULL DEFAULT '[]'")
             for col in ("parent", "from_idea", "brief_parent"):
                 if col not in cols:
                     c.execute(f"ALTER TABLE labs ADD COLUMN {col} TEXT")
@@ -507,7 +543,7 @@ class Labs:
                 "spent": round(lab_spent(c, r["id"]), 4) if "budget" in r.keys() else 0,
                 "method": r["method_name"], "steps": steps, "step": r["step"],
                 "current": steps[r["step"]] if 0 <= r["step"] < len(steps) else None,
-                "rules": json.loads(r["rules"]), "members": members, "created": r["created"], "updated": r["updated"],
+                "rules": json.loads(r["rules"]), "run_rules": run_rules_of(r), "members": members, "created": r["created"], "updated": r["updated"],
                 "machines": self.machines_out(c, r),
                 "archived": r["archived"] if "archived" in r.keys() else None,
                 "parent": self._parent_out(c, r),
@@ -844,7 +880,7 @@ class Labs:
                 out.append({"kind": "idle", "who": None, "fix": "run_step" if runs else "give_task",
                             "text": f"Nothing has happened in {cur['name']} for {ago(hub.now() - last)}. No one has a task in it."})
         if c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
-            from .experiments import version_key
+            from .experiments import off_goal, rule_line, version_key
             waiting = c.execute("SELECT * FROM experiments WHERE thread=? AND status='proposed' ORDER BY created, rowid", (r["thread"],)).fetchall()
             newest = {}                                 # one run's versions (v6, v7, v8 from one agent): the newest stands for them
             keys = {e["id"]: version_key(c, e) for e in waiting}
@@ -857,11 +893,13 @@ class Labs:
                     continue
                 older = sum(1 for o in waiting if o["id"] != e["id"] and keys[o["id"]] == keys[e["id"]])
                 ok_by = ok_by_of(c, hub, r, e)
-                lim = self._past_limits(c, r, e) if ok_by == r["head"] else None
-                out.append({"kind": "approval", "who": e["proposed_by"], "run": e["id"], "fix": "approve", "by": ok_by, "at": e["created"],
-                            "text": (f"“{gist(e['title'])}” {lim['say']}" if lim else f"“{gist(e['title'])}” waits for {ok_by}'s OK to run.") + self._calls(e)
+                og = off_goal(e)                        # drift: never one tap, its approver reviews it (Approve anyway)
+                lim = self._past_limits(c, r, e) if ok_by == r["head"] and not og else None
+                out.append({"kind": "approval", "who": e["proposed_by"], "run": e["id"], "fix": "review" if og else "approve", "by": ok_by, "at": e["created"],
+                            "text": (f"“{gist(e['title'])}” is off-goal: it {og}. It waits for {ok_by} to review it." if og else
+                                     f"“{gist(e['title'])}” {lim['say']}" if lim else f"“{gist(e['title'])}” waits for {ok_by}'s OK to run.") + self._calls(e)
                             + (f" Its {older} earlier version{'s' if older > 1 else ''} go{'' if older > 1 else 'es'} with it." if older else ""),
-                            **({"ap": lim} if lim else {})})
+                            **({"ap": lim} if lim else {}), **({"off_goal": og, "rule_line": rule_line(e)} if og else {})})
         rt = x["runtime"]
         ready = [m for m in x.get("runs_on") or [] if (m.get("ready") if m.get("cloud") else m.get("online"))]
         down = None if ready else rt                        # another of its machines can run: runs go there (experiments.place)
@@ -903,12 +941,14 @@ class Labs:
             for e in c.execute("SELECT * FROM experiments WHERE thread=? AND status='proposed' ORDER BY created", (r["thread"],)).fetchall():
                 short = hub.experiments.cloud_short(c, r, e)
                 if short is not None:                # the head sees it with the one-tap raise, before Approve would refuse it,
-                    from .experiments import run_with   # and Run with N min when what's left is enough to be worth it
+                    from .experiments import off_goal, run_with   # and Run with N min when what's left is enough to be worth it
                     fit = run_with(short, e["minutes"])
+                    og = off_goal(e)                 # off-goal: Run with N min is its review's button, never one tap here
                     out.append({"kind": "cloud_limit", "who": None, "fix": "cloud_limit", "run": e["id"], "at": e["created"],
-                                "title": e["title"], "minutes": e["minutes"], "left": short, "run_with": fit,
+                                "title": e["title"], "minutes": e["minutes"], "left": short, "run_with": fit, **({"off_goal": og} if og else {}),
                                 "text": f"“{e['title']}” asks for {e['minutes']} cloud minutes and the notebook has {short} left. "
-                                        + (f"Run it with {fit} minutes, or raise the limit." if fit else "Raise the limit to approve it.")})
+                                        + (f"It's off-goal ({og}): review it first." if og else
+                                           f"Run it with {fit} minutes, or raise the limit." if fit else "Raise the limit to approve it.")})
                     break
         mc = getattr(hub, "modelcalls", None)            # runs call models at the hub's own address: it must resolve
         if mc and rt and rt.get("cloud") and me is not None and me in rows and "owner" in rows[me].keys() and rows[me]["owner"]:
@@ -1313,6 +1353,8 @@ class Labs:
             c.execute("INSERT INTO labs(id,name,question,thread,head,method_name,steps,rules,step,created,updated,stance,would_change,brief)"
                       " VALUES (?,?,?,?,?,?,?,?,0,?,?,?,?,?)", (new, title, r["question"], self._number(c), me["handle"], r["method_name"],
                                                                r["steps"], r["rules"], now, now, r["stance"], r["would_change"], r["brief"]))
+            if run_rules_of(r):                          # the rules every run must keep go with the question
+                c.execute("UPDATE labs SET run_rules=? WHERE id=?", (r["run_rules"], new))
             c.execute("INSERT INTO lab_members(lab,handle,role,joined) VALUES (?,?,?,?)", (new, me["handle"], "head", now))
             for m in c.execute("SELECT handle, role FROM lab_members WHERE lab=? AND handle!=? ORDER BY joined, rowid", (r["id"], me["handle"])).fetchall():
                 c.execute("INSERT INTO lab_members(lab,handle,role,joined) VALUES (?,?,?,?)", (new, m["handle"], "member" if m["role"] == "head" else m["role"], now))
@@ -1645,6 +1687,19 @@ class Labs:
                     said = ("Rules now: " + " ".join(x if x.endswith((".", "!", "?")) else x + "." for x in rules)) if rules else "No rules now."
                     note = f"{note} {said}" if note else f"{me['handle']} changed the lab's rules. {said}"
                 sets.append("rules=?"); args.append(json.dumps(rules))
+            if body.run_rules is not None:
+                run_rules = [" ".join(x.split()) for x in body.run_rules if x and x.strip()]
+                if len(run_rules) > RUN_RULES_MAX:
+                    raise LabError(f"At most {RUN_RULES_MAX} rules for every run: keep the ones that say what the question needs.")
+                long_ = next((x for x in run_rules if len(x) > RUN_RULE_CHARS), None)
+                if long_:
+                    raise LabError(f"A rule for every run is at most {RUN_RULE_CHARS} characters: “{long_[:40]}…” is {len(long_)}.")
+                if run_rules != run_rules_of(r):
+                    said = ("Rules for every run now: " + " ".join(f"{i}. " + (x if x.endswith((".", "!", "?")) else x + ".")
+                                                                   for i, x in enumerate(run_rules, 1))) if run_rules else "No rules for every run now."
+                    note = f"{note} {said}" if note else f"{me['handle']} changed the rules every run must keep. {said}"
+                    sets.append("run_rules=?"); args.append(json.dumps(run_rules))
+                    realign_waiting(c, r["thread"], run_rules)
             if note:
                 self.event(c, r, "settings", note.strip(), by=me["handle"])
             if sets:
@@ -2320,6 +2375,8 @@ class Labs:
             lines.append(f"Question: {x['question']}")
         if x["brief"].strip():
             lines.append(f"The brief for agents, from {x['head']} (the head). Follow it:\n{x['brief'].strip()}")
+        if x.get("run_rules"):
+            lines.append(run_rules_words({"run_rules": json.dumps(x["run_rules"])}))
         if mine:
             lines.append(f"Your role: {mine['role']}. {ROLES.get(mine['role'], '')}")
         else:

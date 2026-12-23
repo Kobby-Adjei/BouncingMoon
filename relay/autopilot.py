@@ -168,6 +168,11 @@ class Autopilot:
             return stop("the agent that proposed it was removed.")
         if a["role"] == "human":
             return stop("a person proposed it.")
+        from .experiments import off_goal
+        og = off_goal(x)
+        if og:                                        # drift: no limit lifts it, its approver reviews it (Approve anyway)
+            return stop(f"it's off-goal: it {og}.",
+                        f"is off-goal: it {og}. It waits for {lab['head']}'s review.")
         if "paused" in lab.keys() and lab["paused"]:
             return stop("the notebook is paused.")
         from .experiments import twin_of

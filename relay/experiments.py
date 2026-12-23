@@ -26,7 +26,7 @@ import uuid
 from typing import Optional
 
 from fastapi import Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from .hypotheses import CUT_END, CUT_FULL, CUT_HEAD  # noqa: F401  (a cut log's markers; cut_log writes them)
 
@@ -591,8 +591,144 @@ def plural_min(n: int) -> str:
     return f"{n} minute{'' if n == 1 else 's'}"
 
 
+RULES_DESCRIPTION = ("This notebook's rules for every run, in order (lab shows them): say for each whether this run keeps it and "
+                     "why, in one line. A run that breaks one, or doesn't answer one, is off-goal: it waits for the head's review.")
+RULE_WHY_MAX = 240             # an agent's one line on why its run keeps (or breaks) one of the notebook's rules for every run
+
+
+def answers_of(r) -> list:
+    """A run's answers to its notebook's rules for every run: [{rule, keeps: True | False | None, why}], in the rules'
+    order; [] when the notebook had none when it was proposed (or a person proposed it and said nothing)."""
+    raw = r.get("rule_answers") if isinstance(r, dict) else (r["rule_answers"] if r is not None and "rule_answers" in r.keys() else None)
+    if not raw:
+        return []
+    try:
+        got = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return []
+    return [a for a in got if isinstance(a, dict) and a.get("rule")] if isinstance(got, list) else []
+
+
+def _nums(xs: list) -> str:
+    return f"rule{'s' if len(xs) > 1 else ''} {and_list(xs, 3)}"
+
+
+def off_goal(r) -> Optional[str]:
+    """Why a run is off-goal, in a few plain words ("breaks rule 1", "doesn't say on rule 2", "breaks rules 1 and 3 and
+    doesn't say on rule 2"), or None when it keeps every rule (or its notebook has none). An off-goal run is never approved
+    in one tap or on autopilot: its approver reviews it, and approving it needs an explicit anyway."""
+    answers = answers_of(r)
+    broke = [i for i, a in enumerate(answers, 1) if a.get("keeps") is False]
+    silent = [i for i, a in enumerate(answers, 1) if a.get("keeps") is None]
+    said = ([f"breaks {_nums(broke)}"] if broke else []) + ([f"doesn't say on {_nums(silent)}"] if silent else [])
+    return " and ".join(said) or None
+
+
+def rule_line(r) -> Optional[str]:
+    """The one line under an off-goal run's title in Needs you: its first broken rule and the agent's why, else the first
+    rule it doesn't answer."""
+    answers = answers_of(r)
+    for i, a in enumerate(answers, 1):
+        if a.get("keeps") is False:
+            return f"Breaks rule {i}: " + (a.get("why") or a["rule"])
+    for i, a in enumerate(answers, 1):
+        if a.get("keeps") is None:
+            return f"Doesn't say if it keeps rule {i}"
+    return None
+
+
+def off_goal_words(r) -> Optional[str]:
+    """An Approve refused for an off-goal run: what it breaks, in the proposer's words, and how to run it anyway."""
+    if not off_goal(r):
+        return None
+    by = r["proposed_by"]
+    parts = []
+    for i, a in enumerate(answers_of(r), 1):
+        if a.get("keeps") is False:
+            parts.append(f"breaks rule {i} ({a['rule']})" + (f": {by} says “{a['why']}”" if a.get("why") else ""))
+        elif a.get("keeps") is None:
+            parts.append(f"doesn't say if it keeps rule {i} ({a['rule']})")
+    return "This run " + "; it also ".join(parts) + ". Approve it anyway to run it off-goal."
+
+
+def align_answers(rules: list, given: Optional[list] = None, before: Optional[list] = None) -> list:
+    """Answers stored with a run, one per rule now, in order: what the proposer gave (by place), else for a run again,
+    a new version or a variant, what its first run said about the same rule. Anything not answered is keeps None."""
+    old = {a["rule"]: a for a in before or []}
+    out = []
+    for i, rule in enumerate(rules):
+        a = given[i] if given is not None and i < len(given) else None
+        if a is not None:
+            out.append({"rule": rule, "keeps": bool(a.keeps), "why": a.why})
+        elif given is None and rule in old:
+            out.append({"rule": rule, "keeps": old[rule].get("keeps"), "why": old[rule].get("why") or ""})
+        else:
+            out.append({"rule": rule, "keeps": None, "why": ""})
+    return out
+
+
+def rules_said(answers: list, head: str) -> str:
+    """What the proposer reads about its answers: nothing when it keeps every rule."""
+    og = off_goal({"rule_answers": answers})
+    if not og:
+        return ""
+    silent = [f"{i} ({a['rule']})" for i, a in enumerate(answers, 1) if a.get("keeps") is None]
+    return (f" It's off-goal: it {og}, so {head} reviews it before it runs, and autopilot won't start it."
+            + (f" Answer rule{'s' if len(silent) > 1 else ''} {and_list(silent, 3)} (rules: one {{keeps, why}} per rule, in order) "
+               "when you propose a run: a run that keeps every rule doesn't wait on this." if silent else ""))
+
+
+def code_refusal(lab, raw) -> Optional[str]:
+    """A quick cloud cell (run_code) runs without asking, so in a notebook with rules for every run it runs only when it
+    keeps each one: one that breaks a rule is proposed with run_experiment for the head's review, and one that doesn't
+    answer is told which rules to answer. None: it may run."""
+    from .labs import run_rules_of
+    rules = run_rules_of(lab)
+    if not rules:
+        return None
+    answers = align_answers(rules, rules_in(raw))
+    og = off_goal({"rule_answers": answers})
+    if not og:
+        return None
+    silent = [f"{i} ({a['rule']})" for i, a in enumerate(answers, 1) if a["keeps"] is None]
+    broke = [i for i, a in enumerate(answers, 1) if a["keeps"] is False]
+    return (f"This cell is off-goal: it {og} of the rules every run in this notebook must keep, so it doesn't run without "
+            f"{lab['head']}'s review. Nothing ran. "
+            + (f"Answer rule{'s' if len(silent) > 1 else ''} {and_list(silent, 3)} in rules (one {{keeps, why}} per rule, in order), then run it again."
+               if silent and not broke else
+               "Propose it with run_experiment, with your answers in rules: the head reviews it before it runs, or change it so it keeps every rule."))
+
+
 class ExperimentError(Exception):
     pass
+
+
+class RuleAnswerIn(BaseModel):
+    """A run's answer to one of its notebook's rules for every run: does it keep it, and why, in one line."""
+    keeps: bool
+    why: str = ""
+
+    @field_validator("why", mode="before")
+    @classmethod
+    def _one_line(cls, v):
+        return " ".join(str(v or "").split())[:RULE_WHY_MAX]
+
+
+def rules_in(raw) -> Optional[list]:
+    """An agent's rules argument, read leniently (a tool call's JSON): [{keeps, why}] in order, a bare true or false for
+    one; None when it gave none. An answer that isn't readable is no answer (keeps None, so it shows as not said)."""
+    if raw is None:
+        return None
+    if not isinstance(raw, list):
+        raw = [raw]
+    out = []
+    for a in raw[:3]:
+        if isinstance(a, bool):
+            a = {"keeps": a}
+        if not isinstance(a, dict) or not isinstance(a.get("keeps"), bool):
+            break
+        out.append(RuleAnswerIn(keeps=a["keeps"], why=a.get("why") or ""))
+    return out
 
 
 class ExperimentIn(BaseModel):
@@ -617,6 +753,7 @@ class ExperimentIn(BaseModel):
     model_cap: Optional[float] = Field(default=None, ge=0.01, le=100)  # dollars its model calls may spend (left out: $2)
     model_ids: list[str] = Field(default_factory=list, max_length=10)  # the exact models it calls: only those (see model_ids_of)
     pilot: bool = False                        # a pilot: it checks the code and data work; its numbers count toward nothing
+    rules: Optional[list[RuleAnswerIn]] = Field(default=None, max_length=3)  # its answer to each of the notebook's rules for every run
 
 
 class SwitchIn(BaseModel):
@@ -638,6 +775,7 @@ class MachineIn(BaseModel):
 class ApproveIn(BaseModel):
     runner: Optional[str] = None
     minutes: Optional[int] = Field(default=None, ge=1, le=100_000)   # a lower time limit than it asked for (never higher)
+    anyway: bool = False             # an off-goal run (it breaks a rule for every run, or doesn't say): run it all the same
 
 
 class ClaimIn(BaseModel):
@@ -856,6 +994,8 @@ class Experiments:
                 c.execute("ALTER TABLE experiments ADD COLUMN warnings TEXT")
             if "asked_minutes" not in cols:           # what it asked for, when its approver lowered its time limit
                 c.execute("ALTER TABLE experiments ADD COLUMN asked_minutes INTEGER")
+            if "rule_answers" not in cols:            # its answer to each rule for every run (NULL: the notebook had none)
+                c.execute("ALTER TABLE experiments ADD COLUMN rule_answers TEXT")
             from . import lineage
             lineage.setup(c)                          # where each run came from: versions, variants, builds-on, checks
         self._last_news: dict = {}
@@ -953,6 +1093,7 @@ class Experiments:
              "pilot": bool(r["pilot"]) if "pilot" in r.keys() else False,
              "warnings": json.loads(r["warnings"]) if "warnings" in r.keys() and r["warnings"] else [],
              "asked_minutes": r["asked_minutes"] if "asked_minutes" in r.keys() else None,
+             "rules": answers_of(r), "off_goal": off_goal(r),
              # a running run: seconds since its last output (or its start), so a run that went silent can say so
              "quiet": round(self.hub.now() - r["last_beat"]) if r["status"] == "running" and r["last_beat"] else None}
         if files:
@@ -1314,6 +1455,7 @@ class Experiments:
                 raise ExperimentError("Model calls run only in the lab's cloud machine, where the hub keeps the keys out of the "
                                       "machine. " + ("Leave runner out: it goes to the cloud." if CLOUD_RUNNER in pool else
                                                      "The cloud isn't one of this lab's machines: its head can add it, or leave models out."))
+            answers = self._answers(c, me, lab, body, again_of)
             eid = "ex_" + uuid.uuid4().hex[:10]
             now = hub.now()
             c.execute("INSERT INTO experiments(id,thread,proposed_by,title,why,filename,code,preset,requirements,inputs,"
@@ -1322,6 +1464,8 @@ class Experiments:
                        json.dumps(body.inputs), body.minutes, runner, "proposed", now, now))
             if body.network:
                 c.execute("UPDATE experiments SET network=1 WHERE id=?", (eid,))
+            if answers is not None:
+                c.execute("UPDATE experiments SET rule_answers=? WHERE id=?", (json.dumps(answers), eid))
             cap = None
             if models:                                # in whole cents, rounded half up; left out, the default
                 from .modelcalls import CAP_DEFAULT, cap_cents
@@ -1409,6 +1553,7 @@ class Experiments:
                     + (" Needs the internet." if body.network else "")
                     + (" C" + models_words(models, cap, lab["head"], model_ids)[1:] + "." if models else "")
                     + (f" {body.why.strip()}" + ("" if body.why.strip()[-1:] in ".!?" else ".") if body.why and body.why.strip() else "")
+                    + (f" Off-goal: it {off_goal({'rule_answers': answers})}." if answers and off_goal({"rule_answers": answers}) else "")
                     + " Waiting for approval."
                     + (" Its numbers count toward the locked test " + " and ".join(counts_for) + ", which measures what it prints." if counts_for else
                        " Its numbers count once its idea is locked: the hub drafted the test from the run." if drafted else
@@ -1456,6 +1601,9 @@ class Experiments:
                 out["still_waiting"] = still
             if said_warns:
                 out["warned"] = said_warns
+            ruled = rules_said(answers or [], approver or lab["head"])
+            if ruled:
+                out["rules_said"] = ruled
         hook = getattr(hub, "on_proposed", None)      # an overnight run may approve it under its lease (campaigns.py)
         if hook:
             try:
@@ -1467,8 +1615,28 @@ class Experiments:
                        **({"for_task": {"task": sole["id"], "hypothesis": sole["hypothesis"]}} if sole else {}),
                        **({"cloud_minutes_left": short} if short is not None else {}),
                        **({"models_not_named": unnamed, "models_said": models_unnamed_words(unnamed)} if unnamed else {}),
-                       **({"still_waiting": still} if still else {}), **({"warned": said_warns} if said_warns else {})}
+                       **({"still_waiting": still} if still else {}), **({"warned": said_warns} if said_warns else {}),
+                       **({"rules_said": ruled} if ruled else {})}
         return out
+
+    def _answers(self, c, me: str, lab, body: ExperimentIn, again_of: Optional[str]) -> Optional[list]:
+        """What a new run stores as its answers to the notebook's rules for every run: its own, in order, when it gives
+        them; a run again, a new version or a variant that gives none keeps what its first run said; an agent's run that
+        says nothing answers nothing (each keeps None: off-goal until its approver reviews it). None: the notebook has no
+        rules, or a person proposed it and said nothing (a person's own run is theirs to make)."""
+        from .labs import run_rules_of
+        rules = run_rules_of(lab)
+        if not rules:
+            return None
+        if body.rules is not None:
+            return align_answers(rules, body.rules)
+        a = c.execute("SELECT role FROM agents WHERE handle=?", (me,)).fetchone()
+        if a is not None and a["role"] == "human":
+            return None                             # a person's own run (a version or run again too) is theirs to make
+        src = next((x for x in (again_of, body.replaces, body.from_run) if x and str(x).startswith("ex_")), None)
+        first = c.execute("SELECT rule_answers FROM experiments WHERE id=? AND thread=?", (src, lab["thread"])).fetchone() if src else None
+        before = answers_of(first) if first is not None else []
+        return align_answers(rules, None, before) if before else align_answers(rules)
 
     @staticmethod
     def _covered_ok(c, me: str, lab, task: Optional[int], at: Optional[float] = None) -> bool:
@@ -1785,12 +1953,12 @@ class Experiments:
             raise ExperimentError(f"The lab spent its ${lab['budget']:.2f} limit, so this run couldn't call any model. Raise the limit first.")
 
     # ------------------------------------------------------------ deciding
-    def approve_press(self, me: dict, eid: str, runner: Optional[str], minutes: Optional[int] = None) -> dict:
+    def approve_press(self, me: dict, eid: str, runner: Optional[str], minutes: Optional[int] = None, anyway: bool = False) -> dict:
         """A person's Approve. A run past waiting (another press, autopilot or its task approved it first, or it ended)
         answers with what became of it, so its card clears instead of refusing the same press again. minutes: a lower
         time limit than it asked for (Run with N min, when the notebook's cloud time left is less than its ask)."""
         try:
-            return self.approve(me, eid, runner, minutes=minutes)
+            return self.approve(me, eid, runner, minutes=minutes, anyway=anyway)
         except ExperimentError:
             with self.hub.store.ro() as c:
                 r = c.execute("SELECT * FROM experiments WHERE id=?", (eid,)).fetchone()
@@ -1808,8 +1976,11 @@ class Experiments:
             talk.run_approved(c, self.row(c, eid), me["handle"], skip=answering)
 
     def approve(self, me: dict, eid: str, runner: Optional[str], answering: Optional[int] = None,
-                minutes: Optional[int] = None) -> dict:
+                minutes: Optional[int] = None, anyway: bool = False) -> dict:
         """answering: the question whose button this press is (show.choose): its own answer is the button's words.
+        anyway: the approver reviewed an off-goal run (it breaks one of the notebook's rules for every run, or doesn't say)
+        and runs it all the same; without it such a run is refused, with what it breaks. Answering a question never
+        counts as anyway: only the review's own button does.
         minutes: its approver lowers its time limit to this (never raises it: a longer run is a new proposal, which
         its approver sees again); what it asked for is kept (asked_minutes) and said in the notebook's history. Every
         check below then holds it to the lower limit, so a limit past the cloud time left is still refused."""
@@ -1822,6 +1993,10 @@ class Experiments:
                 raise ExperimentError(f"No experiment {eid}.")
             if r["status"] != "proposed":
                 raise ExperimentError(f"This experiment is {r['status']}, not waiting for approval.")
+            og = off_goal(r)
+            if og and not (anyway and answering is None):
+                raise ExperimentError(off_goal_words(r))
+            ok = f"approved anyway, off-goal ({og})," if og else "approved"     # said in the history wherever it's approved
             if minutes is not None and minutes != r["minutes"]:
                 if minutes > (r["minutes"] or 0):
                     raise ExperimentError(f"Approve can only lower a run's time limit: “{r['title']}” asks for {r['minutes']} "
@@ -1840,7 +2015,7 @@ class Experiments:
             self.supersede(c, [o for o in earlier_versions(c, r) if self.may_decide(c, me, o)], eid)   # its earlier versions: this one stands for them
             offer = self.offered(c, r["thread"], runner or r["runner"]) if (runner or r["runner"]) else None
             if offer:                                  # a member's machine the head took: the head sends runs to it
-                out = self._approve_on_offer(c, me, r, offer)
+                out = self._approve_on_offer(c, me, r, offer, ok)
                 self.asks_answered(c, me, eid, answering)
                 return out
             runner = runner or r["runner"]
@@ -1873,7 +2048,7 @@ class Experiments:
                           (CLOUD_RUNNER, me["handle"], now, now, eid))
                 ids_ = json.loads(r["model_ids"]) if "model_ids" in r.keys() and r["model_ids"] else None
                 said = f": it runs in the cloud and {models_words(models, r['model_cap'], 'their', ids_)}" if models else ": it runs in the cloud"
-                hub.labs.event_in(c, r["thread"], "run", f"{me['handle']} approved “{r['title']}”{said}.", by=me["handle"], ref=eid)
+                hub.labs.event_in(c, r["thread"], "run", f"{me['handle']} {ok} “{r['title']}”{said}.", by=me["handle"], ref=eid)
                 hub.lab_changed(c, r["thread"])
                 self.asks_answered(c, me, eid, answering)
                 hook = getattr(hub, "on_cloud_run", None)
@@ -1898,12 +2073,12 @@ class Experiments:
             now = hub.now()
             c.execute("UPDATE experiments SET status='approved', runner=?, approved_by=?, decided=?, updated=? WHERE id=?",
                       (runner, me["handle"], now, now, eid))
-            hub.labs.event_in(c, r["thread"], "run", f"{me['handle']} approved “{r['title']}”: it runs on {runner}.", by=me["handle"], ref=eid)
+            hub.labs.event_in(c, r["thread"], "run", f"{me['handle']} {ok} “{r['title']}”: it runs on {runner}.", by=me["handle"], ref=eid)
             self.asks_answered(c, me, eid, answering)
             hub.lab_changed(c, r["thread"])
             return self.out(self.row(c, eid))
 
-    def _approve_on_offer(self, c, me: dict, r, offer) -> dict:
+    def _approve_on_offer(self, c, me: dict, r, offer, ok: str = "approved") -> dict:
         """Approve a run onto compute a member offered this notebook. The head decides what runs there (the member said
         yes to that when they offered it, and can take it back); the member may too, on their own machine. Its person pays."""
         hub = self.hub
@@ -1917,7 +2092,7 @@ class Experiments:
                 self.models_ready(c, lab, models)      # model calls still go through the hub, on the head's keys
             c.execute("UPDATE experiments SET status='approved', runner=?, cloud_by=?, approved_by=?, decided=?, updated=? WHERE id=?",
                       (CLOUD_RUNNER, offer["by"], me["handle"], now, now, r["id"]))
-            hub.labs.event_in(c, r["thread"], "run", f"{me['handle']} approved “{r['title']}”: it runs in {offer['by']}'s cloud.",
+            hub.labs.event_in(c, r["thread"], "run", f"{me['handle']} {ok} “{r['title']}”: it runs in {offer['by']}'s cloud.",
                               by=me["handle"], ref=r["id"])
             hub.lab_changed(c, r["thread"])
             hook = getattr(hub, "on_cloud_run", None)
@@ -1937,7 +2112,7 @@ class Experiments:
         # someone else's code on the member's own computer: only ever inside its sealed container (Docker), never loose
         c.execute("UPDATE experiments SET status='approved', runner=?, cloud_by=NULL, sealed_only=1, approved_by=?, decided=?, updated=? WHERE id=?",
                   (offer["machine"], me["handle"], now, now, r["id"]))
-        hub.labs.event_in(c, r["thread"], "run", f"{me['handle']} approved “{r['title']}”: it runs on {offer['machine']}, {offer['by']}'s computer.",
+        hub.labs.event_in(c, r["thread"], "run", f"{me['handle']} {ok} “{r['title']}”: it runs on {offer['machine']}, {offer['by']}'s computer.",
                           by=me["handle"], ref=r["id"])
         hub.lab_changed(c, r["thread"])
         return self.out(self.row(c, r["id"]))
@@ -2536,7 +2711,7 @@ def mount(app, hub, ex: Experiments) -> None:
 
     @app.post("/experiments/{eid}/approve")
     def approve(eid: str, body: ApproveIn, me: dict = Depends(auth)):
-        return guard(ex.approve_press, me, eid, body.runner, body.minutes)
+        return guard(ex.approve_press, me, eid, body.runner, body.minutes, body.anyway)
 
     @app.post("/experiments/{eid}/again")
     def again(eid: str, me: dict = Depends(auth)):

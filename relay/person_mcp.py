@@ -109,10 +109,12 @@ ACT_TOOLS = [
      "description": "Approve a run that waits for this person's OK, as the Approve button does. Only the run's approver can. "
                     "Say what the run does and what it costs before you approve it. When the notebook has fewer cloud minutes "
                     "left than the run asks for, `minutes` starts it with a lower time limit (Run with N min): never more than "
-                    "it asked for or than is left.",
+                    "it asked for or than is left. A run that is off-goal (it breaks one of the notebook's rules for every run, "
+                    "or doesn't say) is refused with what it breaks: tell the person, and pass `anyway` only when they say to run it all the same.",
      "inputSchema": {"type": "object", "properties": {
          "run": {"type": "string", "description": "The run's id, ex_…"},
-         "minutes": {"type": "integer", "minimum": 1, "description": "Optional: a lower time limit than the run asked for, in minutes"}},
+         "minutes": {"type": "integer", "minimum": 1, "description": "Optional: a lower time limit than the run asked for, in minutes"},
+         "anyway": {"type": "boolean", "description": "Approve an off-goal run all the same; its cell stays marked off-goal. Only when the person said so."}},
          "required": ["run"], "additionalProperties": False}},
     {"name": "decline_run", "title": "Decline a run",
      "description": "Decline a run that waits for this person's OK. It doesn't run; its agent is told.",
@@ -426,7 +428,8 @@ def mount(app, hub) -> None:
             lines.append("Waiting on you:")
             for n in mine:
                 ref = n["cell"] or ""
-                act = ("approve_run or decline_run" if ref.startswith("ex_") else
+                act = ("approve_run (anyway, only if they say so: it's off-goal) or decline_run" if ref.startswith("ex_") and "off-goal" in n["text"] else
+                       "approve_run or decline_run" if ref.startswith("ex_") else
                        "sign_off" if n["kind"] == "task" and ref.startswith("s") else
                        "answer" if n["kind"] == "question" else
                        "retry_task, give_task_to or drop_task" if n["kind"] == "stuck" else
@@ -540,6 +543,10 @@ def mount(app, hub) -> None:
                  + (f" · exit {x['exit_code']}" if x.get("exit_code") is not None else "")]
         if x.get("why"):
             lines.append(f"Why: {x['why']}")
+        if x.get("rules"):                            # its answer to each of the notebook's rules for every run
+            lines.append(("Off-goal: it " + x["off_goal"] + "." if x.get("off_goal") else "It keeps every rule for every run.") + " "
+                         + " ".join(f"{i}. {a['rule']}: " + {True: "keeps", False: "breaks", None: "doesn't say"}[a.get("keeps")]
+                                    + (f" ({a['why']})" if a.get("why") else "") + "." for i, a in enumerate(x["rules"], 1)))
         if x.get("error"):
             lines.append(f"Error: {x['error']}")
         if x.get("log"):
@@ -605,7 +612,10 @@ def mount(app, hub) -> None:
         mins = args.get("minutes")
         if mins is not None and (isinstance(mins, bool) or not isinstance(mins, int)):
             raise Refused("minutes: a whole number of minutes.")
-        x = press("POST", "/experiments/{eid}/approve", me, eid=eid, body=body(ApproveIn, minutes=mins))
+        anyway = args.get("anyway")
+        if anyway is not None and not isinstance(anyway, bool):
+            raise Refused("anyway: true or false.")
+        x = press("POST", "/experiments/{eid}/approve", me, eid=eid, body=body(ApproveIn, minutes=mins, anyway=bool(anyway)))
         cut = f" with a {mins}-minute limit" if mins is not None and x.get("asked_minutes") and x.get("minutes") == mins else ""
         return said(x, f"Approved “{x.get('title', eid)}”{cut}. It runs next."), x
 

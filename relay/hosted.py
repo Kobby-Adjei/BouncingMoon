@@ -35,6 +35,7 @@ from . import show as SHOW
 from .labs import PLAN_SHAPE, WRITING        # how agents write for the person; a plan's four parts (labs.py)
 from .tasks import DONT_RUN_HANDED           # what a coordinating task is told about runs it handed off (tasks.handed_off)
 from . import narrate as NARRATE              # each step's intent and outcome line (narrate.py)
+from .experiments import RULES_DESCRIPTION    # a run's answer to each of the notebook's rules for every run
 from . import chain as CHAIN                  # the question chain: digging with code, raising the next questions (chain.py)
 STUCK_WORDS = ("Stuck is for a real blocker only: finish stuck with `ask`, the one question the person answers to unblock "
                "you, and `options`, 2 or 3 short answers they can tap, your recommendation first. A result with nothing to ask "
@@ -398,13 +399,19 @@ TOOLS = [
          "model_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 10, "description": "The exact models the code calls (e.g. [\"gemini-3-flash-preview\", \"google/gemini-3-flash-preview\"]), and why in `why`: the approver sees them, and the run may call only those. Name each in the code as bm.model(\"gemini\", \"gemini-3-flash-preview\", ...)."},
          "builds_on": {"type": "array", "items": {"type": "string"}, "maxItems": 5, "description": "Runs this one builds on (ex_… or code_run:N) when you didn't open them in this task: the notebook shows where it came from. A run you opened here with experiment_status is recorded by itself."},
          "pilot": {"type": "boolean", "description": "A pilot: it checks that the code and the data work; its numbers count toward no idea. Leave out for a run that answers the question: it must test an idea with a locked test (task, or the hub drafts one for the person to lock with the run)."},
+         "rules": {"type": "array", "maxItems": 3, "description": RULES_DESCRIPTION,
+                   "items": {"type": "object", "properties": {"keeps": {"type": "boolean"}, "why": {"type": "string", "maxLength": 240}},
+                             "required": ["keeps"], "additionalProperties": False}},
          "say": {"type": "string", "description": NARRATE.SAY_DESCRIPTION}},
                 "required": ["title", "code"], "additionalProperties": False}},
     {"name": "run_code", "description": "Run Python in this task's own cloud machine (only when the lab runs in the cloud): no internet, 2 CPUs, numpy, pandas, scipy, matplotlib, seaborn, scikit-learn, statsmodels, and for audio, images and video ffmpeg, librosa, soundfile, pillow, opencv and imageio (extra pip packages with `packages`, on your first call). The lab's files are in data/ (read them, e.g. pandas.read_csv('data/<name>')). To report a measurement the hub can test, print lines like `METRIC name=accuracy value=41.2 seed=1 arm=short-first` (each arm needs 3+ seeds). Files you write in /work stay for this task (variables don't, so save what you need). Save results, tables and plots in /work/out: they become lab files when you finish. Each call runs up to 10 minutes; check your numbers before you report them.",
      "schema": {"type": "object", "properties": {"code": {"type": "string", "description": "A complete Python script"},
                 "packages": {"type": "array", "items": {"type": "string"}, "maxItems": 20, "description": "Extra pip packages, for your first call"},
                 "builds_on": {"type": "array", "items": {"type": "string"}, "maxItems": 5, "description": "Runs this one builds on (ex_… or code_run:N) when you didn't open them in this task: the notebook shows where it came from. A run you opened here with experiment_status is recorded by itself."},
-                "say": {"type": "string", "description": NARRATE.SAY_DESCRIPTION}},
+                "rules": {"type": "array", "maxItems": 3, "description": RULES_DESCRIPTION,
+                   "items": {"type": "object", "properties": {"keeps": {"type": "boolean"}, "why": {"type": "string", "maxLength": 240}},
+                             "required": ["keeps"], "additionalProperties": False}},
+         "say": {"type": "string", "description": NARRATE.SAY_DESCRIPTION}},
                 "required": ["code"], "additionalProperties": False}},
     {"name": "narrate", "description": NARRATE.NARRATE_DESCRIPTION,
      "schema": {"type": "object", "properties": {"say": {"type": "string", "description": NARRATE.OUTCOME_DESCRIPTION},
@@ -2302,6 +2309,10 @@ class Hosted:
                 raise HostedError("This hub has no cloud machine.")
             with hub.store.ro() as c:
                 fresh = c.execute("SELECT * FROM labs WHERE id=?", (lab["id"],)).fetchone()
+            from .experiments import code_refusal
+            off = code_refusal(fresh, args.get("rules"))   # it breaks one of the notebook's rules for every run, or doesn't say
+            if off:
+                raise HostedError(off)
             return cloud.run_code(me, fresh, task, str(args["code"]), tuple(args.get("packages") or ()), args.get("builds_on"))
         research = getattr(hub, "research", None)
         if research and name in RESEARCH_NAMES:
@@ -2353,7 +2364,7 @@ class Hosted:
             return (f"When you finish this task the lab moves on to step {fresh['step'] + 2}, {steps[fresh['step'] + 1]['name']}. "
                     "Call finish_task now: your result is this step's summary, so say what was found, what held up and what's open.")
         if name == "run_experiment":
-            from .experiments import ExperimentIn
+            from .experiments import ExperimentIn, rules_in
             x = hub.experiments.propose(me, ExperimentIn(
                 lab=lab["id"], title=str(args["title"])[:120], code=str(args["code"]),
                 why=(str(args.get("why") or "")[:1000] or None), minutes=int(args.get("minutes") or 10), task=task,
@@ -2361,7 +2372,8 @@ class Hosted:
                 inputs=[str(i) for i in (args.get("inputs") or [])][:10], filename=str(args.get("filename") or "main.py"),
                 network=bool(args.get("network")), models=[str(m) for m in (args.get("models") or [])][:4], builds_on=args.get("builds_on"),
                 model_cap=float(args["model_cap"]) if args.get("model_cap") is not None else None,
-                model_ids=[str(m) for m in (args.get("model_ids") or [])][:10], pilot=bool(args.get("pilot"))))
+                model_ids=[str(m) for m in (args.get("model_ids") or [])][:10], pilot=bool(args.get("pilot")),
+                rules=rules_in(args.get("rules"))))
             return (f"Proposed {x['id']}: it waits for {lab['head']}'s OK, then runs on the lab's machine"
                     + (f" and {x['model_words'].replace('your', lab['head'] + chr(39) + 's', 1)}" if x.get("models") else "")
                     + (f". It counts toward the locked test {' and '.join(x['counts_for'])}, which measures what it prints"
@@ -2369,7 +2381,7 @@ class Hosted:
                        ". It tests no idea, so the hub drafted one from its METRIC lines: the person locks it and approves the run with "
                        "one press, and then its numbers count" if x.get("idea_draft") else ". A pilot: its numbers count toward no idea" if x.get("pilot") else "")
                     + ". When it ends you get a new task with its output to read. Finish this task now: say what the run will show and why it matters."
-                    + x.get("models_said", "") + x.get("warned", ""))
+                    + x.get("rules_said", "") + x.get("models_said", "") + x.get("warned", ""))
         raise HostedError(f"There is no tool called {name}.")
 
     def evidence(self, lab, task, me: str, kind: str, ref: str, text: str, **kw) -> Optional[str]:   # kw: title, url, abstract_only, retracted
