@@ -60,6 +60,16 @@ def call(c, k, name, args=None):
     return res, res["content"][0]["text"]
 
 
+def yes(c, k, name, args=None):
+    """An act that reads back first: the sentence, then the call again with confirm=true. Returns the act's (res, text);
+    a refusal at the read-back comes back as it is."""
+    res, text = call(c, k, name, args)
+    if res["isError"]:
+        return res, text
+    assert text.startswith("Read this to the person and wait for a yes: ") and res["structuredContent"]["needs_confirm"], text
+    return call(c, k, name, {**(args or {}), "confirm": True})
+
+
 def events(c, kob, x):
     return c.get(f"/labs/{x['id']}/events", headers=H(kob)).json()["events"]
 
@@ -111,9 +121,11 @@ def test_tools_differ_by_scope_and_a_read_key_cant_act(hub):
     assert init["protocolVersion"] == "2025-06-18" and "needs_me" in init["instructions"]
     names = lambda k: {tl["name"]: tl for tl in rpc(c, k, "tools/list").json()["result"]["tools"]}
     r, a = names(read), names(act)
-    assert set(r) == {"needs_me", "my_notebooks", "notebook_status", "task", "run", "agents"}
+    assert set(r) == {"needs_me", "my_notebooks", "notebook_status", "task", "run", "agents", "whats_happening", "notebooks",
+                      "results", "ideas", "cell", "search_notebook", "files", "read_file"}
     assert set(a) - set(r) == {"approve_run", "decline_run", "retry_task", "give_task_to", "drop_task", "go_ahead", "answer",
-                               "sign_off", "pause_notebook", "resume_notebook", "ask_notebook", "note_task"}
+                               "sign_off", "pause_notebook", "resume_notebook", "ask_notebook", "note_task", "create_notebook",
+                               "stop_run", "edit_question", "set_run_rules", "add_agent", "remove_agent", "set_autopilot"}
     assert all(tl["annotations"]["readOnlyHint"] for tl in r.values())
     assert all(a[n]["annotations"]["destructiveHint"] and not a[n]["annotations"]["readOnlyHint"] for n in set(a) - set(r))
     res, text = call(c, read, "approve_run", {"run": eid})
@@ -168,10 +180,10 @@ def test_a_person_cant_see_or_act_on_a_notebook_they_arent_in(hub):
 def test_approve_run_is_only_for_the_runs_approver_and_is_recorded_via_claude(hub):
     c, app, t, x, eid, t1, t2 = hub
     ann = key(c, t["ann"])["key"]                       # a member, not who approves a run on kobby's computer
-    res, text = call(c, ann, "approve_run", {"run": eid})
+    res, text = yes(c, ann, "approve_run", {"run": eid})
     assert res["isError"] and status_of(app, eid) == "proposed"
     k = key(c, t["kobby"])["key"]
-    res, text = call(c, k, "approve_run", {"run": eid})
+    res, text = yes(c, k, "approve_run", {"run": eid})
     assert not res["isError"], text
     assert status_of(app, eid) == "approved"
     line = [e for e in events(c, t["kobby"], x) if e["kind"] == "run" and e["ref"] == eid][-1]
@@ -186,33 +198,33 @@ def test_each_act_calls_the_web_buttons_route_and_is_recorded_as_the_person_via_
         return [e for e in events(c, t["kobby"], x)[n:] if e["by"] == "kobby"]
 
     n = len(events(c, t["kobby"], x))
-    res, text = call(c, k, "retry_task", {"task": t2, "note": "Use the cached numbers."})
+    res, text = yes(c, k, "retry_task", {"task": t2, "note": "Use the cached numbers."})
     assert not res["isError"], text
     with app.state.store.ro() as cx:
         assert cx.execute("SELECT status FROM lab_tasks WHERE id=?", (t2,)).fetchone()["status"] in ("waiting", "working")
     assert since(n) and all(e["text"].endswith("(via Claude)") for e in since(n))
-    res, text = call(c, k, "retry_task", {"task": t2})                    # not stuck any more: nothing to try again
+    res, text = yes(c, k, "retry_task", {"task": t2})                    # not stuck any more: nothing to try again
     assert res["isError"] and "isn't stuck" in text
 
     n = len(events(c, t["kobby"], x))
-    res, text = call(c, k, "decline_run", {"run": eid})
+    res, text = yes(c, k, "decline_run", {"run": eid})
     assert not res["isError"] and status_of(app, eid) == "declined"
     assert any(e["text"] == "kobby declined “GPU rerun”. (via Claude)" for e in since(n))
 
     for name, on in (("pause_notebook", True), ("resume_notebook", False)):
         n = len(events(c, t["kobby"], x))
-        res, text = call(c, k, name, {"lab": x["id"]})
+        res, text = yes(c, k, name, {"lab": x["id"]})
         assert not res["isError"], text
         assert c.get(f"/labs/{x['id']}", headers=H(t["kobby"])).json()["paused"] is on
         assert since(n) and since(n)[-1]["text"].endswith("(via Claude)")
 
     n = len(events(c, t["kobby"], x))
-    res, text = call(c, k, "give_task_to", {"task": t2, "to": "lead-bot"})
+    res, text = yes(c, k, "give_task_to", {"task": t2, "to": "lead-bot"})
     assert not res["isError"], text
     assert any("given to lead-bot" in e["text"] and e["text"].endswith("(via Claude)") for e in since(n))
 
     n = len(events(c, t["kobby"], x))
-    res, text = call(c, k, "drop_task", {"task": t1})
+    res, text = yes(c, k, "drop_task", {"task": t1})
     assert not res["isError"], text
     assert any(e["text"].startswith(f"Task {t1} taken back") and e["text"].endswith("(via Claude)") for e in since(n))
     # what the person does in the app itself carries no such mark
@@ -239,21 +251,21 @@ def test_answer_sign_off_and_go_ahead_press_the_same_buttons(hub):
         assert q["closed"] is not None
     assert any(e["by"] == "kobby" and "Large" in e["text"] and e["text"].endswith("(via Claude)") for e in events(c, t["kobby"], x))
     # nothing waits for a sign-off yet: said plainly
-    res, text = call(c, k, "sign_off", {"lab": x["id"]})
+    res, text = yes(c, k, "sign_off", {"lab": x["id"]})
     assert res["isError"] and "Nothing in Weights waits for your sign-off." == text
     # the lead finishes the plan step: a sign-off for the head; signing it off moves the notebook on
     with app.state.store.tx() as cx:
         app.state.tasks.give(cx, "relay", x["id"], "kobby", "Sign off Plan. lead-bot's summary: test the layer.", kind="signoff")
-    res, text = call(c, k, "sign_off", {"lab": x["id"]})
+    res, text = yes(c, k, "sign_off", {"lab": x["id"]})
     assert not res["isError"], text
     assert c.get(f"/labs/{x['id']}", headers=H(t["kobby"])).json()["step"] == 1
     assert any(e["kind"] == "step" and e["text"].endswith("(via Claude)") for e in events(c, t["kobby"], x))
     # go_ahead on a task that isn't held answers as the Go button does
-    res, text = call(c, k, "go_ahead", {"task": t1})
+    res, text = yes(c, k, "go_ahead", {"task": t1})
     assert "isn't waiting for an OK" in text or res["isError"]
     # only the head says what goes ahead
     ann = key(c, t["ann"])["key"]
-    res, text = call(c, ann, "pause_notebook", {"lab": x["id"]})
+    res, text = yes(c, ann, "pause_notebook", {"lab": x["id"]})
     assert res["isError"] and "head" in text
 
 
@@ -363,11 +375,132 @@ def test_approve_run_can_lower_a_runs_time_limit_never_raise_it(hub):
     asked; more than it asked is refused and changes nothing."""
     c, app, t, x, eid, t1, t2 = hub
     k = key(c, t["kobby"])["key"]
-    res, text = call(c, k, "approve_run", {"run": eid, "minutes": 9})
+    res, text = yes(c, k, "approve_run", {"run": eid, "minutes": 9})
     assert res["isError"] and "can only lower a run's time limit" in text and status_of(app, eid) == "proposed", text
-    res, text = call(c, k, "approve_run", {"run": eid, "minutes": 3})
+    res, text = yes(c, k, "approve_run", {"run": eid, "minutes": 3})
     assert not res["isError"] and "with a 3-minute limit" in text, text
     with app.state.store.ro() as cx:
         r = cx.execute("SELECT status, minutes, asked_minutes FROM experiments WHERE id=?", (eid,)).fetchone()
     assert (r["status"], r["minutes"], r["asked_minutes"]) == ("approved", 3, 5)
     assert any(e["text"].startswith("kobby set “GPU rerun” to stop at 3 minutes (it asked for 5).") for e in events(c, t["kobby"], x))
+
+
+# ------------------------------------------------------------------ words that would press a button read back first
+READ = "Read this to the person and wait for a yes: "
+
+
+def test_a_note_an_answer_or_an_ask_that_would_approve_reads_back_first_and_plain_notes_go_at_once(hub):
+    """"Go ahead" on a task whose run waits for this person's OK is that OK in the app (talk.py): through Claude it reads
+    back first, like approve_run. A plain note still goes in one step."""
+    c, app, t, x, eid, t1, t2 = hub
+    k = key(c, t["kobby"])["key"]
+    for name, args in (("note_task", {"task": t1, "text": "go ahead"}), ("ask_notebook", {"lab": x["id"], "what": "approve it"}),
+                       ("answer", {"task": t1, "answer": "yes"})):
+        res, text = call(c, k, name, args)
+        assert not res["isError"] and text.startswith(READ) and res["structuredContent"]["needs_confirm"], (name, text)
+        assert "approve the run “GPU rerun” from lead-bot, up to 5 minutes on kobby-box" in text, (name, text)
+        assert status_of(app, eid) == "proposed", name
+    res, text = call(c, k, "note_task", {"task": t1, "text": "Try layer 6 as well, please."})
+    assert not res["isError"] and not text.startswith(READ) and status_of(app, eid) == "proposed", text
+    res, text = call(c, k, "note_task", {"task": t1, "text": "go ahead", "confirm": True})
+    assert not res["isError"] and not text.startswith(READ), text
+    assert status_of(app, eid) != "proposed"
+    # nothing waits now: the same words are a plain note
+    res, text = call(c, k, "note_task", {"task": t1, "text": "go ahead"})
+    assert not res["isError"] and not text.startswith(READ), text
+
+
+def test_an_answer_whose_button_approves_a_run_reads_back_first(hub):
+    c, app, t, x, eid, t1, t2 = hub
+    k = key(c, t["kobby"])["key"]
+    agent_call(c, t["lead"], "show", {"task": t1, "blocks": [{"type": "choices", "prompt": "Start it on your box?", "options": [
+        {"label": "Start on the box", "action": {"kind": "approve_run", "ref": eid}}, "Not yet"]}]})
+    res, text = call(c, k, "answer", {"task": t1, "answer": "Start on the box"})
+    assert text.startswith(READ) and f"Answering “Start on the box” on task {t1} approves the run “GPU rerun” from lead-bot" in text, text
+    assert status_of(app, eid) == "proposed"
+    res, text = call(c, k, "answer", {"task": t1, "answer": "Start on the box", "confirm": True})
+    assert not res["isError"] and not text.startswith(READ), text
+    assert status_of(app, eid) == "approved"
+
+
+def test_a_read_back_and_its_yes_in_one_batch_do_nothing(hub):
+    c, app, t, x, eid, t1, t2 = hub
+    k = key(c, t["kobby"])["key"]
+    msgs = [{"jsonrpc": "2.0", "id": i, "method": "tools/call",
+             "params": {"name": "decline_run", "arguments": {"run": eid, **({"confirm": True} if i else {})}}} for i in (0, 1)]
+    r = c.post("/mcp/person", headers=H(k), json=msgs)
+    assert r.status_code == 200 and all(m["result"]["content"][0]["text"].startswith(READ) for m in r.json()), r.text
+    assert status_of(app, eid) == "proposed"
+    res, text = call(c, k, "decline_run", {"run": eid, "confirm": True})      # a later request: the yes counts
+    assert not res["isError"] and status_of(app, eid) == "declined", text
+
+
+def test_a_yes_faster_than_the_sentence_can_be_said_does_nothing(hub, monkeypatch):
+    import relay.person_mcp as PM
+    c, app, t, x, eid, t1, t2 = hub
+    k = key(c, t["kobby"])["key"]
+    clock = [100.0]
+    monkeypatch.setattr(PM, "YES_AFTER", 2.0)
+    monkeypatch.setattr(PM, "_clock", lambda: clock[0])
+    assert call(c, k, "decline_run", {"run": eid})[1].startswith(READ)
+    clock[0] = 101.0
+    assert call(c, k, "decline_run", {"run": eid, "confirm": True})[1].startswith(READ)
+    clock[0] = 102.5                                       # 2.5 s after it was first read back: a person's yes
+    res, text = call(c, k, "decline_run", {"run": eid, "confirm": True})
+    assert not res["isError"] and not text.startswith(READ) and status_of(app, eid) == "declined", text
+
+
+def test_a_yes_to_a_sentence_that_no_longer_holds_reads_the_new_one_back(hub):
+    """remove_agent said "it has no open work"; the agent got a task since: the yes gets the new sentence, nothing done."""
+    c, app, t, x, eid, t1, t2 = hub
+    kob = t["kobby"]
+    k = key(c, kob)["key"]
+    c.post(f"/tasks/{t2}/drop", headers=H(kob))
+    first = call(c, k, "remove_agent", {"lab": x["id"], "agent": "check-bot"})[1]
+    assert first.startswith(READ), first
+    n = c.post(f"/labs/{x['id']}/tasks", headers=H(kob), json={"to": "check-bot", "what": "Check the seeds again"}).json()["task"]["id"]
+    res, text = call(c, k, "remove_agent", {"lab": x["id"], "agent": "check-bot", "confirm": True})
+    assert text.startswith(READ) and text != first, text
+    with app.state.store.ro() as cx:
+        assert cx.execute("SELECT status FROM lab_tasks WHERE id=?", (n,)).fetchone()["status"] != "dropped"
+    assert "check-bot" in {m["handle"] for m in c.get(f"/labs/{x['id']}", headers=H(kob)).json()["members"]}
+    res, text = call(c, k, "remove_agent", {"lab": x["id"], "agent": "check-bot", "confirm": True})   # yes to the new sentence
+    assert not res["isError"] and not text.startswith(READ), text
+    assert "check-bot" not in {m["handle"] for m in c.get(f"/labs/{x['id']}", headers=H(kob)).json()["members"]}
+
+
+def test_give_task_to_names_a_member_and_a_task_is_a_number_not_true(hub):
+    c, app, t, x, eid, t1, t2 = hub
+    k = key(c, t["kobby"])["key"]
+    res, text = call(c, k, "give_task_to", {"task": t2, "to": "bea"})
+    assert res["isError"] and text == "bea isn't in Weights. Add them first, or give the task to one of its members.", text
+    res, text = call(c, k, "give_task_to", {"task": True, "to": "lead-bot"})
+    assert res["isError"] and text.startswith("task: the task's number"), text
+    assert call(c, k, "give_task_to", {"task": t2, "to": "lead-bot"})[1].startswith(READ)
+
+
+def test_no_odd_input_breaks_a_tool(hub):
+    c, app, t, x, eid, t1, t2 = hub
+    k = key(c, t["kobby"])["key"]
+    ann = key(c, t["ann"])["key"]
+    cases = [(k, "cell", {"lab": x["id"], "cell": "t999"}), (k, "cell", {"lab": x["id"], "cell": str(t1)}),
+             (k, "cell", {"lab": x["id"], "cell": "nope"}), (k, "read_file", {"file": "zzz"}),
+             (k, "whats_happening", {"lab": "nope"}), (k, "results", {"lab": x["id"], "count": "x"}),
+             (k, "set_run_rules", {"lab": x["id"], "rules": "abc"}), (k, "create_notebook", {"question": "Why?", "agents": ["ann"]}),
+             (k, "create_notebook", {"question": "Why is it?", "agents": [5]}),
+             (k, "add_agent", {"lab": x["id"], "agent": "kobby-box", "role": "boss"}),
+             (k, "remove_agent", {"lab": x["id"], "agent": "nobody"}), (k, "search_notebook", {"lab": x["id"], "query": "layer"}),
+             (k, "files", {"lab": x["id"]}), (k, "ideas", {"lab": x["id"]}), (k, "run", {"run": eid}),
+             (k, "stop_run", {"run": "ex_nope"}), (k, "give_task_to", {"task": True, "to": "x"}),
+             (k, "note_task", {"task": t1, "text": None}), (k, "note_task", {"task": "one", "text": "go ahead"}),
+             (k, "answer", {"task": 9999, "answer": "yes"}), (k, "answer", {"task": t2, "answer": ["yes"]}),
+             (k, "ask_notebook", {"lab": "nope", "what": "go ahead"}), (k, "ask_notebook", {"lab": x["id"], "what": 5}),
+             (ann, "note_task", {"task": t1, "text": "go ahead"}), (ann, "ask_notebook", {"lab": x["id"], "what": "approve it"}),
+             (ann, "edit_question", {"lab": x["id"], "question": "New question?"}),
+             (ann, "add_agent", {"lab": x["id"], "agent": "lead-bot"}), (ann, "remove_agent", {"lab": x["id"], "agent": "lead-bot"}),
+             (k, "approve_run", {"run": eid, "minutes": 2, "confirm": "true"}), (k, "whats_happening", {}), (k, "notebooks", {}),
+             (k, "sign_off", {"lab": [1]}), (k, "set_autopilot", {"lab": x["id"], "on": "yes"})]
+    for tok, name, args in cases:
+        r = rpc(c, tok, "tools/call", {"name": name, "arguments": args})
+        assert r.status_code == 200 and "result" in r.json(), (name, args, r.text[:300])
+    assert status_of(app, eid) == "proposed"               # ann's "go ahead" isn't the approver's OK: nothing pressed

@@ -25,10 +25,15 @@ from pydantic import BaseModel, Field
 from . import providers
 from .keys import KEYS
 
-# A person acting through their own Claude (person_mcp.py): `person` is set on the thread doing the act, and each activity
-# line written by them meanwhile ends in VIA_WORDS, so the notebook's history says how it was done.
+# A person acting through their own Claude or another app (person_mcp.py): `person` is set on the thread doing the act, and
+# each activity line written by them meanwhile ends in `words` (VIA_WORDS for a pasted key; " (via ChatGPT)" and so on for
+# an app connected with Allow), so the notebook's history says how it was done.
 VIA = threading.local()
 VIA_WORDS = " (via Claude)"
+
+
+def via_words() -> str:
+    return getattr(VIA, "words", None) or VIA_WORDS
 
 ARTIFACTS_SKILL = Path(__file__).with_name("skills") / "artifacts" / "SKILL.md"
 ARTIFACTS = ARTIFACTS_SKILL.read_text(encoding="utf-8").split("---", 2)[2].strip()
@@ -1113,7 +1118,8 @@ class Labs:
         lab_id = lab if isinstance(lab, str) else lab["id"]
         text = " ".join(str(text).split())[:4000]
         if by is not None and getattr(VIA, "person", None) == by:
-            text = text[:4000 - len(VIA_WORDS)] + VIA_WORDS
+            w = via_words()
+            text = text[:4000 - len(w)] + w
         c.execute("INSERT INTO lab_events(lab,at,by,kind,text,ref) VALUES (?,?,?,?,?,?)",
                   (lab_id, self.hub.now(), by, kind, text, None if ref is None else str(ref)))
 

@@ -676,8 +676,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                 # a token is for the agent it was given to: one made later under the same name (if one ever could be)
                 # was never given it, so a token older than the agent it names opens nothing
                 r = c.execute("SELECT a.* FROM oauth_tokens t JOIN agents a ON a.handle=t.handle WHERE t.token_hash=?"
-                              " AND t.kind='access' AND t.revoked IS NULL AND t.expires>? AND t.created>=COALESCE(a.created, 0)",
-                              (th, now)).fetchone()
+                              " AND t.kind='access' AND t.revoked IS NULL AND t.expires>? AND t.created>=COALESCE(a.created, 0)"
+                              " AND t.resource IS NULL", (th, now)).fetchone()     # a person's token ('person') opens no route
             elif tok.startswith("rly_sess_"):          # a person signed in by email or passkey
                 sess = c.execute("SELECT handle, last_used, created FROM sessions WHERE token_hash=? AND expires>?", (th, now)).fetchone()
                 r = c.execute("SELECT * FROM agents WHERE handle=? AND (? IS NULL OR ?>=COALESCE(created, 0))",
@@ -723,7 +723,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         if me["role"] == "admin":
             return
         tok = bearer(request)
-        if tok.startswith("rly_oat_"):
+        if tok.startswith(("rly_oat_", "rly_poat_")):
             raise HTTPException(403, "An app connected with Allow can't do this. Do it in BouncingMoon.")
         if not tok.startswith("rly_sess_"):                  # the person's own key: lasting already, if it still works
             if c is not None and not (
@@ -2883,7 +2883,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
 
     # ---------------------------------------------------------------- a person's own Claude, on their notebooks (person_mcp.py)
     from . import person_mcp
-    person_mcp.mount(app, SimpleNamespace(store=store, now=_now, auth=auth, require_recent_auth=require_recent_auth, origin=origin))
+    person_mcp.mount(app, SimpleNamespace(store=store, now=_now, auth=auth, require_recent_auth=require_recent_auth, origin=origin,
+                                          here=own_origin))
 
     # ---------------------------------------------------------------- the daily email: what waits for a person
     DIGEST_GAP = 24 * 3600 - 1800                # once a day at most (the loop runs every half hour)

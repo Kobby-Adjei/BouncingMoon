@@ -18,6 +18,11 @@ No company has to approve any of it: sign-in is a passkey (Face ID, a fingerprin
 email code, both checked here. The person never sees or carries a key. The first time an app
 connects, the agent can be made on the spot, and it belongs to the person who allowed it.
 Every connection can be ended from /oauth/connections. Keys that already work keep working.
+
+The same server signs a person in for their own notebooks (/mcp/person, person_mcp.py): an app that asks for that
+resource (RFC 8707 resource=.../mcp/person), or for the person scopes its metadata names, gets "Allow <app> to use
+BouncingMoon as you" with Look only or Look and act. No agent is made. Its access tokens start rly_poat_, carry
+resource='person', and open /mcp/person alone: hub.auth refuses them everywhere else.
 """
 from __future__ import annotations
 
@@ -50,6 +55,9 @@ REGISTER_PER_HOUR = 20             # app registrations from one address in an ho
 UNUSED_CLIENT_SECONDS = 86400      # an app that registered but never finished signing in is forgotten after this
 REFRESH_GRACE = 15                 # a refresh token used again this soon after it was swapped: one retry, not a copy
 SCOPE = "relay"
+PERSON_SCOPES = ("person:read", "person:act")   # what a person's own app may ask for; the person picks on the Allow page
+PERSON_PREFIX = "rly_poat_"                     # a person's access token: /mcp/person only
+PERSON_PATH = "/mcp/person"
 BAD_SCHEMES = {"javascript", "data", "file", "vbscript", "about", "blob", "http"}
 LOOPBACK = ("localhost", "127.0.0.1", "[::1]", "::1")
 
@@ -137,6 +145,7 @@ class DecideIn(BaseModel):
     request: str
     agent: Optional[str] = None
     new_agent: Optional[str] = None
+    scope: Optional[str] = None          # the person flow: "read" (Look only, the default) or "act" (Look and act)
 
 
 class DenyIn(BaseModel):
@@ -155,6 +164,9 @@ def mount(app, hub) -> None:
             c.execute("ALTER TABLE oauth_clients ADD COLUMN origin TEXT")   # who registered it (hashed), for the rate limit
         if "rotated" not in {r["name"] for r in c.execute("PRAGMA table_info(oauth_tokens)")}:
             c.execute("ALTER TABLE oauth_tokens ADD COLUMN rotated REAL")   # swapped for a new one (not ended)
+        for table in ("oauth_codes", "oauth_tokens"):           # 'person': for /mcp/person, as the person; NULL: an agent's
+            if "resource" not in {r["name"] for r in c.execute(f"PRAGMA table_info({table})")}:
+                c.execute(f"ALTER TABLE {table} ADD COLUMN resource TEXT")
 
     def issuer(request: Request) -> str:
         # the address the app actually used: while the hub moves domains, an app on the old one signs in there
@@ -182,17 +194,25 @@ def mount(app, hub) -> None:
         iss = issuer(request)
         return js({"issuer": iss, "authorization_endpoint": iss + "/oauth/authorize",
                    "token_endpoint": iss + "/oauth/token", "registration_endpoint": iss + "/oauth/register",
-                   "revocation_endpoint": iss + "/oauth/revoke", "scopes_supported": [SCOPE],
+                   "revocation_endpoint": iss + "/oauth/revoke", "scopes_supported": [SCOPE, *PERSON_SCOPES],
                    "response_types_supported": ["code"], "grant_types_supported": ["authorization_code", "refresh_token"],
                    "code_challenge_methods_supported": ["S256"],
                    "token_endpoint_auth_methods_supported": ["none", "client_secret_post", "client_secret_basic"],
                    "client_id_metadata_document_supported": True,
                    "authorization_response_iss_parameter_supported": True})
 
+    def person_meta(request: Request):
+        """The person's own endpoint (RFC 9728, path form): the same authorization server, the person's scopes."""
+        iss = issuer(request)
+        return js({"resource": iss + PERSON_PATH, "authorization_servers": [iss], "scopes_supported": list(PERSON_SCOPES),
+                   "bearer_methods_supported": ["header"], "resource_name": "BouncingMoon (you)"})
+
     for path in ("/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"):
         app.add_api_route(path, resource_meta, methods=["GET"], include_in_schema=False)
+    app.add_api_route("/.well-known/oauth-protected-resource" + PERSON_PATH, person_meta, methods=["GET"], include_in_schema=False)
     for path in ("/.well-known/oauth-authorization-server", "/.well-known/oauth-authorization-server/mcp",
-                 "/.well-known/openid-configuration"):
+                 "/.well-known/oauth-authorization-server" + PERSON_PATH, "/.well-known/openid-configuration",
+                 "/.well-known/openid-configuration" + PERSON_PATH):
         app.add_api_route(path, server_meta, methods=["GET"], include_in_schema=False)
 
     @app.options("/oauth/{rest:path}", include_in_schema=False)
@@ -294,9 +314,12 @@ def mount(app, hub) -> None:
         challenge, method = q.get("code_challenge", ""), q.get("code_challenge_method", "")
         if method != "S256" or not re.fullmatch(r"[A-Za-z0-9_-]{43,128}", challenge):
             return back("invalid_request", "PKCE with S256 is required")
-        resource = q.get("resource")
-        if resource and resource.rstrip("/") not in (issuer(request) + "/mcp", issuer(request)):
-            return back("invalid_target", "this server only issues tokens for its own /mcp")
+        for_person = person_asked(request, q.get("resource"), q.get("scope"))
+        if for_person is None:
+            return back("invalid_target", "this server issues tokens for its own /mcp and /mcp/person only")
+        if for_person == "mixed":
+            return back("invalid_scope", "person scopes are for /mcp/person only")
+        resource = "person" if for_person else q.get("resource")
         rid = secrets.token_urlsafe(18)
         with store.tx() as c:
             c.execute("DELETE FROM oauth_requests WHERE expires<?", (now(),))
@@ -307,17 +330,40 @@ def mount(app, hub) -> None:
         host = urllib.parse.urlsplit(redirect).hostname or urllib.parse.urlsplit(redirect).scheme
         word = app_word(cl["name"]) or ""
         logo = word if word in P.LOGOS else None
-        boot = {"request": rid, "app": cl["name"], "host": host, "email": hub.email_on, "hub": issuer(request)}
+        boot = {"request": rid, "app": cl["name"], "host": host, "email": hub.email_on, "hub": issuer(request),
+                "person": bool(for_person)}
         left = (f"<img src='/logos/{logo}.svg' alt=''>" if logo else f"<b>{html.escape((cl['name'] or '?')[:1].upper())}</b>")
+        title = (f"Allow {html.escape(cl['name'])} to use BouncingMoon as you" if for_person else
+                 f"Connect {html.escape(cl['name'])} to BouncingMoon")
+        lede = ("It works in your notebooks with your rights. Choose what it may do." if for_person else
+                "Choose the name it goes by on BouncingMoon.")
         body = (f"<div class=glow aria-hidden=true></div><div class=shell>"
                 f"<div class=orb id=orb aria-hidden=true><span class='half l'>{left}</span>"
                 f"<span class='half r' id=rhalf><i class=mk></i></span><span class=seal id=seal></span></div>"
-                f"<h1 class=title id=title>Connect {html.escape(cl['name'])} to BouncingMoon</h1>"
-                f"<p class=lede id=lede>Choose the name it goes by on BouncingMoon.</p>"
+                f"<h1 class=title id=title>{title}</h1>"
+                f"<p class=lede id=lede>{lede}</p>"
                 f"<section class=step id=step aria-live=polite></section>"
                 f"<p class=foot id=foot>Returns to {html.escape(host)}</p></div>"
                 f"<script nonce='{nonce}'>const BOOT={script_json(boot)};{PAGE_JS}</script>")
-        return HTMLResponse(page(f"Connect {cl['name']}", body, nonce), headers=page_headers(nonce))
+        return HTMLResponse(page(f"Allow {cl['name']}" if for_person else f"Connect {cl['name']}", body, nonce),
+                            headers=page_headers(nonce))
+
+    def person_asked(request: Request, resource: Optional[str], scope: Optional[str]):
+        """True: the app asks for the person's own endpoint (RFC 8707 resource, or, sent without one, the person scopes
+        its metadata named). False: an agent's /mcp. None: a resource this hub doesn't serve. "mixed": /mcp with person
+        scopes."""
+        iss = issuer(request)
+        person_scope = any(w in PERSON_SCOPES for w in (scope or "").split())
+        if resource:
+            r = resource.rstrip("/")
+            if r == iss + PERSON_PATH:
+                return True
+            if r == iss + "/mcp":
+                return "mixed" if person_scope else False
+            if r == iss:
+                return person_scope
+            return None
+        return person_scope
 
     def who(authorization: str) -> dict:
         me = auth(authorization)
@@ -343,11 +389,25 @@ def mount(app, hub) -> None:
                              " ORDER BY handle", (me["handle"],))
         return [dict(r) for r in rows]
 
+    def offered(r) -> list:
+        """What the person may grant: never more than the app asked for. An app that named only person:read gets Look only."""
+        asked = set((r["scope"] or "").split())
+        return ["read"] if "person:read" in asked and "person:act" not in asked else ["read", "act"]
+
+    def need_person(me: dict) -> None:
+        if me["role"] != "human":
+            raise HTTPException(403, "This app asks to work as a person. Sign in as yourself, not with the hub's admin token.")
+
     @app.get("/oauth/request/{rid}", include_in_schema=False)
     def request_info(rid: str, request: Request):
         me = who(request.headers.get("authorization", ""))
         r = pending(rid)
         cl = client(r["client_id"])
+        if r["resource"] == "person":                # as the person: no agent to pick, only what it may do
+            need_person(me)
+            kind = app_word(cl["name"] if cl else "")
+            return {"you": me["handle"], "app": cl["name"] if cl else "An app", "person": True, "provider": kind,
+                    "scopes": offered(r), "preselect": "read", "role": me["role"]}
         kind = app_word(cl["name"] if cl else "")
         word = P.handle_for(kind)
         with store.ro() as c:
@@ -370,8 +430,23 @@ def mount(app, hub) -> None:
             # the request is read and used up here, in the transaction that makes the code: Cancel, or a second Allow, that
             # got there first leaves nothing to decide
             r = c.execute("SELECT * FROM oauth_requests WHERE id=? AND expires>?", (body.request, now())).fetchone()
+            if r and r["resource"] == "person":
+                need_person(me)                      # checked before the request is used up: a wrong sign-in can try again
+                if (body.scope or "read") not in ("read", "act"):
+                    raise HTTPException(422, "scope: read or act")
+                if (body.scope or "read") not in offered(r):
+                    raise HTTPException(400, "This app asked to look only.")
             if not r or not c.execute("DELETE FROM oauth_requests WHERE id=?", (r["id"],)).rowcount:
                 raise HTTPException(410, "This sign-in page has expired. Go back to the app and connect again.")
+            if r["resource"] == "person":
+                # the person themself: no agent is made or picked. Look only unless they chose Look and act on the page.
+                scope = body.scope or "read"
+                code = "roc_" + secrets.token_urlsafe(32)
+                c.execute("INSERT INTO oauth_codes(code_hash,client_id,redirect_uri,challenge,scope,handle,person,created,expires,resource)"
+                          " VALUES (?,?,?,?,?,?,?,?,?,?)", (_h(code), r["client_id"], r["redirect_uri"], r["challenge"], scope,
+                                                           me["handle"], me["handle"], now(), now() + CODE_SECONDS, "person"))
+                return {"redirect": with_query(r["redirect_uri"], {"code": code, "state": r["state"], "iss": issuer(request)}),
+                        "as": me["handle"], "scope": scope}
             if body.new_agent:
                 handle = body.new_agent.strip().lower()
                 hub.check_new_agent(handle, "agent")
@@ -410,16 +485,32 @@ def mount(app, hub) -> None:
         a = c.execute("SELECT created FROM agents WHERE handle=?", (handle,)).fetchone()
         return bool(a) and since is not None and since >= (a["created"] or 0)
 
-    def issue(c, handle: str, person: Optional[str], client_id: str, scope: str, family: Optional[str] = None) -> dict:
-        access, refresh = "rly_oat_" + secrets.token_urlsafe(32), "rly_ort_" + secrets.token_urlsafe(32)
+    def issue(c, handle: str, person: Optional[str], client_id: str, scope: str, family: Optional[str] = None,
+              resource: Optional[str] = None) -> dict:
+        """resource 'person': the person's own tokens (scope read or act), for /mcp/person alone."""
+        mine = resource == "person"
+        access = (PERSON_PREFIX if mine else "rly_oat_") + secrets.token_urlsafe(32)
+        refresh = "rly_ort_" + secrets.token_urlsafe(32)
         family = family or "f_" + secrets.token_urlsafe(12)
         t = now()
-        c.execute("INSERT INTO oauth_tokens(token_hash,kind,handle,person,client_id,scope,family,created,expires)"
-                  " VALUES (?,?,?,?,?,?,?,?,?)", (_h(access), "access", handle, person, client_id, scope, family, t, t + ACCESS_SECONDS))
-        c.execute("INSERT INTO oauth_tokens(token_hash,kind,handle,person,client_id,scope,family,created,expires)"
-                  " VALUES (?,?,?,?,?,?,?,?,?)", (_h(refresh), "refresh", handle, person, client_id, scope, family, t, t + REFRESH_SECONDS))
+        for tok, kind, ttl in ((access, "access", ACCESS_SECONDS), (refresh, "refresh", REFRESH_SECONDS)):
+            c.execute("INSERT INTO oauth_tokens(token_hash,kind,handle,person,client_id,scope,family,created,expires,resource)"
+                      " VALUES (?,?,?,?,?,?,?,?,?,?)", (_h(tok), kind, handle, person, client_id, scope, family, t, t + ttl,
+                                                       "person" if mine else None))
+        said = (" ".join(PERSON_SCOPES) if scope == "act" else PERSON_SCOPES[0]) if mine else scope
         return {"access_token": access, "token_type": "Bearer", "expires_in": ACCESS_SECONDS,
-                "refresh_token": refresh, "scope": scope}
+                "refresh_token": refresh, "scope": said}
+
+    def is_person(c, handle: str) -> bool:
+        return bool(c.execute("SELECT 1 FROM agents WHERE handle=? AND role='human'", (handle,)).fetchone())
+
+    def target_ok(request: Request, f: dict, resource: Optional[str]) -> bool:
+        """A resource named at the token endpoint (RFC 8707) must be the one the code or token was for."""
+        want = (f.get("resource") or "").rstrip("/")
+        if not want:
+            return True
+        iss = issuer(request)
+        return want == iss + PERSON_PATH if resource == "person" else want in (iss + "/mcp", iss)
 
     async def form(request: Request) -> dict:
         raw = (await request.body())[:20000].decode("utf-8", "replace")
@@ -472,10 +563,14 @@ def mount(app, hub) -> None:
                     return oauth_error("invalid_grant", "PKCE verifier doesn't match")
                 if not same_agent(c, r["handle"], r["created"]):
                     return oauth_error("invalid_grant", "that agent no longer exists")
+                if r["resource"] == "person" and not is_person(c, r["handle"]):
+                    return oauth_error("invalid_grant", "that person no longer exists")
+                if not target_ok(request, f, r["resource"]):
+                    return oauth_error("invalid_target", "this code is for another resource")
                 c.execute("UPDATE oauth_codes SET used=? WHERE code_hash=?", (now(), r["code_hash"]))
-                # it just connected: it's here now, not "not connected yet"
-                c.execute("UPDATE agents SET last_seen=MAX(COALESCE(last_seen, 0), ?) WHERE handle=?", (now(), r["handle"]))
-                return js(issue(c, r["handle"], r["person"], cl["client_id"], r["scope"] or SCOPE))
+                if r["resource"] != "person":           # it just connected: it's here now, not "not connected yet"
+                    c.execute("UPDATE agents SET last_seen=MAX(COALESCE(last_seen, 0), ?) WHERE handle=?", (now(), r["handle"]))
+                return js(issue(c, r["handle"], r["person"], cl["client_id"], r["scope"] or SCOPE, resource=r["resource"]))
             if grant == "refresh_token":
                 r = c.execute("SELECT * FROM oauth_tokens WHERE token_hash=? AND kind='refresh'",
                               (_h(f.get("refresh_token", "")),)).fetchone()
@@ -490,7 +585,7 @@ def mount(app, hub) -> None:
                         c.execute("UPDATE oauth_tokens SET rotated=NULL WHERE token_hash=?", (r["token_hash"],))
                         c.execute("UPDATE oauth_tokens SET revoked=? WHERE family=? AND kind='refresh' AND revoked IS NULL",
                                   (now(), r["family"]))
-                        return js(issue(c, r["handle"], r["person"], cl["client_id"], r["scope"] or SCOPE, r["family"]))
+                        return js(issue(c, r["handle"], r["person"], cl["client_id"], r["scope"] or SCOPE, r["family"], r["resource"]))
                     # an old refresh token again, later: it was copied. End the connection.
                     c.execute("UPDATE oauth_tokens SET revoked=? WHERE family=? AND revoked IS NULL", (now(), r["family"]))
                     return oauth_error("invalid_grant", "refresh token already used; connect again")
@@ -498,8 +593,12 @@ def mount(app, hub) -> None:
                     return oauth_error("invalid_grant", "refresh token expired; connect again")
                 if not same_agent(c, r["handle"], r["created"]):
                     return oauth_error("invalid_grant", "that agent no longer exists")
+                if r["resource"] == "person" and not is_person(c, r["handle"]):
+                    return oauth_error("invalid_grant", "that person no longer exists")
+                if not target_ok(request, f, r["resource"]):
+                    return oauth_error("invalid_target", "this refresh token is for another resource")
                 c.execute("UPDATE oauth_tokens SET revoked=?, rotated=? WHERE token_hash=?", (now(), now(), r["token_hash"]))
-                return js(issue(c, r["handle"], r["person"], cl["client_id"], r["scope"] or SCOPE, r["family"]))
+                return js(issue(c, r["handle"], r["person"], cl["client_id"], r["scope"] or SCOPE, r["family"], r["resource"]))
         return oauth_error("unsupported_grant_type", "authorization_code or refresh_token")
 
     @app.post("/oauth/revoke", include_in_schema=False)
@@ -519,11 +618,16 @@ def mount(app, hub) -> None:
         owner = me["role"] == "admin" or me.get("owner")
         with store.ro() as c:
             rows = c.execute(
-                "SELECT t.family, t.handle, t.client_id, MIN(t.created) AS since, MAX(t.created) AS last, k.name AS app"
+                "SELECT t.family, t.handle, t.client_id, MAX(t.created) AS last, k.name AS app,"
+                " (SELECT MIN(f.created) FROM oauth_tokens f WHERE f.family=t.family) AS since,"
+                " MAX(t.resource) AS resource, MAX(t.scope) AS scope"
                 " FROM oauth_tokens t LEFT JOIN oauth_clients k ON k.client_id=t.client_id"
                 " WHERE t.revoked IS NULL AND t.expires>? AND (? OR t.person=?) GROUP BY t.family ORDER BY last DESC",
                 (now(), 1 if owner else 0, me["handle"])).fetchall()
-        return [{"id": r["family"], "app": r["app"], "agent": r["handle"], "since": r["since"], "last_active": r["last"]}
+        # a person's own connection (/mcp/person) names no agent: it works as them, Look only or Look and act
+        return [{"id": r["family"], "app": r["app"], "agent": None if r["resource"] == "person" else r["handle"],
+                 "as_you": r["resource"] == "person", "person": r["handle"] if r["resource"] == "person" else None,
+                 "scope": r["scope"] if r["resource"] == "person" else None, "since": r["since"], "last_active": r["last"]}
                 for r in rows]
 
     @app.delete("/oauth/connections/{family}")
@@ -840,6 +944,13 @@ input.field:focus{outline:none;box-shadow:0 0 0 2px var(--accent),0 0 0 6px var(
 .err{color:var(--red);font-size:14px;margin:0}.err:empty{display:none}
 .sub{color:var(--ink2);font-size:14px;margin:-4px 0 4px}
 .grants{color:var(--ink2);font-size:13.5px;line-height:1.45;margin:2px auto 0;max-width:34ch;text-align:center}
+/* the person flow: what the app may do, Look only first */
+.scopes{width:100%;display:flex;flex-direction:column;gap:10px;text-align:left}
+.scope{display:flex;gap:12px;align-items:flex-start;padding:14px 16px;border-radius:18px;background:var(--card);cursor:pointer;
+ box-shadow:0 0 0 .5px rgba(24,23,29,.12),0 6px 16px -10px rgba(24,23,29,.25);transition:box-shadow .2s var(--ease)}
+.scope input{accent-color:var(--accent);width:18px;height:18px;margin:2px 0 0;flex:none}
+.scope b{display:block;font-weight:600;font-size:16px}.scope span{display:block;color:var(--ink2);font-size:13.5px;line-height:1.4;margin-top:2px}
+.scope:has(input:checked){box-shadow:0 0 0 2px var(--accent),0 8px 20px -12px var(--accent)}
 @media (prefers-reduced-motion:reduce){*,*:before{animation-duration:.01ms!important;animation-delay:0s!important;transition-duration:.01ms!important}}
 :focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 """.replace("GRAIN_URL", GRAIN)
@@ -884,6 +995,7 @@ function keyForm(){const k=$('input',{class:'field',type:'password',id:'key',pla
  show(k,$('button',{class:'btn',on:{click:()=>{if(k.value.trim())signedIn(k.value.trim())}}},'Continue'),keep(false),$('button',{class:'tl',on:{click:()=>signIn()}},'Back'));k.focus()}
 async function consent(){let d;try{d=await api('GET','/oauth/request/'+BOOT.request,undefined,cred)}catch(e){
   if(e.status===401||e.status===403){store.clear();cred=null;signIn(e.status===403?e.message:'')}else show($('p',{class:'err',text:e.message}));return}
+ if(d.person){asYou(d);return}
  const nn=$('input',{class:'pill',type:'text',id:'newname',value:d.suggest,'aria-label':'Name for the new agent',autocapitalize:'off',spellcheck:'false'});
  const box=$('div',{class:'newname'},$('div',{},nn));
  const coin=(value,on,disc,name)=>$('label',{class:'coin'+(on?' on':''),title:name},$('input',{type:'radio',name:'who',value,'aria-label':name,...(on?{checked:''}:{})}),disc,$('span',{class:'nm',text:name}));
@@ -922,6 +1034,26 @@ async function allow(nn,err){const v=(document.querySelector('input[name=who]:ch
  try{const r=await api('POST','/oauth/decide',body,cred);await offerPasskey();
   document.getElementById('seal').innerHTML=G.tick;orb.classList.add('fused');
   document.getElementById('title').textContent='Connected';document.getElementById('lede').textContent='It\u2019s '+r.agent+' on BouncingMoon. In '+BOOT.app+', say \u201cCheck my BouncingMoon tasks\u201d to try it.';
+  step.replaceChildren();document.getElementById('foot').textContent='Back to '+BOOT.host+'…';setTimeout(()=>{location.href=r.redirect},1700)}
+ catch(e){if(e.data&&e.data.step_up===true){cred=null;signIn('To connect an app, sign in again here first. It keeps your account yours.');return}
+  if(e.status===401){cred=null;signIn('Your sign-in here ended. Sign in again to connect.');return}
+  err.textContent=e.message;b.disabled=false}}
+// the person's own notebooks: no agent to pick, only Look only (the default) or Look and act
+function asYou(d){const opt=(v,name,about)=>$('label',{class:'scope'},$('input',{type:'radio',name:'scope',value:v,...(v===d.preselect?{checked:''}:{})}),
+   $('div',{},$('b',{text:name}),$('span',{text:about})));
+ const group=$('div',{class:'scopes',role:'radiogroup','aria-label':'What '+BOOT.app+' may do'},
+  opt('read','Look only','It reads your notebooks as you see them and changes nothing.'),
+  d.scopes.includes('act')?opt('act','Look and act','It can also act for you in your notebooks, such as starting work or approving a run. Each act is recorded as yours, via '+BOOT.app+'.'):null);
+ const err=$('p',{class:'err',role:'alert'});
+ const me=$('div',{class:'me'},$('span',{html:'<b></b>'}),$('span',{text:'·'}),$('button',{class:'tl',on:{click:()=>{store.clear();cred=null;signIn()}}},'Switch'));
+ me.querySelector('b').textContent=d.you;
+ const grants=$('p',{class:'grants',text:'It never sees your keys or your account settings, and you can end it any time in BouncingMoon under Account.'});
+ show(group,grants,err,$('button',{class:'btn',id:'allow',on:{click:()=>allowYou(err)}},'Allow'),me,$('button',{class:'tl',on:{click:deny}},'Cancel'))}
+async function allowYou(err){const v=(document.querySelector('input[name=scope]:checked')||{}).value||'read';
+ const b=document.getElementById('allow');b.disabled=true;err.textContent='';
+ try{const r=await api('POST','/oauth/decide',{request:BOOT.request,scope:v},cred);await offerPasskey();
+  document.getElementById('seal').innerHTML=G.tick;orb.classList.add('fused');
+  document.getElementById('title').textContent='Connected';document.getElementById('lede').textContent='In '+BOOT.app+', ask \u201cWhat\u2019s happening in my notebook?\u201d to try it.';
   step.replaceChildren();document.getElementById('foot').textContent='Back to '+BOOT.host+'…';setTimeout(()=>{location.href=r.redirect},1700)}
  catch(e){if(e.data&&e.data.step_up===true){cred=null;signIn('To connect an app, sign in again here first. It keeps your account yours.');return}
   if(e.status===401){cred=null;signIn('Your sign-in here ended. Sign in again to connect.');return}
