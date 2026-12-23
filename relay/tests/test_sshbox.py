@@ -1,0 +1,512 @@
+"""Your own server as a notebook's cloud: the hub's key pasted on it, a Check that pins its identity and says what it
+has, and approved runs that start there by themselves over SSH, one at a time, ended there when they end.
+
+Only ssh is a stand-in: it checks the arguments as ssh would see them (nothing may come before `--` but options), the
+pinned host key and the key let in, then runs the script it was sent on this computer, in a home folder of the test's.
+From there everything is real: the start script, lambdaboot.py against the hub over HTTP, and a stand-in for docker
+that records how it was called (test_lambda's)."""
+import base64
+import hashlib
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+import pytest
+import uvicorn
+
+from relay import lambdacloud, sshbox
+from relay.tests.test_hosted import H, until
+from relay.tests.test_hypotheses import board  # noqa: F401  (a fixture)
+from relay.tests.test_lambda import FAKE_DOCKER
+
+HOST = "gpu.example.org"
+FAKE_SSH = r'''#!PYTHON
+import json, os, subprocess, sys
+cfg = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake-ssh.json")))
+args = sys.argv[1:]
+with open(cfg["log"], "a") as f:
+    f.write(json.dumps(args) + "\n")
+takes, opts, flags, i, dest = {"-F", "-i", "-p", "-l", "-o"}, {}, {}, 0, None
+while i < len(args):
+    a = args[i]
+    if a == "--":
+        dest, cmd = args[i + 1], args[i + 2:]
+        break
+    if a in takes:
+        if a == "-o":
+            k, _, v = args[i + 1].partition("=")
+            opts[k] = v
+        else:
+            flags[a] = args[i + 1]
+        i += 2
+        continue
+    if a == "-T":
+        i += 1
+        continue
+    print(f"fake ssh: {a!r} isn't an option it was meant to get", file=sys.stderr)     # an address taken as an option
+    sys.exit(254)
+if dest is None or cmd != ["bash -s"] or flags.get("-F") != "/dev/null" or opts.get("BatchMode") != "yes":
+    print("fake ssh: not called as the hub calls it", file=sys.stderr)
+    sys.exit(254)
+port = int(flags.get("-p", "22"))
+srv = cfg["servers"].get(dest)
+if not srv or srv.get("down"):
+    print(f"ssh: connect to host {dest} port {port}: Operation timed out", file=sys.stderr)
+    sys.exit(255)
+entry = dest if port == 22 else f"[{dest}]:{port}"
+kh = opts["UserKnownHostsFile"]
+known = [x.split() for x in open(kh).read().splitlines() if x.strip()]
+mine = [x for x in known if x[0] == entry]
+typ, blob = srv["hostkey"].split()[:2]
+if mine and not any(x[1:3] == [typ, blob] for x in mine):
+    print("@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n"
+          "The fingerprint for the ED25519 key sent by the remote host is\n" + srv["fp"] + ".\nHost key verification failed.", file=sys.stderr)
+    sys.exit(255)
+if not mine:
+    if opts.get("StrictHostKeyChecking") != "accept-new":
+        print(f"No ED25519 host key is known for {dest} and you have requested strict checking.\nHost key verification failed.", file=sys.stderr)
+        sys.exit(255)
+    with open(kh, "a") as f:
+        f.write(f"{entry} {typ} {blob}\n")
+key = flags["-i"]
+if os.stat(key).st_mode & 0o077:
+    print("WARNING: UNPROTECTED PRIVATE KEY FILE!", file=sys.stderr)
+    sys.exit(255)
+from cryptography.hazmat.primitives import serialization
+pub = serialization.load_ssh_private_key(open(key, "rb").read(), None).public_key().public_bytes(
+    serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH).decode().split()[:2]
+ak = os.path.join(srv["home"], ".ssh", "authorized_keys")
+if not os.path.exists(ak) or not any(x.split()[:2] == pub for x in open(ak).read().splitlines()) or flags.get("-l") != srv["user"]:
+    print(f"{flags.get('-l')}@{dest}: Permission denied (publickey).", file=sys.stderr)
+    sys.exit(255)
+env = {"PATH": srv["bin"] + ":" + os.environ["PATH"], "HOME": srv["home"], "USER": srv["user"], "LOGNAME": srv["user"],
+       "FAKE_DOCKER_LOG": cfg["docker_log"], **srv.get("env", {})}
+sys.exit(subprocess.run(["bash", "-s"], env=env, cwd=srv["home"]).returncode)
+'''
+DOCKER = '''#!/bin/sh
+if [ "$1" = info ] && [ -n "$FAKE_DOCKER_DENY" ]; then
+  echo "permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock" >&2; exit 1
+fi
+exec PYTHON DOCKERPY "$@"
+'''
+NVIDIA = '#!/bin/sh\n[ -n "$FAKE_GPUS" ] || exit 9\nprintf "%s\\n" "$FAKE_GPUS"\n'
+
+
+def host_key():
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    line = Ed25519PrivateKey.generate().public_key().public_bytes(serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH).decode()
+    fp = "SHA256:" + base64.b64encode(hashlib.sha256(base64.b64decode(line.split()[1])).digest()).decode().rstrip("=")
+    return line, fp
+
+
+class Fake:
+    """The stand-in server (or servers): their homes, what ssh was called with, and how they answer."""
+    def __init__(self, tmp):
+        self.dir, self.cfg_path = str(tmp), os.path.join(str(tmp), "fake-ssh.json")
+        os.makedirs(self.dir)
+        self.ssh = os.path.join(self.dir, "ssh")
+        open(self.ssh, "w").write(FAKE_SSH.replace("PYTHON", sys.executable))
+        os.chmod(self.ssh, 0o755)
+        self.bin = os.path.join(self.dir, "srvbin")
+        os.makedirs(self.bin)
+        dpy = os.path.join(self.dir, "docker.py")
+        open(dpy, "w").write(FAKE_DOCKER.replace("#!/usr/bin/env python3", f"#!{sys.executable}"))
+        for name, text in (("docker", DOCKER.replace("PYTHON", sys.executable).replace("DOCKERPY", dpy)), ("nvidia-smi", NVIDIA),
+                           ("id", '#!/bin/sh\necho "$USER"\n')):           # the login user it plays
+            p = os.path.join(self.bin, name)
+            open(p, "w").write(text)
+            os.chmod(p, 0o755)
+        os.symlink(sys.executable, os.path.join(self.bin, "python3"))
+        self.cfg = {"log": os.path.join(self.dir, "ssh.log"), "docker_log": os.path.join(self.dir, "docker.log"), "servers": {}}
+        self.add(HOST)
+
+    def add(self, host, user="ubuntu", **env):
+        home = os.path.join(self.dir, "home-" + host)
+        os.makedirs(home, exist_ok=True)
+        line, fp = host_key()
+        self.cfg["servers"][host] = {"home": home, "bin": self.bin, "user": user, "hostkey": line, "fp": fp,
+                                     "env": {"FAKE_GPUS": "NVIDIA A10", **env}}
+        self.save()
+        return home
+
+    def set(self, host=HOST, **kw):
+        env = kw.pop("env", None)
+        self.cfg["servers"][host].update(kw)
+        if env is not None:
+            self.cfg["servers"][host]["env"].update(env)
+        self.save()
+
+    def save(self):
+        json.dump(self.cfg, open(self.cfg_path, "w"))
+
+    def home(self, host=HOST):
+        return self.cfg["servers"][host]["home"]
+
+    def paste(self, line, host=HOST):
+        """The line the app shows, run on the server as its user would."""
+        subprocess.run(["bash", "-c", line], env={"HOME": self.home(host), "PATH": os.environ["PATH"]}, check=True)
+
+    def calls(self):
+        return [json.loads(x) for x in open(self.cfg["log"])] if os.path.exists(self.cfg["log"]) else []
+
+    def docker(self):
+        p = self.cfg["docker_log"]
+        return [json.loads(x) for x in open(p)] if os.path.exists(p) else []
+
+    def runs(self, host=HOST):
+        d = os.path.join(self.home(host), ".bm", "runs")
+        return sorted(os.listdir(d)) if os.path.isdir(d) else []
+
+
+@pytest.fixture
+def own(board, monkeypatch, tmp_path):
+    c, app, kobby, labx = board
+    fake = Fake(tmp_path / "srv")
+    monkeypatch.setattr(sshbox, "SSH_BIN", fake.ssh)
+    monkeypatch.setattr(sshbox, "WAIT_EVERY", 0.2)
+    monkeypatch.setattr(lambdacloud, "POLL", 0.2)
+    tokens = []
+    real_open = lambdacloud.HANDOFF.open
+    monkeypatch.setattr(lambdacloud.HANDOFF, "open", lambda *a, **k: tokens.append(real_open(*a, **k)) or tokens[-1])
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
+    threading.Thread(target=server.run, daemon=True).start()
+    until(lambda: server.started, 10)
+    app.state.cloud.hf_hub_url = f"http://127.0.0.1:{port}"
+    fake.tokens = tokens
+    yield c, app, kobby, labx, fake
+    server.should_exit = True
+    for name in fake.cfg["servers"]:
+        for tag in fake.runs(name):
+            kill_run(os.path.join(fake.home(name), ".bm", "runs", tag))
+
+
+def kill_run(d):
+    try:
+        os.killpg(int(open(os.path.join(d, "pid")).read()), signal.SIGKILL)
+    except (OSError, ValueError):
+        pass
+
+
+def ready(c, kobby, fake, labx=None):
+    """Add the server, paste the line on it, press Check; with a notebook, send its runs there."""
+    st = c.get("/cloud/ssh", headers=H(kobby)).json()
+    fake.paste(st["paste"])
+    assert c.put("/cloud/ssh", headers=H(kobby), json={"user": "ubuntu", "host": HOST, "port": 22}).status_code == 200
+    r = c.post("/cloud/ssh/check", headers=H(kobby))
+    assert r.status_code == 200, r.text
+    if labx:
+        lab = c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"runs_on": ["cloud"], "cloud_spec": {"provider": "ssh"}})
+        assert lab.status_code == 200, lab.text
+    return r.json()
+
+
+def propose(c, kobby, labx, code, **kw):
+    x = c.post("/experiments", headers=H(kobby), json={"thread": labx["thread"], "title": "On my server", "minutes": 2, "code": code, **kw}).json()
+    assert c.post(f"/experiments/{x['id']}/approve", headers=H(kobby), json={}).status_code == 200
+    return x
+
+
+def ended(c, kobby, eid, wait=60):
+    return until(lambda: (lambda e: e if e["status"] not in ("approved", "running") else None)(
+        c.get(f"/experiments/{eid}", headers=H(kobby)).json()), wait)
+
+
+def private(app):
+    k = app.state.cloud.ssh.key("kobby")
+    return [k] + [x for x in base64.b64decode(k).decode().splitlines() if len(x) >= 16 and not x.startswith("-----")]
+
+
+def rows(app):
+    with app.state.store.ro() as cx:
+        return [dict(r) for r in cx.execute("SELECT * FROM ssh_runs ORDER BY id")]
+
+
+# ---------------------------------------------------------------- adding the server
+def test_the_key_is_made_once_and_a_check_pins_the_server_and_says_what_it_has(own):
+    c, app, kobby, labx, fake = own
+    st = c.get("/cloud/ssh", headers=H(kobby)).json()
+    assert st["public_key"].startswith("ssh-ed25519 ") and st["server"] is None and not st["ready"]
+    assert st["paste"] == f"mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '{st['public_key']} bouncingmoon' >> ~/.ssh/authorized_keys"
+    assert c.get("/cloud/ssh", headers=H(kobby)).json()["public_key"] == st["public_key"]          # made once
+    no = c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"cloud_spec": {"provider": "ssh"}})
+    assert no.status_code == 400 and "press Check first" in no.text
+    c.put("/cloud/ssh", headers=H(kobby), json={"user": "ubuntu", "host": HOST})                   # the port is 22 unless said
+    denied = c.post("/cloud/ssh/check", headers=H(kobby))
+    assert denied.status_code == 400 and "didn't let BouncingMoon in as ubuntu" in denied.text      # the line isn't pasted yet
+    fake.paste(st["paste"])
+    got = c.post("/cloud/ssh/check", headers=H(kobby)).json()
+    assert got["ready"] and got["fingerprint"] == fake.cfg["servers"][HOST]["fp"] and got["server"] == {"user": "ubuntu", "host": HOST, "port": 22}
+    said = {r["name"]: r for r in got["rows"]}
+    assert said["Python"]["state"] == "ok" and said["Python"]["value"].startswith("Python 3.")
+    assert said["Docker"] == {"name": "Docker", "value": "Usable by ubuntu without sudo", "state": "ok"}
+    assert said["GPUs"]["value"] == "NVIDIA A10" and said["GPUs"]["state"] == "ok"
+    assert "GB in ubuntu's home folder" in said["Free space"]["value"]
+    assert c.get("/cloud", headers=H(kobby)).json()["has_ssh_server"]
+    lab = c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"runs_on": ["cloud"], "cloud_spec": {"provider": "ssh"}}).json()
+    assert lab["cloud_spec"]["provider"] == "ssh"
+    view = c.get(f"/labs/{labx['id']}", headers=H(kobby)).json()
+    assert view["runtime"]["provider"] == "Your server" and view["runtime"]["ready"] and view["runtime"]["gpu"] == "NVIDIA A10"
+    with app.state.store.ro() as cx:
+        card = app.state.labs.capabilities(cx, cx.execute("SELECT * FROM labs WHERE id=?", (labx["id"],)).fetchone())
+    assert "the head's own server, over SSH (NVIDIA A10)" in card and "One run at a time" in card
+    # an agent never sees it; the private half is in no answer
+    bot = c.post("/agents", headers=H(kobby), json={"handle": "my-codex"}).json()["token"]
+    for call in (c.get("/cloud/ssh", headers=H(bot)), c.post("/cloud/ssh/check", headers=H(bot)),
+                 c.put("/cloud/ssh", headers=H(bot), json={"user": "ubuntu", "host": HOST})):
+        assert call.status_code == 403
+    whole = "".join(c.get(u, headers=H(kobby)).text for u in ("/cloud/ssh", "/cloud", "/me/keys", f"/labs/{labx['id']}"))
+    assert not any(p in whole for p in private(app))
+
+
+def test_the_address_user_and_port_cant_smuggle_an_ssh_option(own):
+    c, app, kobby, labx, fake = own
+    bad = [{"user": "ubuntu", "host": "-oProxyCommand=touch /tmp/pwned"}, {"user": "ubuntu", "host": "-oProxyCommand=sh"},
+           {"user": "-oProxyCommand=sh", "host": HOST}, {"user": "ubuntu -o", "host": HOST}, {"user": "root;id", "host": HOST},
+           {"user": "Ubuntu", "host": HOST}, {"user": "ubuntu", "host": "gpu.example.org -oProxyCommand=sh"},
+           {"user": "ubuntu", "host": "a b"}, {"user": "ubuntu", "host": "ssh://gpu.example.org"}, {"user": "ubuntu", "host": "127.0.0.1"},
+           {"user": "ubuntu", "host": "169.254.169.254"}, {"user": "ubuntu", "host": "localhost"}, {"user": "ubuntu", "host": "::1"},
+           {"user": "ubuntu", "host": "fe80::1%eth0"}, {"user": "ubuntu", "host": "1.2.3"}, {"user": "ubuntu", "host": ""},
+           {"user": "ubuntu", "host": HOST, "port": 0}, {"user": "ubuntu", "host": HOST, "port": 70000},
+           {"user": "ubuntu", "host": HOST, "port": "22 -oProxyCommand=sh"}, {"user": "ubuntu", "host": HOST, "port": [22]}]
+    for b in bad:
+        r = c.put("/cloud/ssh", headers=H(kobby), json=b)
+        assert r.status_code == 400, (b, r.text)
+    for host in ("203.0.113.7", "2001:db8::7", "[2001:db8::7]", "gpu-1.lab.example.org", "Box.Example.Org."):
+        assert c.put("/cloud/ssh", headers=H(kobby), json={"user": "ubuntu", "host": host, "port": "2222"}).status_code == 200, host
+    # however it was stored, the address goes after "--" and the user after -l: never where ssh reads options
+    argv = sshbox.argv_of({"user": "ubuntu", "host": HOST, "port": 22}, "/k", "/kh", False)
+    assert argv[argv.index("--") + 1] == HOST and argv[-1] == "bash -s" and argv[argv.index("-l") + 1] == "ubuntu"
+    assert "StrictHostKeyChecking=yes" in argv and "IdentitiesOnly=yes" in argv and "-F" in argv
+    with pytest.raises(sshbox.SSHError):
+        sshbox.argv_of({"user": "ubuntu", "host": "-oProxyCommand=sh", "port": 22}, "/k", "/kh", False)
+    assert not any(a.startswith("-oProxy") for call in fake.calls() for a in call)
+
+
+def test_an_unreachable_server_is_said_plainly_and_the_run_fails_there(own):
+    c, app, kobby, labx, fake = own
+    ready(c, kobby, fake, labx)
+    fake.set(down=True)
+    r = c.post("/cloud/ssh/check", headers=H(kobby))
+    assert r.status_code == 400 and f"Couldn't reach {HOST} on port 22" in r.text
+    e = ended(c, kobby, propose(c, kobby, labx, "print('hi')")["id"])
+    assert e["status"] == "failed" and f"Couldn't reach {HOST} on port 22" in e["error"], e
+    assert "Modal" not in (e.get("log") or "") and not [a for a in fake.docker() if a[0] != "info"]   # nowhere else: it never ran
+    assert all(r["ended"] for r in rows(app)) and not app.state.cloud.ssh_watch.live
+
+
+# ---------------------------------------------------------------- runs
+def test_an_approved_run_starts_there_by_itself_comes_back_and_is_ended_there(own, capfd):
+    c, app, kobby, labx, fake = own
+    ready(c, kobby, fake, labx)
+    code = ("import os\nos.makedirs('out', exist_ok=True)\nopen('out/result.txt', 'w').write('hello from my server')\n"
+            "print('METRIC name=ece value=0.5 seed=0 arm=x')\n")
+    e = ended(c, kobby, propose(c, kobby, labx, code, preset="pytorch-gpu")["id"])
+    assert e["status"] == "done", (e["error"], e["log"])
+    assert "METRIC name=ece value=0.5" in e["log"] and "Your server: NVIDIA A10, no internet" in e["log"]
+    assert "It was on your server for" in e["log"] and "It's ended there." in e["log"]
+    files = [f for f in c.get(f"/labs/{labx['id']}/files", headers=H(kobby)).json()["files"] if f["name"] == "result.txt"]
+    assert files                                                                    # out/ came back to the lab
+    m = e["machine"]
+    assert m["provider"] == "ssh" and m["cost"] == 0.0 and m["per_hour"] == 0.0 and m["ended"] and m["ready"]
+    r = rows(app)[-1]
+    tag = f"{app.state.cloud.ssh_watch.hub_id}-{r['id']}"
+    assert r["ended"] and r["instance"] == tag and r["why"] == "Ended by its run." and not app.state.cloud.ssh_watch.live
+    calls = fake.docker()
+    code_run = next(a for a in calls if a[:1] == ["run"] and f"bm-run-{tag}" in a)
+    assert code_run[code_run.index("--network") + 1] == "none" and "--gpus" in code_run
+    assert ["kill", f"bm-run-{tag}", f"bm-pkgs-{tag}"] in calls                   # ended there by name
+    assert tag not in fake.runs()                                                   # and its folder is gone
+    # the run token went on stdin only: never in ssh's arguments; the private key is in no answer, log or output
+    argv = " ".join(" ".join(a) for a in fake.calls())
+    assert fake.tokens and not any(t in argv for t in fake.tokens) and "BM_RUN" not in argv
+    for call in fake.calls():
+        assert call[call.index("--") + 1] == HOST and call[-1] == "bash -s"
+    out, err = capfd.readouterr()
+    whole = json.dumps(e) + out + err + open(fake.cfg["docker_log"]).read() + c.get("/cloud/ssh", headers=H(kobby)).text
+    assert not any(p in whole for p in private(app))
+
+
+def test_stop_ends_the_run_on_the_server(own):
+    c, app, kobby, labx, fake = own
+    ready(c, kobby, fake, labx)
+    x = propose(c, kobby, labx, "import os, time\nprint('pid', os.getpid(), flush=True)\ntime.sleep(60)")
+    got = until(lambda: (lambda l: l if "pid " in l else None)(c.get(f"/experiments/{x['id']}", headers=H(kobby)).json()["log"]), 40)
+    pid = int(got.split("pid ")[1].split()[0])
+    c.post(f"/experiments/{x['id']}/stop", headers=H(kobby))
+    e = ended(c, kobby, x["id"], 30)
+    assert e["status"] == "stopped", e
+
+    def dead():
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        return False
+    until(dead, 10)
+    assert not fake.runs() and all(r["ended"] for r in rows(app))
+    rec = rows(app)[-1]
+    sshbox.Remote(json.loads(rec["server"]), app.state.cloud.ssh.key("kobby")).terminate([rec["instance"]])   # again: nothing to do
+
+
+def test_one_run_at_a_time_a_second_waits_and_says_so(own):
+    c, app, kobby, labx, fake = own
+    ready(c, kobby, fake, labx)
+    a = propose(c, kobby, labx, "import time\nprint('first', flush=True)\ntime.sleep(3)\nprint('first done')")
+    until(lambda: "first" in c.get(f"/experiments/{a['id']}", headers=H(kobby)).json()["log"], 40)
+    b = propose(c, kobby, labx, "print('second')")
+    waiting = until(lambda: (lambda e: e if "Waiting for your server: another run is on it." in e["log"] else None)(
+        c.get(f"/experiments/{b['id']}", headers=H(kobby)).json()), 10)
+    assert waiting["status"] == "approved"                                          # it hasn't started: no minutes go by
+    ea, eb = ended(c, kobby, a["id"]), ended(c, kobby, b["id"])
+    assert ea["status"] == "done" and eb["status"] == "done", (ea["error"], eb["error"])
+    with app.state.store.ro() as cx:
+        fa, sb = cx.execute("SELECT finished FROM experiments WHERE id=?", (a["id"],)).fetchone()[0], \
+            cx.execute("SELECT started FROM experiments WHERE id=?", (b["id"],)).fetchone()[0]
+    assert sb >= fa - 1 and "second" in eb["log"]
+    rs = rows(app)
+    assert len(rs) == 2 and rs[1]["launched"] >= rs[0]["ended"]                       # never two on it at once
+
+
+def test_a_changed_host_key_is_refused_until_check_trusts_the_new_one(own):
+    c, app, kobby, labx, fake = own
+    first = ready(c, kobby, fake, labx)["fingerprint"]
+    line, fp = host_key()
+    fake.set(hostkey=line, fp=fp)                                                   # reinstalled, or not the same server
+    e = ended(c, kobby, propose(c, kobby, labx, "print(1)")["id"])
+    assert e["status"] == "failed" and sshbox.CHANGED in e["error"], e
+    st = c.get("/cloud/ssh", headers=H(kobby)).json()
+    assert st["changed"] and st["changed_to"] == fp and not st["ready"] and st["fingerprint"] == first
+    x = c.post("/experiments", headers=H(kobby), json={"thread": labx["thread"], "title": "Meanwhile", "minutes": 2, "code": "print(2)"}).json()
+    no = c.post(f"/experiments/{x['id']}/approve", headers=H(kobby), json={})
+    assert no.status_code == 400 and "Your server isn't ready: open Where code runs and press Check." in no.text   # nothing goes to it meanwhile
+    got = c.post("/cloud/ssh/check", headers=H(kobby)).json()                         # Check again: the new one is trusted
+    assert got["ready"] and got["fingerprint"] == fp and not got["changed"]
+    e = ended(c, kobby, propose(c, kobby, labx, "print(3)")["id"])
+    assert e["status"] == "done", e["error"]
+
+
+def test_docker_the_user_cant_use_is_said_in_words_its_admin_can_act_on(own):
+    c, app, kobby, labx, fake = own
+    fake.set(env={"FAKE_DOCKER_DENY": "1"})
+    st = ready(c, kobby, fake)
+    said = {r["name"]: r for r in st["rows"]}
+    assert said["Docker"]["state"] == "bad" and "Not usable by ubuntu. Ask its admin to add you to the docker group." == said["Docker"]["value"]
+    assert not st["ready"] and c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"cloud_spec": {"provider": "ssh"}}).status_code == 400
+    fake.set(env={"FAKE_DOCKER_DENY": ""})
+    ready(c, kobby, fake, labx)
+    fake.set(env={"FAKE_DOCKER_DENY": "1"})                                         # taken away after the Check
+    e = ended(c, kobby, propose(c, kobby, labx, "print(1)")["id"])
+    assert e["status"] == "failed" and "Docker isn't usable by ubuntu on this server: ask its admin to add you to the docker group" in e["error"], e
+    assert not any(a[:1] == ["run"] for a in fake.docker()) and not fake.runs()       # nothing installed, nothing ran
+    # no Docker at all, or one that can't reach the GPU: said too, and nothing is installed
+    from relay import lambdaboot
+    words = []
+    ship = type("Ship", (), {"say": lambda self, t: words.append(t)})()
+    x = lambdaboot.env_of({"BM_HUB": "h", "BM_RUN": "t", "BM_SECONDS": "1", "BM_IMAGE": "i", "BM_GPU": "1", "BM_NO_INSTALL": "1"})
+    assert not lambdaboot.docker_ready({**x, "docker": os.path.join(fake.dir, "no-docker-here")}, ship)
+    assert "Docker isn't installed on this server: ask its admin to install it." in words[-1]
+    nogpu = os.path.join(fake.dir, "docker-nogpu")
+    open(nogpu, "w").write("#!/bin/sh\necho 'Runtimes: runc'\n")
+    os.chmod(nogpu, 0o755)
+    assert not lambdaboot.docker_ready({**x, "docker": nogpu}, ship)
+    assert "can't reach the GPU: ask its admin to install NVIDIA's container toolkit" in words[-1]
+    assert lambdaboot.docker_ready({**x, "docker": nogpu, "gpu": False}, ship)
+    assert not any("install" in w and "ing" in w.split()[1] for w in words)        # never "installing Docker"
+
+
+def test_a_run_going_when_the_hub_restarts_is_reached_again_and_comes_back(own, monkeypatch):
+    c, app, kobby, labx, fake = own
+    ready(c, kobby, fake, labx)
+    cloud, watch = app.state.cloud, app.state.cloud.ssh_watch
+    hub = app.state.experiments.hub
+    real_hook = hub.on_cloud_run
+    hub.on_cloud_run = lambda eid: None                          # the old process: set up by hand below
+    code = ("import os, time\nprint('one', flush=True)\ntime.sleep(4)\nprint('two', flush=True)\n"
+            "os.makedirs('out', exist_ok=True)\nopen('out/r.txt', 'w').write('kept')\n")
+    x = propose(c, kobby, labx, code)
+    box = cloud.SSHBox(cloud.ssh.key("kobby"), seconds=120, server=cloud.ssh.server("kobby"), hub_url=cloud.hf_hub_url, watch=watch,
+                       owner="kobby", experiment=x["id"], workdir=cloud.hf_dir())
+    box.handoff.packed(box.tok, box._pack(code))
+    rec = box.record()
+    spec = {"provider": "ssh", "label": box.t["label"], "per_hour": 0.0, "ready": False, **rec}
+    with app.state.store.tx() as cx:
+        cx.execute("UPDATE experiments SET status='running', runner='cloud', started=?, spec=? WHERE id=?",
+                   (time.time(), json.dumps(spec), x["id"]))
+    lambdacloud.HANDOFF.runs.clear()                            # the old process's memory
+    watch.live.clear()
+    monkeypatch.setattr(lambdacloud, "WATCH_EVERY", 0.2)
+    hub.on_cloud_run = real_hook
+    cloud.restarted()
+    e = ended(c, kobby, x["id"])
+    assert e["status"] == "done", (e["error"], e["log"])
+    assert "reached your server again" in e["log"] and "two" in e["log"] and len(e["outputs"]) == 1
+    r = next(r for r in rows(app) if r["id"] == box.row)
+    assert r["ended"] and r["why"] == "Ended by its run." and not watch.live and not fake.runs()
+
+
+def test_the_watchdog_ends_what_no_live_run_holds_on_the_server_and_leaves_other_hubs_alone(own):
+    c, app, kobby, labx, fake = own
+    ready(c, kobby, fake, labx)
+    cloud, watch = app.state.cloud, app.state.cloud.ssh_watch
+    server, key = cloud.ssh.server("kobby"), cloud.ssh.key("kobby")
+    remote = sshbox.Remote(server, key)
+
+    def start(tag):                                               # a run's folder and its process, as the start script leaves them
+        remote.call(f'd="$HOME/{sshbox.RUNS}/{tag}"; mkdir -p "$d"\n'
+                    f'nohup python3 -c \'import os, time; os.setsid(); time.sleep(120)\' </dev/null >/dev/null 2>&1 &\necho $! > "$d/pid"\n')
+        return int(open(os.path.join(fake.home(), sshbox.RUNS, tag, "pid")).read())
+
+    def alive(pid):
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+    live_row = watch.begin("kobby", server, None, 3600)            # a run going now in this process: left alone
+    watch.launched(live_row, watch.tag(live_row), {"id": "ssh", "label": "x", "per_hour": 0.0}, None)
+    old_row = watch.begin("kobby", server, None, 3600)             # one the old process left (a restart): ended
+    watch.launched(old_row, watch.tag(old_row), {"id": "ssh", "label": "x", "per_hour": 0.0}, None)
+    watch.release(old_row)
+    late_row = watch.begin("kobby", server, None, -1)              # past its deadline: ended though its run is live
+    watch.launched(late_row, watch.tag(late_row), {"id": "ssh", "label": "x", "per_hour": 0.0}, None)
+    pids = {t: start(t) for t in (watch.tag(live_row), watch.tag(old_row), watch.tag(late_row), f"{watch.hub_id}-9999", "otherhub-1")}
+    assert watch.sweep() == 2
+    until(lambda: not alive(pids[watch.tag(old_row)]) and not alive(pids[watch.tag(late_row)]) and not alive(pids[f"{watch.hub_id}-9999"]), 10)
+    assert alive(pids[watch.tag(live_row)]) and alive(pids["otherhub-1"])
+    assert fake.runs() == sorted([watch.tag(live_row), "otherhub-1"])
+    by = {r["id"]: r for r in rows(app)}
+    assert by[old_row]["why"] == "Ended by the watchdog: no live run." and by[late_row]["why"] == "Ended by the watchdog: past its deadline."
+    assert not by[live_row]["ended"]
+    # a waiting run waits while the server has a run on it
+    assert watch.busy(sshbox.skey(server))
+    watch.release(live_row)
+    watch.sweep()
+    assert not watch.busy(sshbox.skey(server)) and fake.runs() == ["otherhub-1"]
+    kill_run(os.path.join(fake.home(), sshbox.RUNS, "otherhub-1"))
+
+
+def test_the_start_script_carries_the_token_on_stdin_and_installs_nothing():
+    s = sshbox.start_script("ab12cd34-7", {"BM_HUB": "https://hub.example", "BM_RUN": "tok-123"})
+    assert "BM_NO_INSTALL=1" in s and "BM_TAG=ab12cd34-7" in s and "export BM_RUN='tok-123'" in s
+    assert "/opt/bm" in s and '$HOME/.bm/runs/ab12cd34-7' in s                    # the default stays Lambda's; this run's is set first
+    assert "get.docker.com" not in s and "apt-get" not in s
+    with pytest.raises(AssertionError):
+        sshbox.start_script("x; rm -rf ~", {})
+    from relay import lambdaboot
+    x = lambdaboot.env_of({"BM_HUB": "h", "BM_RUN": "t", "BM_SECONDS": "5", "BM_IMAGE": "img", "BM_TAG": "ab12cd34-7", "BM_NO_INSTALL": "1"})
+    assert x["no_install"] and "bm-run-ab12cd34-7" in lambdaboot.run_argv(x, "/w", "/p")
+    assert "bm-run" in lambdaboot.run_argv({**x, "tag": ""}, "/w", "/p")             # Lambda's machines keep their names
+    k, pub = sshbox.make_key()
+    assert pub.startswith("ssh-ed25519 ") and "PRIVATE KEY" in base64.b64decode(k).decode()
+    assert sshbox.clean(f"oops {base64.b64decode(k).decode()} and {k}", sshbox.hidden(k)).count("[key]") >= 2
+    assert k not in sshbox.clean(f"x {k}", sshbox.hidden(k))

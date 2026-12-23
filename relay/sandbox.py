@@ -35,7 +35,7 @@ from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from . import files as files_mod
-from . import hfjobs, lambdacloud, modelcache
+from . import hfjobs, lambdacloud, modelcache, sshbox
 from .autopilot import runs_code
 from .remote import RemoteError
 
@@ -96,8 +96,9 @@ def spec_of(lab=None) -> dict:
     hf_gpu = pick.get("hf_gpu") if pick.get("hf_gpu") in hf and hf[pick["hf_gpu"]]["gpu"] else hfjobs.GPU_DEFAULT
     # Lambda Labs: the machine types an approved run may get, in the head's order (the next when one is sold out)
     lam = [t for t in pick.get("lambda_gpus") or [] if isinstance(t, str) and lambdacloud.TYPE_RE.match(t)][:lambdacloud.TYPES_MAX]
-    # where approved runs go: Modal, or the head's Hugging Face or Lambda account (cells an agent runs itself are always Modal's)
-    provider = pick.get("provider") if pick.get("provider") in ("hf", "lambda") else "modal"
+    # where approved runs go: Modal, the head's Hugging Face or Lambda account, or their own server over SSH (sshbox.py);
+    # cells an agent runs itself are always Modal's
+    provider = pick.get("provider") if pick.get("provider") in ("hf", "lambda", "ssh") else "modal"
     return {"cpus": cores, "memory_gb": SIZES[cores], "gpu": gpu, "provider": provider,
             "hf_cpu": hf_cpu, "hf_gpu": hf_gpu, "lambda_gpus": lam or list(lambdacloud.DEFAULT_TYPES),
             "modal_key": pick.get("modal_key") if isinstance(pick.get("modal_key"), str) else None}
@@ -704,6 +705,12 @@ class Cloud:
         self.hf_hub_url = None             # where a Job (or a Lambda machine) reaches the hub: the public address (a test sets its own)
         self.LambdaBox = lambdacloud.LambdaBox     # approved runs on a Lambda Labs notebook
         self.lambda_watch = lambdacloud.Watch(hub.store, hub.now, hub.vault)   # every Lambda machine launched, and its watchdog
+        self.SSHBox = sshbox.Box                   # approved runs on the head's own server, over SSH
+        self.ssh = sshbox.Servers(hub.store, hub.now, hub.vault)            # each person's server and its Check
+        self.ssh_watch = sshbox.Watch(hub.store, hub.now, hub.vault)       # every run started on a server, and its watchdog
+        self.ssh_queue: dict = {}                  # server -> runs waiting for it, in order (one run at a time a server)
+        self.ssh_holder: dict = {}                 # server -> the run on it now, from this process
+        self.ssh_cv = threading.Condition()
         self.open: dict = {}              # task -> its sandbox, while the task runs
         self.manifests: dict = {}          # task -> the exact files and packages its sandbox has (for Run again)
         self.running: set = set()          # tasks with a cell running now: one at a time a task
@@ -776,12 +783,14 @@ class Cloud:
     def can_run(self, person: str, provider: str = "modal") -> bool:
         if provider == "lambda":
             return bool(self.lambda_token(person)[0])
+        if provider == "ssh":                     # their server is added, its key let in, and a Check found it ready
+            return self.ssh.ready(person)
         return bool(self.hf_token(person) if provider == "hf" else self.token(person))
 
     def runs_ready(self, lab, models: bool = False) -> bool:
         """The notebook's cloud can take an approved run: Hugging Face's token, Lambda's key, or Modal's (a run that
         calls models is always Modal's)."""
-        if spec_of(lab)["provider"] in ("hf", "lambda") and not models:
+        if spec_of(lab)["provider"] in ("hf", "lambda", "ssh") and not models:
             return self.can_run(lab["head"], spec_of(lab)["provider"])
         return bool(self.token(lab["head"], lab)) if spec_of(lab)["modal_key"] else self.can_run(lab["head"], "modal")
 
@@ -810,12 +819,13 @@ class Cloud:
     def machine(self, lab) -> dict:
         """The cloud as the lab's machine, in the same shape as a runner's."""
         s = spec_of(lab)
-        hf, lam = s["provider"] == "hf", s["provider"] == "lambda"
-        return {"handle": "Cloud", "cloud": True, "provider": "Hugging Face" if hf else "Lambda Labs" if lam else "Modal", "online": True,
-                "busy": None, "queued": 0, "os": "Linux", "arch": "x86_64",
-                "cpus": hfjobs.FLAVORS[s["hf_cpu"]]["cpus"] if hf else None if lam else s["cpus"],
-                "memory_gb": hfjobs.FLAVORS[s["hf_cpu"]]["memory_gb"] if hf else None if lam else s["memory_gb"], "gpus": [],
-                "gpu": hfjobs.FLAVORS[s["hf_gpu"]]["gpu"] if hf else lambdacloud.label_of(s["lambda_gpus"][0]) if lam else s["gpu"], "spec": s,
+        hf, lam, own = s["provider"] == "hf", s["provider"] == "lambda", s["provider"] == "ssh"
+        return {"handle": "Cloud", "cloud": True, "provider": "Hugging Face" if hf else "Lambda Labs" if lam else "Your server" if own else "Modal",
+                "online": True, "busy": None, "queued": 0, "os": "Linux", "arch": "x86_64",
+                "cpus": hfjobs.FLAVORS[s["hf_cpu"]]["cpus"] if hf else None if lam or own else s["cpus"],
+                "memory_gb": hfjobs.FLAVORS[s["hf_cpu"]]["memory_gb"] if hf else None if lam or own else s["memory_gb"], "gpus": [],
+                "gpu": hfjobs.FLAVORS[s["hf_gpu"]]["gpu"] if hf else lambdacloud.label_of(s["lambda_gpus"][0]) if lam
+                else self.ssh.label(lab["head"]) if own else s["gpu"], "spec": s,
                 "docker": True, "release": None, "reported": True, "last_seen": None,
                 "rule": runs_code(lab),
                 "ready": self.can_run(lab["head"], s["provider"])}
@@ -1065,8 +1075,8 @@ class Cloud:
         if not runs_code(lab):
             raise SandboxError(f"{lab['head']} asks to approve each run in this lab. Propose it with run_experiment instead.")
         token = self.token(lab["head"], lab)
-        if not token and spec_of(lab)["provider"] in ("hf", "lambda"):
-            raise SandboxError(f"This notebook's cloud is {'Hugging Face' if spec_of(lab)['provider'] == 'hf' else 'Lambda Labs'}, "
+        if not token and spec_of(lab)["provider"] in ("hf", "lambda", "ssh"):
+            raise SandboxError(f"This notebook's cloud is {({'hf': 'Hugging Face', 'lambda': 'Lambda Labs'}).get(spec_of(lab)['provider'], 'its head’s own server')}, "
                                "which runs approved runs only. Propose it with run_experiment instead.")
         if not token:
             raise SandboxError(f"{lab['head']} has no Modal key in Keys any more, so the cloud can't run code.")
@@ -1401,16 +1411,18 @@ class Cloud:
         hub = self.hub
         with hub.store.tx() as c:
             resume = hub.experiments.cloud_resumable(c)          # its machine was recorded: reached again, and it goes on
-            hf_keep, lam_rows = set(), []                         # the files a Job or machine picked up again may still fetch
+            hf_keep, lam_rows, ssh_rows = set(), [], []            # the files a Job or machine picked up again may still fetch
             for eid in resume:
                 try:
                     sp = json.loads(c.execute("SELECT spec FROM experiments WHERE id=?", (eid,)).fetchone()[0] or "{}")
                 except (ValueError, TypeError):
                     sp = {}
-                if sp.get("provider") in ("hf", "lambda") and sp.get("dir"):
+                if sp.get("provider") in ("hf", "lambda", "ssh") and sp.get("dir"):
                     hf_keep.add(sp["dir"])
                 if sp.get("provider") == "lambda" and sp.get("machine"):
                     lam_rows.append(int(sp["machine"]))
+                if sp.get("provider") == "ssh" and sp.get("machine"):
+                    ssh_rows.append(int(sp["machine"]))
             again = hub.experiments.cloud_requeue(c)              # still being set up, its code not started: starts afresh
             hub.experiments.cloud_restarted(c, keep=resume)
             now = hub.now()
@@ -1441,6 +1453,10 @@ class Cloud:
             self.lambda_watch.adopt(row)
         if self.lambda_watch.open_rows():             # Lambda machines the old process left on: the watchdog ends them now
             self.lambda_watch.ensure()
+        for row in ssh_rows:                            # the same for runs on people's servers
+            self.ssh_watch.adopt(row)
+        if self.ssh_watch.open_rows():
+            self.ssh_watch.ensure()
         for eid, setup_box, payer, _ in again:         # the half-made machine the old process left: ended, never billed on
             threading.Thread(target=self._end_box, args=(eid, setup_box, payer), daemon=True, name="relay-cloud-end").start()
         for eid in waiting:
@@ -1521,6 +1537,52 @@ class Cloud:
             print(f"[relay] cloud run {eid}: couldn't mark it failed: {type(e).__name__}", flush=True)
 
     def _experiment(self, eid: str) -> None:
+        try:
+            return self._experiment_in(eid)
+        finally:
+            self._ssh_release(eid)
+
+    # ------------------------------------------------------------ one run at a time on a person's server
+    def ssh_wait(self, eid: str, key: str) -> bool:
+        """Hold the server for this run, after any run on it now and any approved before it: True once held, False when
+        the run was stopped (or taken elsewhere) while it waited. Its log says it waits."""
+        ex, told = self.hub.experiments, False
+        with self.ssh_cv:
+            q = self.ssh_queue.setdefault(key, [])
+            if eid not in q:
+                q.append(eid)
+        while True:
+            with self.ssh_cv:
+                q = self.ssh_queue.setdefault(key, [])
+                first = q and q[0] == eid
+                if first and self.ssh_holder.get(key) in (None, eid) and not self.ssh_watch.busy(key):
+                    q.pop(0)
+                    self.ssh_holder[key] = eid
+                    return True
+            if not told:
+                ex.cloud_log(eid, "Waiting for your server: another run is on it.\n")
+                told = True
+            with self.hub.store.ro() as c:
+                r = c.execute("SELECT status, stop_requested FROM experiments WHERE id=?", (eid,)).fetchone()
+            if not r or r["status"] != "approved" or r["stop_requested"]:
+                with self.ssh_cv:
+                    if eid in self.ssh_queue.get(key, []):
+                        self.ssh_queue[key].remove(eid)
+                    self.ssh_cv.notify_all()
+                return False
+            with self.ssh_cv:
+                self.ssh_cv.wait(sshbox.WAIT_EVERY)
+
+    def _ssh_release(self, eid: str) -> None:
+        with self.ssh_cv:
+            for k in [k for k, v in self.ssh_holder.items() if v == eid]:
+                del self.ssh_holder[k]
+            for q in self.ssh_queue.values():
+                if eid in q:
+                    q.remove(eid)
+            self.ssh_cv.notify_all()
+
+    def _experiment_in(self, eid: str) -> None:
         ex, hub = self.hub.experiments, self.hub
         with hub.store.ro() as c:
             x = c.execute("SELECT * FROM experiments WHERE id=?", (eid,)).fetchone()
@@ -1539,6 +1601,8 @@ class Cloud:
         hf = size["provider"] == "hf" and not payer and not models and not sealed
         # a Lambda notebook: a GPU machine on the head's Lambda account, sealed in Docker; one that calls models stays on Modal
         lam, lam_key = size["provider"] == "lambda" and not payer and not models, None
+        # the head's own server: every run goes there (it costs nothing), one at a time; one that calls models stays on Modal
+        ssh = size["provider"] == "ssh" and not payer and not models
         # a run with no GPU needs no GPU machine: Modal runs it; with no Modal key, the cheapest GPU the head allowed does
         note, cheapest = {}, False                   # note: where it went instead, and why (the run's line says it)
         if lam and x["preset"] != "pytorch-gpu":
@@ -1548,16 +1612,26 @@ class Cloud:
                 cheapest = True
         if lam:
             token, lam_key = self.lambda_token(lab["head"])
+        elif ssh:
+            token = self.ssh.key(lab["head"]) if self.ssh.ready(lab["head"]) else None
         else:
             token = self.hf_token(lab["head"]) if hf else self.own_token(payer) if payer else self.token(lab["head"], lab)
         if not token:
             return ex.cloud_finish(eid, None, f"{lab['head']} has no Lambda Labs key in Keys, so the cloud couldn't run it." if lam
+                                   else f"{lab['head']}'s server isn't ready: open Where code runs and press Check." if ssh
                                    else f"{lab['head']} has no Hugging Face token in Keys, so the cloud couldn't run it." if hf
                                    else f"Runs that call models run on Modal, and {lab['head']} has no Modal key in Keys."
-                                   if models and size["provider"] in ("hf", "lambda")
+                                   if models and size["provider"] in ("hf", "lambda", "ssh")
                                    else f"It was approved to run without the internet, which Hugging Face Jobs can't do, and {lab['head']} has no Modal key in Keys."
                                    if sealed and size["provider"] == "hf" and not payer
                                    else f"{payer or lab['head']} has no Modal key in Keys, so the cloud couldn't run it.", [])
+        server = None
+        if ssh:                                      # one run at a time on it: this one waits, its log says so
+            server = self.ssh.server(lab["head"])
+            if not server:
+                return ex.cloud_finish(eid, None, f"{lab['head']}'s server isn't ready: open Where code runs and press Check.", [])
+            if not self.ssh_wait(eid, sshbox.skey(server)):
+                return
         with hub.store.ro() as c:
             lab_left = self.lab_left(c, lab)
         if lab_left < x["minutes"] * 60:
@@ -1617,7 +1691,30 @@ class Cloud:
                     why = scrub(str(e), token)
                     self.hub.vault.mark(lab["head"], lambdacloud.KEY_NAME, why, named=lam_key)
                     raise SandboxError(why) from None
-            if lam:
+            if ssh:
+                from .modelcalls import proxy_base
+                try:
+                    box = self.SSHBox(token, network=network, seconds=x["minutes"] * 60, packages=extra, gpu=gpu, server=server,
+                                      hub_url=self.hf_hub_url or proxy_base(), watch=self.ssh_watch, owner=lab["head"],
+                                      experiment=eid, workdir=self.hf_dir())
+                except sshbox.SSHError as e:          # unreachable, refused, its identity changed: said, and the run ends
+                    if e.code == "changed":
+                        self.ssh.changed(lab["head"], getattr(e, "new", None))
+                    return ex.cloud_finish(eid, None, sshbox.clean(str(e), sshbox.hidden(token)), [])
+                t = box.t
+                try:
+                    was = json.loads(x["spec"] or "{}") if x["spec"] else {}
+                    carry = {"restarts": int(was.get("restarts") or 0), "spent": float(was.get("spent") or 0)}
+                except (ValueError, AttributeError, TypeError):
+                    carry = {"restarts": 0, "spent": 0.0}
+                ssh_spec = {"provider": "ssh", "label": t["label"], "gpu": t["gpu"] or None, "gpus": t["gpus"], "per_hour": 0.0,
+                            "ready": False, **carry, **box.record()}
+                ex.set_spec(eid, {**ssh_spec, "setup": True})    # until its files are packed, a restart starts it afresh
+                box.on_packed = lambda: ex.set_spec(eid, ssh_spec)
+                box.on_ready = lambda: ex.set_spec(eid, {**ssh_spec, "ready": True})
+                ex.cloud_log(eid, f"Your server: {t['label']}, " + ("with internet" if network else "no internet")
+                             + (f". Installs: {', '.join(extra)}" if extra else "") + ".\n")
+            elif lam:
                 t = box.t
                 try:                                  # restarts in setup so far, and the cloud time they took: kept
                     was = json.loads(x["spec"] or "{}") if x["spec"] else {}
@@ -1669,7 +1766,7 @@ class Cloud:
                 from .modelcalls import HELPER, cap_of, label
                 box.tool("bm.py", HELPER)
             reach = (", with internet" if network else f", reaching only the hub ({calls['hosts'][0]})" if models else ", no internet")
-            if not hf and not lam:
+            if not hf and not lam and not ssh:
                 ex.cloud_log(eid, f"Cloud machine: {size['cpus']} cores, {size['memory_gb']} GB" + (f", a {gpu} GPU" if gpu else "")
                          + reach + (f". Installed: {', '.join(extra)}" if extra else "") + ".\n"
                          + (f"Model calls: {', '.join(label(p) for p in models)} through the hub with {x['approved_by'] or lab['head']}'s keys, "
@@ -1684,7 +1781,7 @@ class Cloud:
             # its output goes to the cell as it comes, whole lines only and with the run's model token taken out (a token
             # cut across two chunks would otherwise slip past the scrub)
             secret = calls["env"]["BM_MODEL_TOKEN"] if models else None
-            if not hf and not lam:                    # its machine's id: a new hub process picks the run up (resume)
+            if not hf and not lam and not ssh:        # its machine's id: a new hub process picks the run up (resume)
                 spec_now = {"cpus": size["cpus"], "memory_gb": size["memory_gb"], "gpu": gpu, **note, "spent": carry["spent"]}
                 # out of setup before a line of its code runs, and only if this try still owns the run (a restart may have
                 # started it afresh) and Stop wasn't pressed: from here a restart never starts it again
@@ -1707,6 +1804,8 @@ class Cloud:
             ids, error = self._collect(eid, x, box, r, models)
             if lam:
                 self._lambda_ended(eid, box, lam_spec)
+            elif ssh:
+                self._ssh_ended(eid, box, ssh_spec)
             ex.cloud_finish(eid, r["exit_code"], error, ids)
         except Exception as e:
             from .vault import scrub
@@ -1763,6 +1862,14 @@ class Cloud:
         ex.cloud_log(eid, f"\nThe Lambda machine ({t['label']}) was on for {max(1, round(secs / 60))} min at ${t['per_hour']:.2f} "
                           f"an hour: about ${box.cost():.2f} on your Lambda bill. It's ended.\n")
 
+    def _ssh_ended(self, eid: str, box, spec: dict) -> None:
+        """The run is ended on the server: how long it took there (nothing is billed)."""
+        box.end()
+        secs = box.machine_seconds()
+        self.hub.experiments.set_spec(eid, {**spec, "ready": bool(box.ready), "ended": True, "machine_seconds": round(secs, 1), "cost": 0.0})
+        self.hub.experiments.cloud_log(eid, f"\nIt was on your server for {max(1, round(secs / 60))} min. "
+                                            + ("It's ended there." if box.gone else "Ending it there didn't work yet: the hub tries again.") + "\n")
+
     def hf_dir(self) -> Optional[str]:
         """Where a Hugging Face run's files wait for its Job: on the hub's volume, so they outlive a restart."""
         base = getattr(getattr(self.hub, "store", None), "dir", None)
@@ -1794,32 +1901,38 @@ class Cloud:
         models = json.loads(x["models"] or "[]") if "models" in x.keys() else []
         spec = json.loads(x["spec"] or "{}") if x["spec"] else {}
         payer = x["cloud_by"] if "cloud_by" in x.keys() and x["cloud_by"] else None
-        hf, lam = spec.get("provider") == "hf", spec.get("provider") == "lambda"
+        hf, lam, ssh = spec.get("provider") == "hf", spec.get("provider") == "lambda", spec.get("provider") == "ssh"
         if lam:                                         # the key that launched it
             row = self.lambda_watch.row(int(spec["machine"])) if spec.get("machine") else None
             token = self.lambda_watch.secret(row) if row else None
+        elif ssh:
+            row = self.ssh_watch.row(int(spec["machine"])) if spec.get("machine") else None
+            token = self.ssh_watch.secret(row) if row else None
         else:
             token = self.hf_token(lab["head"]) if hf else self.own_token(payer) if payer else self.token(lab["head"], lab)
         box = None
         try:
-            if not token or not (spec.get("job") if hf else spec.get("machine") if lam else spec.get("box")):
+            if not token or not (spec.get("job") if hf else spec.get("machine") if lam or ssh else spec.get("box")):
                 raise SandboxError("nothing to reach")
             box = (self.HFBox.attach(token, spec, seconds=x["minutes"] * 60) if hf
                    else self.LambdaBox.attach(token, spec, self.lambda_watch, x["minutes"] * 60) if lam
+                   else self.SSHBox.attach(token, spec, self.ssh_watch, x["minutes"] * 60) if ssh
                    else self.Box.attach(token, spec["box"]))
         except Exception as e:
             print(f"[relay] cloud run {eid}: couldn't reach its machine after the restart ({type(e).__name__})", flush=True)
             if lam and spec.get("machine"):
                 self.lambda_watch.release(int(spec["machine"]))    # the watchdog's again: it ends the machine if it's on
+            if ssh and spec.get("machine"):
+                self.ssh_watch.release(int(spec["machine"]))
             with hub.store.patient():
                 ex.cloud_lost(eid)
             if models and mc:
                 mc.revoke(eid)
             return
         try:
-            ex.cloud_log(eid, "\n[The hub restarted while this ran. It reached " + ("the Job" if hf else "the machine")
+            ex.cloud_log(eid, "\n[The hub restarted while this ran. It reached " + ("the Job" if hf else "your server" if ssh else "the machine")
                          + " again, and the run went on.]\n")
-            if lam and box.on_ready is None:
+            if (lam or ssh) and box.on_ready is None:
                 box.on_ready = lambda: ex.set_spec(eid, {**spec, "ready": True})
             sent = int(spec.get("sent") or 0)
             left = max(60, int((x["started"] or hub.now()) + x["minutes"] * 60 - hub.now()))
@@ -1835,6 +1948,8 @@ class Cloud:
             ids, error = self._collect(eid, x, box, r, models)
             if lam:
                 self._lambda_ended(eid, box, spec)
+            elif ssh:
+                self._ssh_ended(eid, box, spec)
             ex.cloud_finish(eid, r["exit_code"], error, ids)
         except Exception as e:
             from .vault import scrub
@@ -1917,10 +2032,11 @@ def mount(app, hub, cloud: Cloud) -> None:
     @app.get("/cloud")
     def state(me: dict = Depends(auth)):
         return {"has_key": cloud.has_key(me["handle"]), "has_hf_key": bool(cloud.hf_token(me["handle"])),
-                "has_lambda_key": cloud.can_run(me["handle"], "lambda"), "spec": SPEC, "gpu": GPU, **options(), "call_minutes": CALL_SECONDS // 60,
+                "has_lambda_key": cloud.can_run(me["handle"], "lambda"), "has_ssh_server": cloud.can_run(me["handle"], "ssh"), "spec": SPEC, "gpu": GPU, **options(), "call_minutes": CALL_SECONDS // 60,
                 "task_minutes": TASK_SECONDS // 60}
 
     lambdacloud.mount(app)
+    sshbox.mount(app, hub, cloud.ssh)
 
     @app.get("/cloud/lambda")
     def lambda_types(lab: Optional[str] = None, me: dict = Depends(auth)):

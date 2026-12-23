@@ -13,8 +13,13 @@ Standard library only: it runs under the machine's own python3, before anything 
 5. out/ back to the hub with the exit code. The hub then ends the machine: it never ends itself (an OS shutdown on Lambda
    keeps billing), and this script never sees the person's Lambda key.
 
+On a person's own server (sshbox.py: the hub starts this over SSH, as the person's login user) BM_NO_INSTALL is set:
+nothing is installed (that takes root), and a missing Docker or GPU toolkit is said plainly instead. BM_TAG names the
+run's containers, so the hub can end this run alone on a server that has others.
+
 A test runs this same file against a hub on its own machine, with BM_DOCKER pointing at a stand-in for docker.
 """
+import getpass
 import io
 import json
 import os
@@ -46,7 +51,13 @@ def env_of(e) -> dict:
             "gpu": e.get("BM_GPU") == "1", "network": e.get("BM_NETWORK") == "1", "image": e["BM_IMAGE"],
             "packages": [p for p in e.get("BM_PACKAGES", "").split("\n") if p.strip()],
             "code_env": json.loads(e.get("BM_ENV") or "{}"),
-            "home": e.get("BM_HOME") or "/opt/bm", "docker": e.get("BM_DOCKER") or "docker"}
+            "home": e.get("BM_HOME") or "/opt/bm", "docker": e.get("BM_DOCKER") or "docker",
+            "no_install": e.get("BM_NO_INSTALL") == "1", "tag": e.get("BM_TAG") or ""}
+
+
+def name_of(x: dict, what: str) -> str:
+    """A container's name: bm-run, or bm-run-<tag> on a person's own server (the hub ends it by that name)."""
+    return f"bm-{what}-{x['tag']}" if x.get("tag") else f"bm-{what}"
 
 
 def install_argv(x: dict, pkgs: str) -> list:
@@ -54,13 +65,13 @@ def install_argv(x: dict, pkgs: str) -> list:
     stand in for pip (python -I ignores the folder it starts in)."""
     script = ("python -I -m pip install --quiet --disable-pip-version-check --no-input --root-user-action=ignore --target /pkgs "
               + " ".join(shlex.quote(p) for p in x["packages"]) + f" && printf %s {shlex.quote(SITE_HOOK)} > /pkgs/sitecustomize.py")
-    return [x["docker"], "run", "--rm", "--name", "bm-pkgs", "--init", "-v", f"{pkgs}:/pkgs", "-w", "/tmp", "--pids-limit", "512",
+    return [x["docker"], "run", "--rm", "--name", name_of(x, "pkgs"), "--init", "-v", f"{pkgs}:/pkgs", "-w", "/tmp", "--pids-limit", "512",
             x["image"], "sh", "-c", script]
 
 
 def run_argv(x: dict, work: str, pkgs: str) -> list:
     """The code: its folder the only thing mounted, the packages read-only, no network unless approved with it."""
-    argv = [x["docker"], "run", "--rm", "--name", "bm-run", "--init", "-v", f"{work}:/work", "-w", "/work",
+    argv = [x["docker"], "run", "--rm", "--name", name_of(x, "run"), "--init", "-v", f"{work}:/work", "-w", "/work",
             "-e", "PYTHONUNBUFFERED=1", "-e", "MPLBACKEND=Agg", "--pids-limit", "512", "--shm-size", "8g"]
     if not x["network"]:
         argv += ["--network", "none"]
@@ -136,7 +147,32 @@ def sh(argv, ship: Ship, timeout=None) -> int:
     return p.returncode
 
 
+def docker_usable(x: dict, ship: Ship) -> bool:
+    """A person's own server: Docker (and the GPU toolkit for a GPU run) must already work for this user. Nothing is
+    installed; what's missing is said in words its admin can act on."""
+    try:
+        user = getpass.getuser()
+    except Exception:
+        user = "this user"
+    if not shutil.which(x["docker"]):
+        ship.say("[bm] Docker isn't installed on this server: ask its admin to install it. Nothing ran.")
+        return False
+    try:
+        info = subprocess.run([x["docker"], "info"], capture_output=True, text=True, errors="replace", timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        info = None
+    if not info or info.returncode:
+        ship.say(f"[bm] Docker isn't usable by {user} on this server: ask its admin to add you to the docker group. Nothing ran.")
+        return False
+    if x["gpu"] and "nvidia" not in info.stdout.lower():
+        ship.say("[bm] Docker on this server can't reach the GPU: ask its admin to install NVIDIA's container toolkit. Nothing ran.")
+        return False
+    return True
+
+
 def docker_ready(x: dict, ship: Ship) -> bool:
+    if x.get("no_install"):
+        return docker_usable(x, ship)
     if not shutil.which(x["docker"]):
         ship.say("[bm] installing Docker")
         if sh(["sh", "-c", "curl -fsSL https://get.docker.com | sh"], ship, 900):
@@ -206,7 +242,8 @@ def main(environ=None) -> int:
     try:
         ship.say("[bm] the machine is up")
         if not docker_ready(x, ship):
-            ship.say("[bm] Docker isn't working on this machine, so the code can't run sealed. Nothing ran.")
+            if not x["no_install"]:               # a server's own words are said already
+                ship.say("[bm] Docker isn't working on this machine, so the code can't run sealed. Nothing ran.")
             return 1
         fetch(x, hub, work, ship)
         os.makedirs(os.path.join(work, "out"), exist_ok=True)

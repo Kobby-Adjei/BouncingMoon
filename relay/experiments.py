@@ -542,6 +542,13 @@ STAGE_MAX, STAGE_FILE_MAX, STAGE_FILES = 200 * 2**20, 50 * 2**20, 40     # a lab
 
 
 
+def own_server(lab) -> bool:
+    """The notebook's cloud is its head's own server (sshbox.py)."""
+    from .labs import machines_of
+    from .sandbox import spec_of
+    return spec_of(lab)["provider"] == "ssh" and "cloud" in machines_of(lab)
+
+
 MACHINE_KEYS = ("provider", "label", "gpu", "per_hour", "ready", "ended", "machine_seconds", "cost", "fallback", "tried", "why")
 
 
@@ -549,10 +556,10 @@ def machine_of(r, seconds) -> Optional[dict]:
     """Where a run from a Lambda notebook went, for its line in the notebook: the Lambda machine (GPU, price an hour,
     ready, minutes on and cost once ended), or Modal when no GPU was needed or Lambda was sold out. Never a key or id."""
     spec = json.loads(r["spec"]) if "spec" in r.keys() and r["spec"] else None
-    if not spec or not (spec.get("provider") == "lambda" or spec.get("fallback") or spec.get("why")):
+    if not spec or not (spec.get("provider") in ("lambda", "ssh") or spec.get("fallback") or spec.get("why")):
         return None
     m = {k: spec[k] for k in MACHINE_KEYS if spec.get(k) is not None}
-    if m.get("provider") != "lambda":             # it ran on Modal instead: Modal's list price for the time it took
+    if m.get("provider") not in ("lambda", "ssh"):     # ssh: the head's own server (sshbox.py), at no price             # it ran on Modal instead: Modal's list price for the time it took
         m["provider"] = "modal"
         if r["finished"] and seconds:
             from .sandbox import per_second
@@ -2030,6 +2037,7 @@ class Experiments:
                     raise ExperimentError("None of this lab's machines can take this run" + (": a run that calls models needs the cloud."
                                           if "models" in r.keys() and json.loads(r["models"] or "[]") else
                                           ": it needs a GPU." if PRESETS.get(r["preset"], {}).get("gpu") else
+                                          ". Your server isn't ready: open Where code runs and press Check." if own_server(lab_) else
                                           ". Add your Modal key, or connect one of its computers."))
             if runner == CLOUD_RUNNER and CLOUD_RUNNER not in self.lab_pool(c, r["thread"]):
                 raise ExperimentError("The cloud isn't one of this lab's machines. Its head can add it where code runs.")
@@ -2349,9 +2357,9 @@ class Experiments:
                 spec = json.loads(r["spec"] or "{}") if r["spec"] else {}
             except ValueError:
                 spec = {}
-            if (spec.get("box") and spec.get("provider") not in ("hf", "lambda")
+            if (spec.get("box") and spec.get("provider") not in ("hf", "lambda", "ssh")
                     or spec.get("provider") == "hf" and spec.get("job") and spec.get("handoff")
-                    or spec.get("provider") == "lambda" and spec.get("machine") and spec.get("handoff") and not spec.get("setup")):
+                    or spec.get("provider") in ("lambda", "ssh") and spec.get("machine") and spec.get("handoff") and not spec.get("setup")):
                 keep.append(r["id"])
         return keep
 
