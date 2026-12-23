@@ -483,11 +483,13 @@ class SubagentIn(BaseModel):
 class SubagentsIn(BaseModel):
     lab: str = Field(max_length=64)
     tasks: list[int] = Field(max_length=50)             # the wake's tasks
-    since: float                                         # when the wake began (the helper's clock)
+    since: float = Field(allow_inf_nan=False)            # when the wake began (the helper's clock)
+    now: Optional[float] = Field(default=None, allow_inf_nan=False)   # the helper's clock as it sent this
     subagents: list[SubagentIn] = Field(max_length=50)
 
 
 SUBAGENTS_KEPT = 50          # subagents kept on one task, newest last
+SUBAGENTS_WAKE_MAX = 2 * 3600   # a wake is at most this long (a full wake: an hour, cli.FULL_TIMEOUT), with room
 
 
 class TeamMemberIn(BaseModel):
@@ -1882,8 +1884,13 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                 raise HTTPException(404, "none of these tasks is yours in that notebook")
             order = {n: i for i, n in enumerate(ids)}
             rows = sorted(rows, key=lambda r: order[r["id"]])
-            worked = [r for r in rows if max(r["touched"] or 0, r["finished"] or 0) >= body.since - 1] or rows[:1]
-            new = [{"id": x.id, "what": " ".join(x.what.split()), "model": x.model, "finished": x.finished}
+            # when the wake began, on the hub's clock: the helper's clock may be off, but how long ago the wake began
+            # is the same on both (helper releases that don't send `now`: their `since` as it is, no later than now)
+            hub_now = _now()
+            ago = (body.now - body.since) if body.now is not None else (hub_now - body.since)
+            since = hub_now - min(max(ago, 0.0), SUBAGENTS_WAKE_MAX)
+            worked = [r for r in rows if max(r["touched"] or 0, r["finished"] or 0) >= since - 1] or rows[:1]
+            new = [{"id": x.id, "what": " ".join(x.what.split()) or "(no description)", "model": x.model, "finished": x.finished}
                    for x in body.subagents]
             for r in worked:
                 try:
@@ -1896,6 +1903,9 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                     by[x["id"]] = {**by.get(x["id"], {}), **x}
                 kept = list(by.values())[-SUBAGENTS_KEPT:]
                 c.execute("UPDATE lab_tasks SET subagents=? WHERE id=?", (json.dumps(kept), r["id"]))
+            lab = c.execute("SELECT thread FROM labs WHERE id=?", (body.lab,)).fetchone()
+            if lab:
+                lab_changed(c, lab["thread"])            # everyone with the notebook open sees the line, not only its person
             store.news(person_of(c, me["handle"]))
         return {"tasks": [r["id"] for r in worked], "subagents": len(new)}
 

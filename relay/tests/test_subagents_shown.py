@@ -71,6 +71,7 @@ def test_a_full_wake_tells_the_hub_its_subagents(installed, monkeypatch):
     sent = [b for p, b in hub.puts if p == "/agents/me/subagents"]
     assert len(sent) == 1 and sent[0]["lab"] == "lab_aaaa1111" and sent[0]["tasks"] == [3]       # the full wake only
     assert [x["what"] for x in sent[0]["subagents"]] == ["Noise control module"]
+    assert sent[0]["since"] <= sent[0]["now"] <= time.time()                       # its clock now too: the hub reads since by its own
     assert any("started 1 subagent: Noise control module" in m for m in said)
 
 
@@ -118,13 +119,15 @@ def test_the_hub_keeps_subagents_on_the_tasks_the_wake_worked_on(hub, monkeypatc
     monkeypatch.setattr(store, "news", lambda *hs: news.append(hs) or real(*hs))
     r = put({"lab": lab, "tasks": [a, b], "since": since, "subagents": [sub(1, "Noise control module", False)]})
     assert r.status_code == 200 and r.json() == {"tasks": [b], "subagents": 1}       # the one it touched during the wake
-    assert ("ama",) in news                                                           # her open notebook looks again
+    assert ("ama",) in news and any("zed" in hs for hs in news)                       # every open view of the notebook looks again
     put({"lab": lab, "tasks": [a, b], "since": since, "subagents": [sub(1, "Noise control module"), sub(2, "Confidence module")]})
     cells = {x["task"]: x for x in c.get(f"/labs/{lab}/notebook", headers=H(ama)).json()["cells"] if x["kind"] == "task"}
     assert cells[b]["subagents"] == [{"what": "Noise control module", "model": "claude-sonnet-5-5", "finished": True},
                                      {"what": "Confidence module", "model": "claude-sonnet-5-5", "finished": True}]   # merged by id
     assert "subagents" not in cells[a]
-    assert put({"lab": lab, "tasks": [a, b], "since": time.time() + 60, "subagents": [sub(3, "x")]}).json()["tasks"] == [a]   # else its first
+    with c.app.state.store.tx() as db:                                                # neither touched since this wake began
+        db.execute("UPDATE lab_tasks SET touched=touched-600 WHERE id=?", (b,))
+    assert put({"lab": lab, "tasks": [a, b], "since": time.time(), "now": time.time(), "subagents": [sub(3, "x")]}).json()["tasks"] == [a]   # else its first
     assert put({"lab": lab, "tasks": [theirs], "since": since, "subagents": [sub(4, "x")]}).status_code == 404   # never another's task
     assert put({"lab": "lab_other", "tasks": [b], "since": since, "subagents": [sub(5, "x")]}).status_code == 404
     assert c.put("/agents/me/subagents", headers=H(ama), json={"lab": lab, "tasks": [b], "since": since,
@@ -133,6 +136,31 @@ def test_the_hub_keeps_subagents_on_the_tasks_the_wake_worked_on(hub, monkeypatc
         put({"lab": lab, "tasks": [b], "since": since, "subagents": [sub(100 + k * 40 + i, f"m{k * 40 + i}") for i in range(40)]})
     kept = [x for x in c.get(f"/labs/{lab}/notebook", headers=H(ama)).json()["cells"] if x.get("task") == b][0]["subagents"]
     assert len(kept) == 50 and kept[-1]["what"] == "m79"                             # the newest 50
+    put({"lab": lab, "tasks": [b], "since": since, "subagents": [sub(79 + 100, " \n ")]})   # only spaces: not a blank line
+    kept = [x for x in c.get(f"/labs/{lab}/notebook", headers=H(ama)).json()["cells"] if x.get("task") == b][0]["subagents"]
+    assert len(kept) == 50 and kept[-1]["what"] == "(no description)"
+
+
+def test_a_mac_clock_ahead_or_behind_still_finds_the_task_the_wake_worked_on(hub):
+    c, kobby, ama, zed, cc = hub
+    lab = notebook(c, ama, "Mine", ["ama-cc"])
+    a = give(c, ama, lab, "an older task")
+    with c.app.state.store.tx() as db:
+        db.execute("UPDATE lab_tasks SET touched=touched-600, created=created-600 WHERE id=?", (a,))
+    began = time.time() - 30                                                          # the wake began 30 s ago (hub clock)
+    b = give(c, ama, lab, "the why chain")
+    with c.app.state.store.tx() as db:                                                # worked on 5 s into the wake
+        db.execute("UPDATE lab_tasks SET touched=? WHERE id=?", (began + 5, b))
+    put = lambda body: c.put("/agents/me/subagents", headers=H(cc), json=body).json()["tasks"]
+    sub = [{"id": "toolu_1", "what": "Noise control module", "finished": True}]
+    for off in (-3600, -120, -5, 0, 5, 120, 3600):                                   # the Mac's clock, off by this much
+        helper_now = time.time() + off
+        assert put({"lab": lab, "tasks": [a, b], "since": began + off, "now": helper_now, "subagents": sub}) == [b], off
+    assert put({"lab": lab, "tasks": [a, b], "since": began + 3600, "subagents": sub}) == [a]     # no `now`: as before, its first
+    assert put({"lab": lab, "tasks": [a, b], "since": began, "now": began - 50, "subagents": sub}) == [a]   # a wake in the future: now
+    assert put({"lab": lab, "tasks": [a, b], "since": 0, "now": time.time(), "subagents": sub}) == [a, b]   # longer than a wake: two hours
+    nan = '{"lab": "%s", "tasks": [%d], "since": NaN, "subagents": [{"id": "x", "what": "y"}]}' % (lab, b)
+    assert c.put("/agents/me/subagents", headers={**H(cc), "Content-Type": "application/json"}, content=nan).status_code == 422
 
 
 def test_turning_full_on_or_off_makes_the_owners_app_look_again(hub, monkeypatch):

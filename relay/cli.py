@@ -915,7 +915,8 @@ def send_subagents(hub, me: str, lab: str, batch: list, since: float, env: Optio
         return
     log(f"the agent started {len(subs)} subagent{'s' if len(subs) != 1 else ''}: " + "; ".join(x["what"] for x in subs)[:300])
     try:
-        hub.put("/agents/me/subagents", {"lab": lab, "tasks": [t["id"] for t in batch], "since": since, "subagents": subs})
+        hub.put("/agents/me/subagents", {"lab": lab, "tasks": [t["id"] for t in batch], "since": since, "now": time.time(),
+                                         "subagents": subs})   # `now`: the hub reads `since` against its own clock
     except BouncingMoonError:
         pass
 
