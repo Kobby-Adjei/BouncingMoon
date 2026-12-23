@@ -224,6 +224,7 @@ def test_the_notebook_can_show_a_quote_in_its_source(lab, monkeypatch):
 
 def test_a_checks_own_quotes_show_with_its_verdict(lab, monkeypatch):
     c, app, kobby = lab
+    app.state.hosted.start_workers = False     # the test plays both agents: a hosted worker taking the check first marked it stuck
     web(monkeypatch)
     labx = setup(c, kobby)
     assert c.post("/hosted/keys", headers=H(kobby), json={"provider": "openai", "key": "sk-openai-test-123"}).json()["saved"]

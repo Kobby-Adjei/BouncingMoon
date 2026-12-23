@@ -139,11 +139,18 @@ def test_a_drawing_plays_in_its_cell_and_cant_reach_the_page_the_key_or_the_netw
                 last = now
                 pg.wait_for_timeout(150)
             fr.locator("#play").click()
-            pg.wait_for_timeout(1000)
-            mid = fr.locator("#say").text_content()
-            assert mid.startswith("Sliding into place… match ") or mid.startswith("After:"), mid
-            pg.wait_for_timeout(2000)
-            assert fr.locator("#say").text_content() == "After: each part sits under its twin. Match 0.88"
+            # watch the words move rather than look once at a fixed time: on a slow machine the first second can pass
+            # before the first frame
+            seen = []
+            for _ in range(150):
+                said = fr.locator("#say").text_content()
+                if not seen or seen[-1] != said:
+                    seen.append(said)
+                if said.startswith("After:"):
+                    break
+                pg.wait_for_timeout(100)
+            assert any(x.startswith("Sliding into place… match ") for x in seen) or len(seen) > 1, seen
+            assert seen[-1] == "After: each part sits under its twin. Match 0.88", seen
             assert fr.locator("#t").input_value() == "100"
             # sized to its content: the frame took the height the drawing said (a number), not the 420 it started at
             inner = fr.evaluate("Math.ceil(document.body.getBoundingClientRect().height)")
