@@ -198,3 +198,72 @@ def test_the_shared_pages_charts_keep_their_text_at_13_5px_on_a_phone():
             b.close()
     finally:
         server.should_exit = True
+
+
+def test_a_chart_with_a_baseline_draws_each_arm_as_its_difference_from_it():
+    """Dec 22: five arms of code perplexity as bars from 0 all looked alike, and a reader took the tallest for the best.
+    With its baseline and which way is better named, the chart says how many beat it and draws each arm's gap."""
+    from relay.tests.test_chart_forms import SURGERY
+    SCRIPT.clear()
+    app = create_app(data_dir=tempfile.mkdtemp(), admin_token=ADMIN, file_threads=False, hosted_workers=False,
+                     hosted_chats={p: FakeChat for p in ("claude", "openai", "gemini", "grok")})
+    c = TestClient(app)
+    kobby = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
+    labx = setup(c, kobby)
+    t = give(app, labx["id"], "claude", "Show the four arms against untouched Pythia.")
+    app.state.tasks.start("claude", t)
+    app.state.show.show("claude", t, [{"type": "chart", "kind": "bar", "title": "Code perplexity after surgery", "baseline": "untouched Pythia",
+                                       "better": "lower", "series": [{"points": SURGERY}]}])
+    with app.state.store.ro() as cx:
+        sid = cx.execute("SELECT id FROM task_shows WHERE task=?", (t,)).fetchone()[0]
+    server, port = serve(app)
+    try:
+        with sync_api.sync_playwright() as p:
+            try:
+                b = p.chromium.launch(channel="chrome")
+            except Exception as e:
+                if "is not found" not in str(e):
+                    raise
+                pytest.skip(f"no Chrome: {e}")
+            pg = b.new_page(viewport={"width": 1440, "height": 1000})
+            pg.set_default_timeout(20000)
+            errors = []
+            pg.on("pageerror", lambda e: errors.append(str(e)))
+            pg.goto(f"http://127.0.0.1:{port}/app")
+            pg.evaluate("k => localStorage.setItem('relay_key', k)", kobby)
+            pg.goto(f"http://127.0.0.1:{port}/app#n/{labx['id']}")
+            pg.reload(wait_until="load")
+            ch = pg.locator(f"[data-k='chart-{sid}:0']")
+            ch.wait_for(state="visible", timeout=60000)
+            pg.wait_for_timeout(800)                                                     # the notebook's first redraws settle
+            ch.scroll_into_view_if_needed()
+            assert ch.get_attribute("data-form") == "versus"
+            say = " ".join(ch.locator(".cf-say").inner_text().split())
+            assert say == "None of the 4 beat untouched Pythia on average. · lower is better, bars to the right are worse", say
+            names = [t.text_content() for t in ch.locator("svg text.cf-name").all()]
+            assert names == ["3 neighbouring layers", "1 layer", "3 scattered layers", "3 random layers"]
+            assert [t.text_content() for t in ch.locator("svg text.cf-v").all()] == ["+0.017", "+0.025", "+0.068", "+0.119"]
+            assert ch.locator("svg .cf-zero").count() == 1 and ch.locator("svg text", has_text="untouched Pythia, 9.546").count() == 1
+            widths = [x.bounding_box()["width"] for x in ch.locator("svg path.cf-vbar").all()]
+            assert widths == sorted(widths) and widths[-1] > 6 * widths[0]               # the gaps, not the values, set the lengths
+            ch.locator("svg path.cf-vbar").first.hover()
+            pg.wait_for_function("k => !document.querySelector(`[data-k='${k}'] .cf-tip`).hidden", arg=f"chart-{sid}:0")
+            assert ch.locator(".cf-tip").inner_text() == "3 neighbouring layers: 9.563 against 9.546 for untouched Pythia, means of their seeds"
+            assert "the chart names it as the baseline" in ch.locator(".cf-info").get_attribute("aria-label")
+            ch.locator(".cf-more").click()                                               # the ⋯ still has the dots and the table
+            items = [x.inner_text().strip() for x in pg.locator(".menu button").all()]
+            assert items[:3] == ["Differences", "Dots", "Table"], items
+            pg.keyboard.press("Escape")
+            import os
+            if os.environ.get("BM_SHOT"):                                                # a picture for the PR, light and dark
+                for theme in ("light", "dark"):
+                    pg.evaluate("t => localStorage.setItem('bm_theme', t)", theme)
+                    pg.reload(wait_until="load")
+                    ch.wait_for(state="visible", timeout=60000)
+                    pg.wait_for_timeout(800)
+                    ch.scroll_into_view_if_needed()
+                    ch.screenshot(path=f"{os.environ['BM_SHOT']}-{theme}.png")
+            assert not errors, errors
+            b.close()
+    finally:
+        server.should_exit = True

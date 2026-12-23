@@ -1556,6 +1556,45 @@ INFO_SVG = ("<svg class=i viewBox='0 0 16 16' width=15 height=15 aria-hidden=tru
             "<circle cx=8 cy=8 r=6 /><path d='M8 7.2v4' /><circle cx=8 cy=4.9 r=.5 fill=currentColor /></svg>")
 
 
+def _cf_versus(b, d, f, W=CF_W):
+    """Each name against the chart's baseline (chartform.versus), as the app draws it (cfVersus): the baseline is the
+    line at 0, each other name a bar of its difference, best first, worse to the right and better to the left."""
+    vs = f["versus"]
+    rows, ref, unit = vs["rows"], vs["value"], (" " + b["y_label"]) if b.get("y_label") else ""
+    lab = lambda r: ("−" if r["d"] < 0 else "+") + _fix(abs(r["d"]), ref)
+    maxn = min(max(_tw(r["name"]) for r in rows), W * 0.38)
+    names = [_wrap(r["name"], maxn) for r in rows]
+    L = math.ceil(maxn) + 16
+    room = lambda sg: max([0] + [_tw(lab(r), True) for r in rows if (r["d"] > 0) - (r["d"] < 0) == sg]) + 14
+    lo, hi = min([0] + [r["d"] for r in rows]), max([0] + [r["d"] for r in rows])
+    span, PL, R = (hi - lo) or 1, room(-1) if lo < 0 else 0, room(1)
+    x = lambda v: L + PL + (v - lo) / span * max(40, W - L - PL - R)
+    x0, top = x(0), 24
+    heights = [max(36, len(n) * 18 + 14) for n in names]
+    ys, yy = [], top
+    for hgt in heights:
+        ys.append(yy + hgt / 2)
+        yy += hgt
+    H, head = yy + 4, f"{vs['base']}, {_numtxt(vs['value'])}"
+    hw = _tw(head)
+    body = [f"<text class=cf-tick x='{max(hw / 2, min(W - hw / 2, x0)):.1f}' y=14 text-anchor=middle>{esc(vs['base'])}, {_numtxt(vs['value'])}</text>"]
+    for k, r in enumerate(rows):
+        cy, xe = ys[k], x(r["d"])
+        w, sg = abs(xe - x0), 1 if r["d"] >= 0 else -1
+        rr, t0, b0 = min(4, w / 2), cy - 10, cy + 10
+        body += [f"<text class=cf-name x='{L - 10}' y='{cy + 4.5 + (j - (len(names[k]) - 1) / 2) * 18:.1f}' text-anchor=end>{esc(ln)}</text>" for j, ln in enumerate(names[k])]
+        dd = (f"M{x0:.1f} {t0:.1f}h0.5V{b0:.1f}h-0.5Z" if w < 0.5 else
+              f"M{x0:.1f} {t0:.1f}H{xe - sg * rr:.1f}a{rr:.1f} {rr:.1f} 0 0 {1 if sg > 0 else 0} {sg * rr:.1f} {rr:.1f}V{b0 - rr:.1f}"
+              f"a{rr:.1f} {rr:.1f} 0 0 {1 if sg > 0 else 0} {-sg * rr:.1f} {rr:.1f}H{x0:.1f}Z")
+        tip = (f"<title>{esc(r['name'])}: {_numtxt(r['v'])}{esc(unit)} against {_numtxt(vs['value'])} for {esc(vs['base'])}"
+               f"{', means of their seeds' if r['n'] > 1 or vs['n'] > 1 else ''}</title>")
+        body.append(f"<path class='cf-bar cf-vbar' d='{dd}'>{tip}</path>")
+        body.append(f"<text class=cf-v x='{(max(xe, x0 + 0.5) + 7) if sg > 0 else (xe - 7):.1f}' y='{cy + 4.5:.1f}' text-anchor={'start' if sg > 0 else 'end'}>{esc(lab(r))}</text>")
+    body.append(f"<line class=cf-zero x1='{x0:.1f}' x2='{x0:.1f}' y1='{top - 4}' y2='{H - 4}' />")
+    say = f"Against {vs['base']} ({_numtxt(vs['value'])}): " + ", ".join(f"{r['name']} {lab(r)}" for r in rows)
+    return _svg(W, H, f"{(b.get('title') or '') + '. ' if b.get('title') else ''}{say}.", "".join(body)), None
+
+
 def show_chart(b: dict, own: bool = False) -> str:
     """A chart in the form its numbers pick (chartform.pick), as the app draws it (showChart in app.js): the same rules,
     the first pick only (nothing here opens; the app's ⋯ switches forms). The ⓘ says which rule picked it."""
@@ -1567,6 +1606,8 @@ def show_chart(b: dict, own: bool = False) -> str:
     d, cur = _cf_data(b), f["pick"]
     if cur == "table":
         fig, base = _cf_table(b, d, f), None
+    elif cur == "versus":
+        fig, base = _cf_versus(b, d, f)
     elif cur == "line":
         fig, base = _cf_line(b, d, f, False)
     elif cur == "bars":
@@ -1578,7 +1619,12 @@ def show_chart(b: dict, own: bool = False) -> str:
     else:
         fig, base = _cf_dots(b, d, f)
     say = ""
-    if f.get("diff"):
+    if f.get("versus") and cur != "table":
+        from .chartform import versus_says
+        bt, base_ = f["versus"]["better"], f["versus"]["base"]
+        dir_ = f"{bt} is better, bars to the right are {'worse' if bt == 'lower' else 'better'}" if bt else "bars to the right are above it"
+        say = f"<p class=cf-say><b>{esc(versus_says(f['versus']))}</b><span class=dim> · {esc(dir_)}</span></p>"
+    elif f.get("diff"):
         up = "higher is better" in (b.get("title") or "")
         n1, n2 = f["diff"]["seeds"]
         ref = max(abs(_mean([p[0] for p in c["pts"]])) for c in d["cols"])
