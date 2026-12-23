@@ -136,16 +136,37 @@ def test_an_agent_can_hand_itself_a_step_that_waits_for_a_run(lab):
             app.state.tasks.give(db, "lead-bot", x["id"], "lead-bot", "Write the summary.")
 
 
-def test_runs_sent_back_for_an_ok_or_replaced_still_settle_their_reader(lab):
+def test_a_run_sent_back_for_an_ok_no_longer_holds_its_reader(lab):
+    """Dec 23: only a run that ends by itself (approved or running) holds a task. One sent back for another OK waits for a
+    person, who isn't told a task waits on it, so its reader goes."""
     c, app, kob, lead, res, x, e, t = lab
     with app.state.store.tx() as db:
         n = app.state.tasks.give(db, "lead-bot", x["id"], "reader-bot", "Read the layer-pick results.")["task"]["id"]
         db.execute("UPDATE experiments SET status='proposed', started=NULL WHERE id=?", (e["id"],))   # sent back for another OK
-    assert c.post(f"/tasks/{n}/start", headers=H(res)).status_code >= 400            # still to come: it waits
-    with app.state.store.tx() as db:                                                  # declined: over, the reader goes
-        db.execute("UPDATE experiments SET status='declined' WHERE id=?", (e["id"],))
-        app.state.tasks.release_readers(db, e["id"])
-    assert c.post(f"/tasks/{n}/start", headers=H(res)).status_code == 200
+    ctx = c.post(f"/tasks/{n}/start", headers=H(res)).json()
+    from relay.tasks import runs_text
+    assert ctx["run"]["status"] == "proposed" and "It hasn't run: it waits for a person's OK, so don't wait for it" in runs_text(ctx)
+
+
+def test_a_hand_off_over_runs_that_wait_for_an_ok_or_were_declined_starts_now_and_says_why(lab):
+    """Dec 23, task 1664: "It reads runs ex_142a32b8bb, ex_b7fd6eb4bc, not all ended: myclaudecode starts when they end."
+    One waited for the person's OK (blocked by the cloud limit), the other was declined: it would never have started."""
+    c, app, kob, lead, res, x, e, t = lab
+    asks = c.post("/experiments", headers=H(kob), json={"thread": x["thread"], "title": "Second pass", "minutes": 5, "code": "print(2)"}).json()
+    no = c.post("/experiments", headers=H(kob), json={"thread": x["thread"], "title": "Third pass", "minutes": 5, "code": "print(3)"}).json()
+    with app.state.store.tx() as db:
+        db.execute("UPDATE experiments SET status='proposed' WHERE id=?", (asks["id"],))
+        db.execute("UPDATE experiments SET status='declined' WHERE id=?", (no["id"],))
+        out = app.state.tasks.give(db, "lead-bot", x["id"], "reader-bot", f"Read {asks['id']} and {no['id']} and compare them.")
+    n = out["task"]["id"]
+    assert "starts when" not in out["said"] and "not all ended" not in out["said"], out["said"]
+    assert f"Run {asks['id']} (“Second pass”) waits for kobby's OK; run {no['id']} (“Third pass”) was declined, so they don't hold the task." in out["said"], out["said"]
+    assert c.post(f"/tasks/{n}/start", headers=H(res)).status_code == 200      # nothing holds it
+    with app.state.store.tx() as db:                    # with one going too: it waits for that one only, and says so
+        out = app.state.tasks.give(db, "lead-bot", x["id"], "reader-bot", f"Read {e['id']} and {asks['id']} and compare them.")
+    assert f"It reads run {e['id']} (“Pick the layer and the shrink”), still running: reader-bot starts when the run ends." in out["said"], out["said"]
+    assert f"Run {asks['id']} (“Second pass”) waits for kobby's OK, so it doesn't hold the task." in out["said"], out["said"]
+    assert c.post(f"/tasks/{out['task']['id']}/start", headers=H(res)).status_code >= 400
 
 
 def test_plain_questions_about_run_ids_and_running_tests_are_left_alone():

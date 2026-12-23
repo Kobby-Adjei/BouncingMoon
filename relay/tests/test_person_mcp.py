@@ -356,3 +356,18 @@ def test_note_task_is_only_for_who_may_reply_on_the_task(hub):
     with app.state.store.ro() as cx:
         assert cx.execute("SELECT COUNT(*) FROM task_notes WHERE task=?", (t1,)).fetchone()[0] == before
     assert "Note from" not in agent_call(c, t["lead"], "search_lab", {"lab": x["id"], "query": "seeds"})
+
+
+def test_approve_run_can_lower_a_runs_time_limit_never_raise_it(hub):
+    """approve_run's minutes is the app's Run with N min: a lower time limit than the run asked for, kept with what it
+    asked; more than it asked is refused and changes nothing."""
+    c, app, t, x, eid, t1, t2 = hub
+    k = key(c, t["kobby"])["key"]
+    res, text = call(c, k, "approve_run", {"run": eid, "minutes": 9})
+    assert res["isError"] and "can only lower a run's time limit" in text and status_of(app, eid) == "proposed", text
+    res, text = call(c, k, "approve_run", {"run": eid, "minutes": 3})
+    assert not res["isError"] and "with a 3-minute limit" in text, text
+    with app.state.store.ro() as cx:
+        r = cx.execute("SELECT status, minutes, asked_minutes FROM experiments WHERE id=?", (eid,)).fetchone()
+    assert (r["status"], r["minutes"], r["asked_minutes"]) == ("approved", 3, 5)
+    assert any(e["text"].startswith("kobby set “GPU rerun” to stop at 3 minutes (it asked for 5).") for e in events(c, t["kobby"], x))

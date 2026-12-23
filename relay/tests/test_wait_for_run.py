@@ -233,17 +233,17 @@ def test_a_moved_task_keeps_waiting_on_its_run(hub):
 
 
 def test_a_parked_task_goes_however_its_run_ends(hub):
-    """M1: a run replaced by a newer version, or declined by any path that doesn't call release_readers, still lets the
-    tasks waiting on it go (one place, just before the write commits)."""
+    """M1: a run stopped or declined by any path that doesn't call release_readers still lets the tasks waiting on it go
+    (one place, just before the write commits)."""
     c, app, kobby = hub
     cc, lab = setup(c, app, kobby)
     e = c.post("/experiments", headers=H(kobby), json={"thread": lab["thread"], "title": "v1", "minutes": 30, "code": "print(1)"}).json()
-    with app.state.store.tx() as cx:
-        cx.execute("UPDATE experiments SET proposed_by='cc' WHERE id=?", (e["id"],))
+    with app.state.store.tx() as cx:                         # approved: only a run that ends by itself holds a task
+        cx.execute("UPDATE experiments SET proposed_by='cc', status='approved', approved_by='kobby' WHERE id=?", (e["id"],))
     n = parked(c, app, kobby, lab, cc, e["id"])
     seen = max(offered(c, cc, 0).values() or [0])
-    with app.state.store.tx() as cx:
-        app.state.experiments.supersede(cx, [cx.execute("SELECT * FROM experiments WHERE id=?", (e["id"],)).fetchone()], "ex_newer")
+    with app.state.store.tx() as cx:                         # stopped by a bare write (a run that waits for an OK, which a newer
+        cx.execute("UPDATE experiments SET status='stopped' WHERE id=?", (e["id"],))   # version replaces, never holds a task)
     assert n in offered(c, cc, seen)
     other = run(c, app, kobby, lab, "a night's run", by="kobby")
     k = parked(c, app, kobby, lab, cc, other)
@@ -293,3 +293,95 @@ def test_wait_for_with_a_result_or_files_is_refused(hub):
     assert err and "result, files, then would be lost" in text, text
     with app.state.store.ro() as cx:
         assert cx.execute("SELECT status FROM lab_tasks WHERE id=?", (n,)).fetchone()["status"] == "working"
+
+
+def test_a_task_never_parks_on_a_run_that_waits_for_an_ok_or_was_declined(hub):
+    """Dec 23: a run waiting for the person's OK (that OK blocked by the cloud limit) or declined never ends by itself, so
+    finish_task wait_for on it would wait forever. It is refused in plain words, and experiment_status doesn't advise it."""
+    c, app, kobby = hub
+    cc, lab = setup(c, app, kobby)
+    e = c.post("/experiments", headers=H(kobby), json={"thread": lab["thread"], "title": "Long stage", "minutes": 30, "code": "print(1)"}).json()
+    with app.state.store.tx() as cx:
+        cx.execute("UPDATE experiments SET proposed_by='cc' WHERE id=?", (e["id"],))
+    n = give(c, kobby, lab, "Post the table of the arms.")["task"]["id"]
+    assert not mcp(c, cc, "start_task", {"task": n})[2]
+    text, _, err = mcp(c, cc, "experiment_status", {"id": e["id"]})
+    assert not err and "waits for a person's OK, so wait_for can't wait for it" in text and f'wait_for "{e["id"]}"' not in text, text
+    text, _, err = mcp(c, cc, "experiment_status", {"id": e["id"], "task": n})
+    assert err and "hasn't run: it waits for a person's OK" in text, text
+    text, _, err = mcp(c, cc, "finish_task", {"task": n, "wait_for": e["id"]})
+    assert err and "it waits for kobby's OK, so it doesn't end by itself and a task can't wait for it" in text, text
+    assert "you get a task to read its result" in text, text      # its own run: its end comes back to cc
+    with app.state.store.ro() as cx:
+        assert cx.execute("SELECT status FROM lab_tasks WHERE id=?", (n,)).fetchone()["status"] == "working"
+        assert not cx.execute("SELECT 1 FROM task_waits WHERE task=?", (n,)).fetchone()
+    with app.state.store.tx() as cx:
+        cx.execute("UPDATE experiments SET status='declined' WHERE id=?", (e["id"],))
+    text, _, err = mcp(c, cc, "finish_task", {"task": n, "wait_for": e["id"]})
+    assert err and "has ended (declined)" in text, text
+    text, _, err = mcp(c, cc, "experiment_status", {"id": e["id"], "task": n})
+    assert err and "was declined, so it never ran" in text, text
+
+
+def test_a_moved_task_carries_only_the_waits_that_still_hold(hub):
+    """A task moved to another agent keeps waiting on a run going now, never on one that waits for an OK."""
+    c, app, kobby = hub
+    cc, lab = setup(c, app, kobby)
+    helper(c, kobby, "cx", "codex")
+    c.post(f"/labs/{lab['id']}/members", headers=H(kobby), json={"handle": "cx", "role": "researcher"})
+    going = run(c, app, kobby, lab, "Layer pick", by="kobby")
+    asks = c.post("/experiments", headers=H(kobby), json={"thread": lab["thread"], "title": "Second pass", "minutes": 5, "code": "print(2)"}).json()["id"]
+    with app.state.store.tx() as db:
+        n = app.state.tasks.give(db, "cc", lab["id"], "cx", f"Read {going} and {asks} and compare them.")["task"]["id"]
+        r = db.execute("SELECT * FROM lab_tasks WHERE id=?", (n,)).fetchone()
+        m = app.state.tasks.move(db, "kobby", r, "cc", app.state.labs.row(db, lab["id"]))["task"]["id"]
+        assert app.state.tasks.run_going(db, db.execute("SELECT * FROM lab_tasks WHERE id=?", (m,)).fetchone())["id"] == going
+    end(app, going)
+    with app.state.store.ro() as db:
+        assert app.state.tasks.run_going(db, db.execute("SELECT * FROM lab_tasks WHERE id=?", (m,)).fetchone()) is None
+
+
+def test_a_run_sent_back_to_wait_for_an_ok_offers_the_task_that_waited_on_it(hub):
+    """Review of #332: a run that calls models stranded on a computer, or on a machine its person took back, goes from
+    approved back to proposed by a bare write. It no longer holds the task that waited on it, so that task is its owner's
+    turn then (the trigger), past where the helper had already looked."""
+    c, app, kobby = hub
+    cc, lab = setup(c, app, kobby)
+    eid = run(c, app, kobby, lab, "Layer pick", by="kobby")
+    with app.state.store.tx() as cx:
+        cx.execute("UPDATE experiments SET status='approved', started=NULL WHERE id=?", (eid,))
+    n = give(c, kobby, lab, f"Read {eid} and post the table.")["task"]["id"]
+    assert waits_on(app, n) == {eid} and n not in offered(c, cc)
+    other = give(c, kobby, lab, "Write the related-work paragraph.")["task"]["id"]
+    cursor = offered(c, cc)[other]                           # the helper has looked past the waiting task
+    with app.state.store.tx() as cx:                         # as experiments.py's stranded path and labs.drop_machine do
+        cx.execute("UPDATE experiments SET status='proposed', runner=NULL, approved_by=NULL, decided=NULL WHERE id=?", (eid,))
+    assert n in offered(c, cc, cursor)
+
+
+def test_tasks_an_older_hub_left_waiting_on_a_run_that_waits_for_an_ok_go_once_at_startup(hub, tmp_path):
+    """Task 1664 waited on ex_142a32b8bb, which waited for an OK: nothing would ever offer it. Once, when the hub starts,
+    such tasks are their owners' turn."""
+    c, app, kobby = hub
+    cc, lab = setup(c, app, kobby)
+    eid = run(c, app, kobby, lab, "Long stage", by="kobby")
+    n = give(c, kobby, lab, f"Read {eid} and post the table.")["task"]["id"]
+    other = give(c, kobby, lab, "Write the related-work paragraph.")["task"]["id"]
+    cursor = offered(c, cc)[other]
+    with app.state.store.tx() as cx:                         # as an older hub left it: nothing fired when it went back
+        cx.execute("DROP TRIGGER run_readers_go")
+        cx.execute("UPDATE experiments SET status='proposed' WHERE id=?", (eid,))
+        cx.execute("DELETE FROM meta WHERE key='readers_freed_v1'")
+    assert n not in offered(c, cc, cursor)
+    from relay.hub import create_app
+    from relay.tests.test_helpers_in_labs import ADMIN
+    again = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False, hosted_workers=False)
+    with again.state.store.ro() as cx:
+        assert cx.execute("SELECT turn FROM lab_tasks WHERE id=?", (n,)).fetchone()["turn"] > cursor
+        assert cx.execute("SELECT 1 FROM sqlite_master WHERE name='run_readers_go'").fetchone()
+        assert cx.execute("SELECT value FROM meta WHERE key='readers_freed_v1'").fetchone()
+    with again.state.store.tx() as cx:                       # once: a second start leaves turns where they are
+        before = cx.execute("SELECT turn FROM lab_tasks WHERE id=?", (n,)).fetchone()["turn"]
+    third = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False, hosted_workers=False)
+    with third.state.store.ro() as cx:
+        assert cx.execute("SELECT turn FROM lab_tasks WHERE id=?", (n,)).fetchone()["turn"] == before

@@ -205,7 +205,9 @@ class Needs:
                 out.append(it("offer", f"offer:{r['id']}:{q['machine']}", fix="machine_offer", at=q.get("at"), who=name(q["who"]), machine=q["machine"]))
             elif q["kind"] in ("budget", "cloud_limit") and head:
                 cap = x["budget"] if q["kind"] == "budget" else x["cloud_limit"]
-                out.append(it("limit", f"limit:{r['id']}:{q['kind']}:{cap}", fix=q["kind"], limit=q["kind"], cap=cap))
+                run = {"run": q["run"], "title": q.get("title"), "minutes": q.get("minutes"), "left": q.get("left"),
+                       "run_with": q.get("run_with")} if q.get("run") else {}      # one run asks for more than is left
+                out.append(it("limit", f"limit:{r['id']}:{q['kind']}:{cap}", fix=q["kind"], limit=q["kind"], cap=cap, **run))
             elif q["kind"] in SETUP:              # a state with no start of its own: kept so the hub knows when it first saw it
                 out.append(it("setup", setup_key(r["id"], q)))
             elif q["kind"] == "stuck":
@@ -324,6 +326,9 @@ class Needs:
             return f"Autopilot has spent {dollars(x['spent'])} of its {dollars(x['cap'])} AI budget ({x['pct']}%)"
         if k == "limit" and x.get("chain"):
             return chain_line(x["chain"])
+        if k == "limit" and x.get("run") and x.get("left") is not None:      # not used up: one run asks for more than is left
+            return (f"“{gist(x['title'] or 'A run')}” asks for {x['minutes']} cloud minutes and {x['left']} are left"
+                    + (f": run it with {x['run_with']}, or raise the limit" if x.get("run_with") else ": raise the limit to run it"))
         if k == "limit":
             return (f"Reached its {dollars(x['cap'])} AI budget" if x["limit"] == "budget"
                     else f"Used its {x['cap']} minute{'' if x['cap'] == 1 else 's'} of cloud time")

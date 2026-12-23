@@ -8,9 +8,10 @@ def test_a_hosted_task_that_reads_a_run_still_to_come_waits_and_runs_when_it_end
     labx = setup(c, kobby)
     e = c.post("/experiments", headers=H(kobby), json={"thread": labx["thread"], "title": "Step-by-step restore",
                                                         "minutes": 5, "code": "print(1)"}).json()
-    with app.state.store.tx() as db:
+    with app.state.store.tx() as db:                              # approved: a run that ends by itself (one waiting for an OK holds nothing)
         assert db.execute("SELECT status FROM experiments WHERE id=?", (e["id"],)).fetchone()["status"] == "proposed"
-    n = give(c, kobby, labx, f"Once the head approves and run {e['id']} finishes, read its output and report.")["task"]["id"]
+        db.execute("UPDATE experiments SET status='approved', approved_by='kobby' WHERE id=?", (e["id"],))
+    n = give(c, kobby, labx, f"Once run {e['id']} finishes, read its output and report.")["task"]["id"]
     with app.state.store.tx() as db:
         db.execute("UPDATE lab_tasks SET run=? WHERE id=?", (e["id"], n))
     app.state.hosted.enqueue(n)

@@ -159,15 +159,7 @@ def handed_off(c, task: Optional[int], me: str) -> Optional[str]:
 
 RUN_ABOUT = re.compile(r"\b(runs|results?|outputs?|logs?|experiments?|ex_[0-9a-f]+)\b", re.I)    # a task that may need the lab's runs
 RUN_WORDS = re.compile(r"\b(read|reads|look at|go through|open|say what)\b[^.]{0,50}\b(results?|outputs?|logs?|run)\b", re.I)   # reading a run, not "run the tests"
-# a task that reviews a run's code before it runs (Dec 18: "recheck v5 (ex_…) before it runs" waited for v5 to end, and v5
-# waited for that review: neither moved)
-BEFORE_RUN = re.compile(
-    r"\bbefore (?:it|they|the runs?|anyone|we|you|kobby|the person|the head|the run is|it is|it's) ?(?:runs?|starts?|approves?|is approved|"
-    r"locks?|executes?|run it|start it|approve it|lock it)\b"
-    r"|\bbefore (?:approv\w*|locking|running|execution|it'?s? approved|it goes)\b"
-    r"|\b(?:waiting|waits) for (?:approval|an ok|your ok|kobby'?s ok|the person'?s ok)\b"
-    r"|\bpoke holes\b|\bcode\s*=\s*true\b|\b(?:check|inspect|review|read|open|audit) (?:the|its) code\b|\bthe code of\b", re.I)
-AFTER_RUN = re.compile(r"\b(?:when|once|after) (?:it|the run|the runs|they|ex_\w+) (?:has |have |is |are )?(?:ends?|ended|finish(?:es|ed)?|done|run|completes?|completed)\b", re.I)
+GOING = ("approved", "running")     # a run that ends by itself: the only kind a task waits for (run_going)
 # words that say to wait for a run going now: "when it ends", "once the run is done", "after it's finished", "wait for it to
 # finish". Dec 19: "approved, it's running. when it ends: ... then post the table" was offered at once (no ex_ id, and it
 # didn't read like reading results), so its agent spent all 60 turns polling the run, failed, and was woken again and again
@@ -206,7 +198,9 @@ def runs_text(ctx: dict) -> Optional[str]:
     out = []
     r = ctx.get("run")
     if r:
-        out.append(f"This task reads run {r['id']}" + (f" (“{r['title']}”, {r['status']})" if r.get("title") else "") + ": open it with experiment_status.")
+        out.append(f"This task reads run {r['id']}" + (f" (“{r['title']}”, {r['status']})" if r.get("title") else "") + ": open it with experiment_status."
+                   + (" It hasn't run: it waits for a person's OK, so don't wait for it. Do what you can without it and say "
+                      "what still needs the run." if r.get("status") == "proposed" else ""))
     if ctx.get("runs"):
         out.append("The lab's runs, newest first (open one with experiment_status; never ask a person for an id): "
                    + "; ".join(f"{x['id']} “{x['title']}” ({x['status']}, by {x['by']})" for x in ctx["runs"]))
@@ -441,8 +435,12 @@ class Tasks:
             # tasks waiting on it are their owners' turn (_readers_go), so a task parked on a run never waits forever
             c.execute("CREATE TABLE IF NOT EXISTS ended_runs(run TEXT PRIMARY KEY)")
             if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='experiments'").fetchone():
-                c.execute("CREATE TRIGGER IF NOT EXISTS run_readers_go AFTER UPDATE OF status ON experiments"
-                          " WHEN OLD.status IN ('proposed','approved','running') AND NEW.status NOT IN ('proposed','approved','running')"
+                # it fires when a run stops being one that ends by itself (GOING): it ended, or it was sent back to wait
+                # for an OK (a stranded run that calls models, a machine taken back), which no longer holds a task
+                # (run_going). Dropped first: CREATE TRIGGER IF NOT EXISTS would keep an older hub's rule
+                c.execute("DROP TRIGGER IF EXISTS run_readers_go")
+                c.execute("CREATE TRIGGER run_readers_go AFTER UPDATE OF status ON experiments"
+                          " WHEN OLD.status IN ('approved','running') AND NEW.status NOT IN ('approved','running')"
                           " BEGIN INSERT OR IGNORE INTO ended_runs(run) VALUES (NEW.id); END")
             if "stopped_by" not in cols:                                         # who stopped it, when, and whether its agent heard
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN stopped_by TEXT")
@@ -459,6 +457,26 @@ class Tasks:
             # a person's own run is read in its cell: the hidden "read its output" tasks older hubs gave people are closed
             c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE run IS NOT NULL AND status IN ('waiting','working')"
                       " AND owner IN (SELECT handle FROM agents WHERE role='human')", (hub.now(),))
+            if not c.execute("SELECT 1 FROM meta WHERE key='readers_freed_v1'").fetchone():
+                self.free_unheld_readers(c)
+                c.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('readers_freed_v1', '1')")
+
+    def free_unheld_readers(self, c) -> list:
+        """Once, on a hub from before Dec 23: tasks that waited on a run nothing holds them for any more (one waiting for
+        an OK, or declined) are their owners' turn, as release_readers makes them when a run ends. Task 1664 waited on
+        ex_142a32b8bb, which waited for an OK, and would never have been offered."""
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
+            return []
+        freed = []
+        for t in c.execute("SELECT * FROM lab_tasks WHERE status='waiting' AND (run IS NOT NULL OR id IN (SELECT task FROM task_waits))"
+                           " ORDER BY id").fetchall():
+            if self.run_going(c, t):
+                continue
+            c.execute("UPDATE lab_tasks SET turn=?, touched=? WHERE id=?", (self._turn(c), self.hub.now(), t["id"]))
+            if not t["held"]:
+                self._woke(t["owner"], t["id"])
+            freed.append(t["id"])
+        return freed
 
     # ------------------------------------------------------------ reading
     def row(self, c, n: int):
@@ -699,15 +717,20 @@ class Tasks:
         if not held and not paused(lab) and not going:
             self._woke(owner, n)
         self.hub.lab_changed(c, lab["thread"])
+        ids = ([x["run"] for x in c.execute("SELECT run FROM task_waits WHERE task=? ORDER BY rowid", (n,))] or [run]) if run else []
+        idle = self.runs_not_holding(c, lab, ids)          # waiting for an OK, declined or ended: said, never waited for
+        idle_said = (" " + "; ".join(idle)[:1].upper() + "; ".join(idle)[1:] + ", so " + ("it doesn't" if len(idle) == 1 else "they don't")
+                     + " hold the task.") if idle else ""
         if going:
-            ids = [x["run"] for x in c.execute("SELECT run FROM task_waits WHERE task=?", (n,))] or [run]
+            wait = [rid for rid in ids if c.execute("SELECT 1 FROM experiments WHERE id=? AND status IN ('approved','running')", (rid,)).fetchone()]
             return {"task": self.out(c, self.row(c, n)), "said": f"Task {n} given to {owner}. It reads " + (f"run {going['id']} (“{going['title']}”), still {going['status']}"
-                    if len(ids) == 1 else f"runs {', '.join(ids)}, not all ended") + f": {owner} starts when " + ("the run ends." if len(ids) == 1 else "they end.") + (f" {unused}" if unused else "")}
+                    if len(wait) == 1 else f"runs {', '.join(wait)}, still going") + f": {owner} starts when " + ("the run ends." if len(wait) == 1 else "they end.")
+                    + idle_said + (f" {unused}" if unused else "")}
         reach = (f"Everything is stopped: {owner} starts once {lab['head']} resumes and says Go." if held == "stopped" or paused(lab)
                  else f"It waits for {lab['head']}'s OK before {owner} starts: with autopilot off, the person says what goes ahead."
                  if held else f"It waits for task {target['id']} by {target['owner']} to finish: {owner} starts once it does."
                  if target and kind == "check" and target["status"] not in ("done", "dropped") else self.reach_words(c, owner))
-        return {"task": self.out(c, self.row(c, n)), "said": f"Task {n} given to {owner}. " + reach + (f" {unused}" if unused else "")}
+        return {"task": self.out(c, self.row(c, n)), "said": f"Task {n} given to {owner}." + idle_said + " " + reach + (f" {unused}" if unused else "")}
 
     def _turn(self, c) -> int:
         """The next turn number: one counter for the hub, so a helper waiting for work only ever looks for a higher one."""
@@ -1016,8 +1039,11 @@ class Tasks:
 
     @staticmethod
     def run_going(c, r) -> Optional[dict]:
-        """A run this task reads that is still to come (waiting for its OK, approved or running): the task waits until
-        every one has ended. A run sent back for another OK still counts; a declined one has ended."""
+        """A run this task reads that will end by itself (approved and queued, or running): the task waits until every
+        one has ended. A run that waits for a person's OK (proposed, or sent back for another OK) never holds it, nor
+        does one declined or ended: nothing would end that wait but the person, who wasn't told. Dec 23: task 1664 was
+        given "it reads runs ex_142a32b8bb, ex_b7fd6eb4bc, not all ended: it starts when they end"; one waited for an OK
+        the cloud limit blocked, the other was declined, so it would never have started."""
         if not c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
             return None
         off = r["waits_off"] if "waits_off" in r.keys() else (c.execute("SELECT waits_off FROM lab_tasks WHERE id=?", (r["id"],)).fetchone()
@@ -1027,13 +1053,25 @@ class Tasks:
         ids = {x["run"] for x in c.execute("SELECT run FROM task_waits WHERE task=?", (r["id"],))}
         if "run" in r.keys() and r["run"]:
             ids.add(r["run"])
-        what = (r["what"] if "what" in r.keys() else None) or (c.execute("SELECT what FROM lab_tasks WHERE id=?", (r["id"],)).fetchone() or {"what": ""})["what"] or ""
-        before = bool(BEFORE_RUN.search(what)) and not AFTER_RUN.search(what)   # a review of its code before it runs: a run still waiting for its
-        for rid in sorted(ids):                             # OK doesn't hold it (that run waits for this review)
+        for rid in sorted(ids):
             x = c.execute("SELECT id, title, status FROM experiments WHERE id=?", (rid,)).fetchone()
-            if x and x["status"] in ("proposed", "approved", "running") and not (before and x["status"] == "proposed"):
+            if x and x["status"] in GOING:
                 return dict(x)
         return None
+
+    def runs_not_holding(self, c, lab, ids) -> list:
+        """Words for the runs among `ids` a task reads that don't hold it (run_going): waiting for a person's OK, declined,
+        or ended, so a hand-off never says it waits for them."""
+        from .experiments import approver_of
+        out = []
+        for rid in ids:
+            x = c.execute("SELECT * FROM experiments WHERE id=?", (rid,)).fetchone()
+            if not x or x["status"] in GOING:
+                continue
+            name = f"run {x['id']} (“{x['title']}”)"
+            out.append(f"{name} waits for {approver_of(c, self.hub, x, lab['head'])}'s OK" if x["status"] == "proposed" else
+                       f"{name} was declined" if x["status"] == "declined" else f"{name} has ended ({x['status'].replace('_', ' ')})")
+        return out
 
     def not_now(self, c, r, model: Optional[str] = None, mode: Optional[str] = None, lab: Optional[str] = None) -> Optional[str]:
         """Why its agent can't start this open task now, in words for the agent, or None. The one rule for every view:
@@ -1170,17 +1208,22 @@ class Tasks:
             has = c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone()
             x = c.execute("SELECT id, title, status FROM experiments WHERE id=? AND thread=?", (run_id, lab["thread"])).fetchone() if has else None
             if not x or x["id"] in self.hidden_runs(c, lab, me):
-                runs = [y for y in self.lab_runs(c, lab, me) if y["status"] in ("proposed", "approved", "running")]
+                runs = [y for y in self.lab_runs(c, lab, me) if y["status"] in GOING]
                 raise TaskError(f"wait_for: {run_id or 'nothing'} isn't a run in this lab. "
-                                + ("Its runs not ended yet: " + "; ".join(f"{y['id']} “{y['title']}” ({y['status']})" for y in runs) + "."
-                                   if runs else "None of its runs is still going: do the task now."))
-            if x["status"] not in ("proposed", "approved", "running"):
+                                + ("Its runs going now: " + "; ".join(f"{y['id']} “{y['title']}” ({y['status']})" for y in runs) + "."
+                                   if runs else "None of its runs is going now: do the task now."))
+            if x["status"] == "proposed":             # only a person's OK ends that wait: never parked on it
+                from .experiments import approver_of
+                e = c.execute("SELECT * FROM experiments WHERE id=?", (x["id"],)).fetchone()
+                theirs = e["proposed_by"] == me and self._member(c, lab["id"], me)
+                raise TaskError(f"Run {x['id']} (“{x['title']}”) hasn't started: it waits for {approver_of(c, self.hub, e, lab['head'])}'s OK, "
+                                "so it doesn't end by itself and a task can't wait for it. Finish this task with what you have and say "
+                                "it needs that run" + (": once it runs and ends, you get a task to read its result." if theirs else "."))
+            if x["status"] not in GOING:
                 raise TaskError(f"Run {x['id']} (“{x['title']}”) has ended ({x['status']}): there's nothing to wait for. "
                                 f"Read it with experiment_status (task {n}) and finish the task.")
             c.execute("INSERT OR IGNORE INTO task_waits(task, run) VALUES (?,?)", (n, x["id"]))
             c.execute("UPDATE lab_tasks SET status='waiting', waits_off=0, touched=? WHERE id=?", (self.hub.now(), n))
-            if not self.run_going(c, self.row(c, n)):     # a review of its code before it runs isn't held by it: do it now
-                raise TaskError(f"Task {n} doesn't wait for run {x['id']}: it reads the code before the run starts. Do it now.")
             self.hub.labs.event(c, lab, "task", f"{me} put task {n} aside until run {x['id']} (“{x['title']}”) ends; "
                                                 "it goes on by itself then.", by=me, ref=n)
             self.hub.lab_changed(c, lab["thread"])
@@ -1700,7 +1743,7 @@ class Tasks:
                         hypothesis=idea, brief=None if idea else col("brief"), said_by=r["giver"])
         m = got["task"]["id"]
         for w in (c.execute("SELECT w.run FROM task_waits w JOIN experiments e ON e.id=w.run WHERE w.task=? AND "
-                            "e.status IN ('proposed','approved','running')", (n,)).fetchall()
+                            "e.status IN ('approved','running')", (n,)).fetchall()
                   if c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone() else []):
             c.execute("INSERT OR IGNORE INTO task_waits(task, run) VALUES (?,?)", (m, w["run"]))   # a run it waits on still holds it
         if col("full_off"):                         # locked down stays locked down, whoever it goes to
