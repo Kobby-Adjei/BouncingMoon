@@ -1,6 +1,7 @@
 """The database's write lock (Dec 8 incident: 3.5 minutes of "database is locked"). A BEGIN that finds the database
 locked says so (not "cannot rollback"), a hosted agent's task and the files worker wait out a busy moment instead of
 failing, and a cloud run that prints fast writes its log about once a second, not once a line."""
+import os
 import sqlite3
 import threading
 import time
@@ -251,6 +252,34 @@ def test_signing_in_never_waits_on_a_busy_database_for_its_last_seen_time(holdin
     t0 = time.monotonic()
     assert c.get("/labs", headers=H(kobby)).status_code == 200
     assert time.monotonic() - t0 < 1.5
+
+
+def test_a_last_seen_write_neither_waits_for_the_disk_nor_does_the_checkpoint(store):
+    """Dec 23: sign-ins held the database 8 to 18 s while the disk was busy, though each wrote one row: the time went
+    on flushing its commit to disk and, now and then, on copying the whole WAL into the database. A write that may be
+    skipped (tx(wait=...)) commits without a flush and leaves checkpoints to ordinary writes."""
+    reader = sqlite3.connect(store.db_path, isolation_level=None)
+    page = reader.execute("PRAGMA page_size").fetchone()[0]
+    usual = reader.execute("PRAGMA synchronous").fetchone()[0]
+    reader.execute("BEGIN")
+    reader.execute("SELECT COUNT(*) FROM t").fetchone()   # an open read: nothing written after it can be checkpointed yet
+    for _ in range(4):                                    # well past the 1000 pages that start a checkpoint
+        with store.tx() as c:
+            c.execute("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?)"
+                      " INSERT INTO t SELECT randomblob(?) FROM n", (2000, page // 2))
+    reader.execute("COMMIT")                              # done reading, still open: as the hub's own watcher is (Reads)
+    size = os.path.getsize(store.db_path)
+    with store.tx(wait=0.25) as c:
+        assert c.execute("PRAGMA synchronous").fetchone()[0] == 1          # NORMAL: no flush on commit
+        c.execute("INSERT INTO t VALUES (-1)")
+    assert os.path.getsize(store.db_path) == size        # it didn't copy the WAL into the database
+    with store.tx() as c:
+        assert c.execute("PRAGMA synchronous").fetchone()[0] == usual      # as before, for everything else
+        c.execute("INSERT INTO t VALUES (-2)")
+    assert os.path.getsize(store.db_path) > size         # the next ordinary write did
+    with store.ro() as c:
+        assert c.execute("SELECT COUNT(*) FROM t WHERE x<0").fetchone()[0] == 2
+    reader.close()
 
 
 class LockedChat(FakeChat):

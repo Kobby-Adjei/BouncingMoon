@@ -175,6 +175,7 @@ BUSY_SECONDS = 30          # how long one statement waits for another writer bef
 LOCK_TRIES = 4             # a patient writer's BEGINs in all (Store.patient), with LOCK_PAUSE, then twice it, between
 LOCK_PAUSE = 1.0
 LONG_TX = 5.0              # seconds: a write that keeps the lock longer is logged with the code that opened it
+WAL_LIMIT = 64 * 2**20     # bytes the WAL file is cut back to when a write starts it over after a checkpoint
 
 
 def is_locked(e: BaseException) -> bool:
@@ -277,11 +278,19 @@ class Store:
         finally:
             c.close()
 
-    def _connect(self) -> sqlite3.Connection:
+    def _connect(self, skippable: bool = False) -> sqlite3.Connection:
         c = sqlite3.connect(self.db_path, timeout=self.busy, isolation_level=None)
         c.row_factory = sqlite3.Row
         c.execute("PRAGMA journal_mode=WAL")
         c.execute(f"PRAGMA busy_timeout={int(self.busy * 1000)}")
+        c.execute(f"PRAGMA journal_size_limit={WAL_LIMIT}")
+        if skippable:
+            # A write that may be skipped when the database is busy (a last-seen time; a turn the next poll gives
+            # again) may also be lost in a power cut, which is the same: its commit doesn't wait for the disk, and it
+            # never runs the checkpoint, which the next ordinary write does. In WAL mode synchronous=NORMAL never
+            # corrupts; a crash of the process loses nothing, and the next ordinary commit's flush covers it.
+            c.execute("PRAGMA synchronous=NORMAL")
+            c.execute("PRAGMA wal_autocheckpoint=0")
         return c
 
     def news(self, *handles) -> None:
@@ -345,8 +354,9 @@ class Store:
     def tx(self, wait: Optional[float] = None):
         """Write transaction. BEGIN IMMEDIATE serialises writers, so a job can only
         ever be claimed once even with many nodes polling at the same moment. `wait`: seconds to wait for a busy
-        database instead of the usual BUSY_SECONDS, tried once, for a write that can be skipped (a last-seen time)."""
-        c = self._connect()
+        database instead of the usual BUSY_SECONDS, tried once, for a write that can be skipped (a last-seen time): it is
+        also one a power cut may lose, so its commit doesn't wait for the disk (_connect)."""
+        c = self._connect(skippable=wait is not None)
         if wait is not None:
             c.execute(f"PRAGMA busy_timeout={int(wait * 1000)}")
         self.local.depth = getattr(self.local, "depth", 0) + 1
