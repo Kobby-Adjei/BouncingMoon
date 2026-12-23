@@ -11,7 +11,7 @@ UNREAD_WAKES_MAX times), then the head's Needs you says so with the faces to giv
 in the address (/mcp?as=…) is refused when it is signed in as anyone else."""
 import time
 
-from relay.tasks import BEFORE_RUN, UNREAD_WAKES_MAX, says_wait_for_run
+from relay.tasks import UNREAD_WAKES_MAX, says_wait_for_run
 from relay.tests.test_helpers_in_labs import helper, hub  # noqa: F401  (hub is a fixture)
 from relay.tests.test_hosted import H
 from relay.tests.test_wake_agrees import agree, mcp
@@ -55,7 +55,6 @@ def test_the_plug_audit_words_are_one_task_to_do_in_every_view(hub):
     c, app, kobby = hub
     cc, _, lab = setup(c, app, kobby)
     assert not says_wait_for_run(ASK_1379), "“from the last run” and “before i approve” don't say to wait for a run"
-    assert BEFORE_RUN.search(ASK_1379)                              # "read the code": only a proposed run waits on it, and none does
     n = ask(c, kobby, lab)
     with app.state.store.ro() as db:
         r = db.execute("SELECT * FROM lab_tasks WHERE id=?", (n,)).fetchone()

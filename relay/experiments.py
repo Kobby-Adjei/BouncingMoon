@@ -560,9 +560,30 @@ def machine_of(r, seconds) -> Optional[dict]:
     return m
 
 
+RUN_WITH_FLOOR = 5            # minutes: below this a cloud run spends most of its time starting its machine
+
+
+def run_with(short: Optional[int], asked) -> Optional[int]:
+    """The minutes a run that asks for more cloud time than the notebook has left can start with instead, in one tap: what's
+    left, when that is at least 5 minutes and at least half of what it asked. Dec 23: a run asked for 60 with 58 left and
+    nothing could start it until its agent proposed it again with a lower cap. Far less than its ask (28 of 310), it would
+    most likely stop at the limit with nothing to show, so then only the raise is offered."""
+    if short is None or not asked:
+        return None
+    return short if short >= max(RUN_WITH_FLOOR, -(-int(asked) // 2)) else None
+
+
 def short_words(short: int, minutes, head: str) -> str:
+    fit = run_with(short, minutes)
+    if fit:
+        return (f"The notebook has {short} cloud minute{'' if short == 1 else 's'} left and this asks for {minutes}. "
+                f"It can run with {fit} minutes now, or with all {minutes} once {head} raises the limit.")
     return (f"The notebook has {short} cloud minute{'' if short == 1 else 's'} left and this asks for {minutes}: "
             f"it can't start until {head} raises the limit.")
+
+
+def plural_min(n: int) -> str:
+    return f"{n} minute{'' if n == 1 else 's'}"
 
 
 class ExperimentError(Exception):
@@ -611,6 +632,7 @@ class MachineIn(BaseModel):
 
 class ApproveIn(BaseModel):
     runner: Optional[str] = None
+    minutes: Optional[int] = Field(default=None, ge=1, le=100_000)   # a lower time limit than it asked for (never higher)
 
 
 class ClaimIn(BaseModel):
@@ -827,6 +849,8 @@ class Experiments:
                 c.execute("ALTER TABLE experiments ADD COLUMN pilot INTEGER NOT NULL DEFAULT 0")
             if "warnings" not in cols:                # what it will miss on its machine, said when proposed: packages, models
                 c.execute("ALTER TABLE experiments ADD COLUMN warnings TEXT")
+            if "asked_minutes" not in cols:           # what it asked for, when its approver lowered its time limit
+                c.execute("ALTER TABLE experiments ADD COLUMN asked_minutes INTEGER")
             from . import lineage
             lineage.setup(c)                          # where each run came from: versions, variants, builds-on, checks
         self._last_news: dict = {}
@@ -923,6 +947,7 @@ class Experiments:
              "cloud_by": r["cloud_by"] if "cloud_by" in r.keys() else None,
              "pilot": bool(r["pilot"]) if "pilot" in r.keys() else False,
              "warnings": json.loads(r["warnings"]) if "warnings" in r.keys() and r["warnings"] else [],
+             "asked_minutes": r["asked_minutes"] if "asked_minutes" in r.keys() else None,
              # a running run: seconds since its last output (or its start), so a run that went silent can say so
              "quiet": round(self.hub.now() - r["last_beat"]) if r["status"] == "running" and r["last_beat"] else None}
         if files:
@@ -1385,7 +1410,8 @@ class Experiments:
                        " A pilot: its numbers don't count toward any idea." if body.pilot else ""))
             short = self.cloud_short(c, lab, self.row(c, eid))
             if short is not None:                     # told now, not first when its approver taps Approve
-                text += " " + short_words(short, body.minutes, lab["head"]) + f" Ask for {short} or fewer to run sooner."
+                text += " " + short_words(short, body.minutes, lab["head"]) + ("" if run_with(short, body.minutes) else
+                                                                               f" Ask for {short} or fewer to run sooner.")
             # what it will miss on its machine: said now to its proposer and on the run, never a reason to refuse it
             in_cloud = CLOUD_RUNNER in pool and runner in (None, CLOUD_RUNNER)
             warns, said_warns = [], ""
@@ -1754,11 +1780,12 @@ class Experiments:
             raise ExperimentError(f"The lab spent its ${lab['budget']:.2f} limit, so this run couldn't call any model. Raise the limit first.")
 
     # ------------------------------------------------------------ deciding
-    def approve_press(self, me: dict, eid: str, runner: Optional[str]) -> dict:
+    def approve_press(self, me: dict, eid: str, runner: Optional[str], minutes: Optional[int] = None) -> dict:
         """A person's Approve. A run past waiting (another press, autopilot or its task approved it first, or it ended)
-        answers with what became of it, so its card clears instead of refusing the same press again."""
+        answers with what became of it, so its card clears instead of refusing the same press again. minutes: a lower
+        time limit than it asked for (Run with N min, when the notebook's cloud time left is less than its ask)."""
         try:
-            return self.approve(me, eid, runner)
+            return self.approve(me, eid, runner, minutes=minutes)
         except ExperimentError:
             with self.hub.store.ro() as c:
                 r = c.execute("SELECT * FROM experiments WHERE id=?", (eid,)).fetchone()
@@ -1775,8 +1802,12 @@ class Experiments:
         if talk is not None:
             talk.run_approved(c, self.row(c, eid), me["handle"], skip=answering)
 
-    def approve(self, me: dict, eid: str, runner: Optional[str], answering: Optional[int] = None) -> dict:
-        """answering: the question whose button this press is (show.choose): its own answer is the button's words."""
+    def approve(self, me: dict, eid: str, runner: Optional[str], answering: Optional[int] = None,
+                minutes: Optional[int] = None) -> dict:
+        """answering: the question whose button this press is (show.choose): its own answer is the button's words.
+        minutes: its approver lowers its time limit to this (never raises it: a longer run is a new proposal, which
+        its approver sees again); what it asked for is kept (asked_minutes) and said in the notebook's history. Every
+        check below then holds it to the lower limit, so a limit past the cloud time left is still refused."""
         if me["role"] != "human":
             raise ExperimentError("Only a person can approve an experiment.")
         hub = self.hub
@@ -1786,6 +1817,15 @@ class Experiments:
                 raise ExperimentError(f"No experiment {eid}.")
             if r["status"] != "proposed":
                 raise ExperimentError(f"This experiment is {r['status']}, not waiting for approval.")
+            if minutes is not None and minutes != r["minutes"]:
+                if minutes > (r["minutes"] or 0):
+                    raise ExperimentError(f"Approve can only lower a run's time limit: “{r['title']}” asks for {r['minutes']} "
+                                          "minutes. A longer run needs a new proposal.")
+                c.execute("UPDATE experiments SET minutes=?, asked_minutes=COALESCE(asked_minutes, ?), updated=? WHERE id=?",
+                          (int(minutes), r["minutes"], hub.now(), eid))   # rolled back with the rest if Approve is refused
+                hub.labs.event_in(c, r["thread"], "run", f"{me['handle']} set “{r['title']}” to stop at {plural_min(int(minutes))} "
+                                  f"(it asked for {r['minutes']}).", by=me["handle"], ref=eid)
+                r = self.row(c, eid)
             twin = twin_of(c, r)
             if twin:
                 raise ExperimentError(twin_words(twin, at_approve=True))
@@ -2491,7 +2531,7 @@ def mount(app, hub, ex: Experiments) -> None:
 
     @app.post("/experiments/{eid}/approve")
     def approve(eid: str, body: ApproveIn, me: dict = Depends(auth)):
-        return guard(ex.approve_press, me, eid, body.runner)
+        return guard(ex.approve_press, me, eid, body.runner, body.minutes)
 
     @app.post("/experiments/{eid}/again")
     def again(eid: str, me: dict = Depends(auth)):

@@ -107,8 +107,13 @@ READ_TOOLS = [
 ACT_TOOLS = [
     {"name": "approve_run", "title": "Approve a run",
      "description": "Approve a run that waits for this person's OK, as the Approve button does. Only the run's approver can. "
-                    "Say what the run does and what it costs before you approve it.",
-     "inputSchema": RUN_ARG},
+                    "Say what the run does and what it costs before you approve it. When the notebook has fewer cloud minutes "
+                    "left than the run asks for, `minutes` starts it with a lower time limit (Run with N min): never more than "
+                    "it asked for or than is left.",
+     "inputSchema": {"type": "object", "properties": {
+         "run": {"type": "string", "description": "The run's id, ex_…"},
+         "minutes": {"type": "integer", "minimum": 1, "description": "Optional: a lower time limit than the run asked for, in minutes"}},
+         "required": ["run"], "additionalProperties": False}},
     {"name": "decline_run", "title": "Decline a run",
      "description": "Decline a run that waits for this person's OK. It doesn't run; its agent is told.",
      "inputSchema": RUN_ARG},
@@ -597,8 +602,12 @@ def mount(app, hub) -> None:
 
     def tool_approve_run(me, args):
         eid = str(args.get("run") or "").strip()
-        x = press("POST", "/experiments/{eid}/approve", me, eid=eid, body=body(ApproveIn))
-        return said(x, f"Approved “{x.get('title', eid)}”. It runs next."), x
+        mins = args.get("minutes")
+        if mins is not None and (isinstance(mins, bool) or not isinstance(mins, int)):
+            raise Refused("minutes: a whole number of minutes.")
+        x = press("POST", "/experiments/{eid}/approve", me, eid=eid, body=body(ApproveIn, minutes=mins))
+        cut = f" with a {mins}-minute limit" if mins is not None and x.get("asked_minutes") and x.get("minutes") == mins else ""
+        return said(x, f"Approved “{x.get('title', eid)}”{cut}. It runs next."), x
 
     def tool_decline_run(me, args):
         eid = str(args.get("run") or "").strip()

@@ -233,7 +233,7 @@ TOOLS = [
             "files": {"type": "array", "description": "Documents you wrote: each {name, content}. Each becomes a file in the lab", "items": {"type": "object"}},
             "attach": {"type": "array", "description": "Files to add with it: ids of files in a lab of yours (m_…), or of bytes you uploaded to the hub", "items": {"type": "string"}},
             "then": {"type": "array", "description": "Up to 3 next tasks: {to, what, checks}", "items": {"type": "object"}},
-            "wait_for": {"type": "string", "description": "A run (ex_…) this task needs that hasn't ended: instead of checking it again "
+            "wait_for": {"type": "string", "description": "A run (ex_…) this task needs that is approved or running: instead of checking it again "
                          "and again, send only task and wait_for, then stop. Nothing is finished: the task waits for the run, and you're "
                          "woken with it when the run ends."},
             "raises": CHAIN.RAISES_SCHEMA,
@@ -1243,6 +1243,11 @@ def mount(app, hub) -> None:
                 x = c.execute("SELECT * FROM experiments WHERE id=? AND thread=?", (rid, lab["thread"])).fetchone()
                 if not x or hub.experiments.blind(c, {"handle": me}, x, task):
                     raise ToolError(f"{rid} isn't one of this lab's experiments.")
+                if x["status"] == "proposed":        # only a person's OK starts it: nothing to wait for (tasks.park)
+                    raise ToolError(f"{rid} hasn't run: it waits for a person's OK. Don't wait for it: finish task {task} with "
+                                    "what you have and say it needs this run.")
+                if x["status"] == "declined":
+                    raise ToolError(f"{rid} was declined, so it never ran and has no output to quote.")
                 if x["status"] not in ("done", "failed", "stopped", "timed_out"):
                     raise ToolError(f"{rid} hasn't finished yet ({x['status']}). Don't check it again: call finish_task with task "
                                     f"{task} and wait_for \"{rid}\", and you're woken with this task when the run ends.")
@@ -1316,6 +1321,9 @@ def mount(app, hub) -> None:
         if not ids:
             return ""
         which = f"task {ids[0]}" if len(ids) == 1 else "the task that needs it"
+        if x["status"] == "proposed":               # nothing but a person's OK ends that: a task can't wait for it (tasks.park)
+            return (f"\nIt hasn't started: it waits for a person's OK, so wait_for can't wait for it. If your work needs its "
+                    f"result, finish {which} with what you have and say it needs this run.")
         return (f"\nIt hasn't ended. If your work needs its result, don't check it again and again: call finish_task with {which} "
                 f"and wait_for \"{x['id']}\", then stop. The task waits, and you're woken with it when the run ends.")
 

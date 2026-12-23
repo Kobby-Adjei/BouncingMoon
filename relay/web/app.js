@@ -7149,7 +7149,7 @@ function limitFix(kind) {                    // a limit reached: its head raises
 // a refusal for a limit, wherever it shows (a toast, a sheet), carries the button that raises it
 function limitAct(text) {
   if (!NB || !isHead()) return null;
-  const kind = /spending limit|left of its \$|reached its limit|AI budget/i.test(text) ? "budget" : /minutes of cloud time/i.test(text) ? "cloud_limit" : null;
+  const kind = /spending limit|left of its \$|reached its limit|AI budget/i.test(text) ? "budget" : /minutes of cloud time|cloud minutes? left/i.test(text) ? "cloud_limit" : null;
   const f = kind && limitFix(kind);
   return f && f.label ? { label: f.label, run: f.run } : null;
 }
@@ -7158,20 +7158,29 @@ function limitAct(text) {
 const raiseRun = (lab, run, ap) => here(lab, press(async () => { const x = await api("POST", `/labs/${enc(lab)}/autopilot/raise`, { run, was: ap.was, to: ap.fix });
   loadNeeds(true); return x.started ? x.said : { text: x.said, grey: true }; }));      // the row's word is the hub's ("Raised, it runs")
 const approve = (lab, id) => here(lab, press(async () => { const x = await api("POST", `/experiments/${enc(id)}/approve`, {}); return x.said || "Approved: it runs next"; }));
+// a run that asks for more cloud minutes than are left, started with what's left: the hub lowers its time limit and keeps
+// what it asked for (relay/experiments.py run_with)
+const runWith = (lab, id, n) => here(lab, press(async () => { const x = await api("POST", `/experiments/${enc(id)}/approve`, { minutes: n }); loadNeeds(true);
+  return x.already ? { text: x.said, already: true } : `Approved with ${plural(n, "minute")}`; }));
+// the run's Run with N min, when the notebook's cloud time left is short of its ask but enough to be worth it
+const runWithOf = (id) => { const p = NB && NB.lab && (NB.lab.problems || []).find((q) => q.kind === "cloud_limit" && q.run === id && q.run_with);
+  return p && isHead() ? p : null; };
 async function reviewRun(lab, id, run, offer) {
   const from = lastHit && lastHit.el, title = run?.title || "this run";     // the row's button: the word goes back beside it
   const row = from && from.closest ? from.closest("#c-next .nrow") : null, was_ = row ? rowWas(row) : null;
   const cap = run?.models?.length ? money(Number(run.model_cap ?? 2)) : null;
   let got = null;                               // the hub's answer: already (declined or approved elsewhere first) says so in its words
-  const ok = await sheet({ title: `Approve ${title === "this run" ? title : `“${title}”`}?`, yes: "Approve run", busy: "Approving…", no: "Keep waiting",
+  const cut = offer ? null : runWithOf(id);     // more than the cloud time left: it runs with what's left, said before the tap
+  const ok = await sheet({ title: `Approve ${title === "this run" ? title : `“${title}”`}?`, yes: cut ? `Run with ${cut.run_with} min` : "Approve run", busy: "Approving…", no: "Keep waiting",
     body: [h("p", { text: offer ? `This sends the run to ${offer.name}.` : "This queues the run on the notebook's selected computer." }),
-      run?.minutes > 0 ? h("p", { text: `Time limit ${plural(run.minutes, "minute")}.` }) : null,
+      cut ? h("p", { text: `It asks for ${plural(cut.minutes, "minute")} and the notebook has ${plural(cut.left, "cloud minute")} left, so its time limit becomes ${plural(cut.run_with, "minute")}. To give it all ${cut.minutes}, raise the limit first.` })
+        : run?.minutes > 0 ? h("p", { text: `Time limit ${plural(run.minutes, "minute")}.` }) : null,
       h("p", { text: cap ? `Model calls can spend up to ${cap}. Computer charges are billed separately by the provider, if applicable.`
         : "There is no model-call budget on this run. The computer provider may charge for runtime." }),
       h("p", { class: "hint", text: "Keep waiting leaves this request open. Decline run in its menu dismisses it without running the code." })],
     run: async () => {
       if (LAB !== lab) throw new Error("That approval was for another notebook.");
-      got = await api("POST", `/experiments/${enc(id)}/approve`, offer ? { runner: offer.machine } : {});
+      got = await api("POST", `/experiments/${enc(id)}/approve`, offer ? { runner: offer.machine } : cut ? { minutes: cut.run_with } : {});
       loadNeeds(true);
       if (was_) await refresh(true);            // the row's place in Needs you says so next, once the hub has it
     } });
@@ -9342,7 +9351,11 @@ function nextSteps() {
         autoOffer() ? { label: AUTO_WORDS, k: "auto", run: approveAuto(id, run) } : null,
         ...(isHead() ? taken() : []).map((o) => ({ label: `Review run on ${o.name}`, k: "on-" + o.machine, run: here(id, () => reviewRun(id, run, info, o)) })),
         { label: "Decline run", k: "decline", run: here(id, press(async () => { await api("POST", `/experiments/${enc(run)}/decline`); loadNeeds(true); return { text: "Declined", grey: true }; })) }]; }
-    else if (p.kind === "budget" || p.kind === "cloud_limit") { if (NB.blocked && NB.blocked.limit === p.kind) continue; const f = limitFix(p.kind); out.push({ why: f.label ? p.text : `${p.text} ${f.text}`, label: f.label, run: f.run, k: p.kind }); }
+    else if (p.kind === "budget" || p.kind === "cloud_limit") { if (NB.blocked && NB.blocked.limit === p.kind) continue; const f = limitFix(p.kind);
+      // one run asks for a little more than is left: it starts with what's left in one tap, and the raise is in its menu
+      if (p.kind === "cloud_limit" && p.run && p.run_with && can && isHead()) out.push({ why: p.text, label: `Run with ${p.run_with} min`, run: runWith(id, p.run, p.run_with), k: p.kind, at: p.run,
+        alt: f.label ? [{ label: f.label, k: "raise", run: f.run }] : null });
+      else out.push({ why: f.label ? p.text : `${p.text} ${f.text}`, label: f.label, run: f.run, k: p.kind }); }
     else if (p.kind === "stuck") { const task = p.task, c = NB.cells.find((k) => k.id === `t${task}`), card = c && c.narration && c.narration.stuck;
       const x = c && card ? stuckRow(c, card) : null, n = stuckBy.get("net") ? stuckBy.get("net").length : 0;
       if (p.cause === "net" && n > 1 && isHead() && lab.runtime && lab.runtime.cloud) {       // one cause, one button for all of them: the hub reads which tasks at the tap
