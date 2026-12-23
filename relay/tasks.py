@@ -1114,6 +1114,9 @@ class Tasks:
                 x = c.execute("SELECT id, title, status, proposed_by FROM experiments WHERE id=?", (r["run"],)).fetchone()
                 ctx["run"] = {"id": x["id"], "title": x["title"], "status": x["status"], "by": x["proposed_by"]} if x else {"id": r["run"]}
             ctx["rules"] = json.loads(lab["rules"])
+            from .labs import RUN_RULES_SAY, run_rules_of
+            if run_rules_of(lab):                         # what every run must keep: answered, in order, when it proposes one
+                ctx["run_rules"] = {"say": RUN_RULES_SAY, "rules": run_rules_of(lab)}
             if "hypothesis" in r.keys() and r["hypothesis"] and c.execute(
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name='prior_work'").fetchone():
                 # what the literature already says about this idea, so the work builds on it: pointers, not the papers

@@ -573,6 +573,30 @@ a.cmwhere { text-decoration: none; } a.cmwhere:hover { color: var(--ink); text-d
 
 /* the title cell and the forms that add a cell */
 .title h1 { font: 400 32px/1.2 var(--serif); overflow-wrap: anywhere; }
+/* the question, with the head's ⋯ on its right; under it, the rules every run must keep (numbered, ruled rows) */
+.title .qline { display: flex; align-items: flex-start; gap: 12px; }
+.title .qline h1 { flex: 1 1 auto; min-width: 0; margin: 0; }
+.title .qmore { flex: none; margin-top: 6px; }
+.runrules { margin: 18px 0 0; max-width: 1000px; }     /* lines up with the cells under it */
+.title p.rlabel { margin: 0; font-size: 13.5px; line-height: 1.4; color: var(--ink2); }
+.rrules { margin: 8px 0 0; padding: 0; list-style: none; border-top: 1px solid var(--line2); }
+.rrules li { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--line2); font-size: 15px; line-height: 1.45; }
+.rrules .n, .rrfields .n { color: var(--ink2); font-variant-numeric: tabular-nums; }
+.rrfields { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+.rrfields li { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 8px; align-items: center; }
+/* a run's answer to each rule, in its review: Keeps (green), Breaks (red, its row tinted), Didn't say (grey), always with the word */
+.rcheck { border: 1px solid var(--line); border-radius: 6px; margin: 0 0 4px; }
+.rcheck .rans { display: grid; grid-template-columns: 108px minmax(0, 1fr); gap: 12px; padding: 9px 12px; align-items: baseline; }
+.rcheck .rans + .rans { border-top: 1px solid var(--line2); }
+.rcheck .rans.broke { background: var(--red-soft); }
+.rcheck .rst { display: inline-flex; align-items: baseline; gap: 6px; font-size: 13.5px; white-space: nowrap; }
+.rcheck .rst .smk { margin-top: 0; align-self: center; }
+.rcheck .rtext { font-size: 15px; line-height: 1.45; }
+.rcheck .rsay { display: block; margin-top: 2px; font-size: 13.5px; color: var(--ink2); }
+.ntext .nlead .rmk { display: inline-flex; vertical-align: -2px; margin-right: 6px; }
+.ntext .rmk svg.i { width: 13px; height: 13px; }
+.offgoal { display: inline-flex; align-items: center; gap: 6px; }
+.offgoal .smk { margin-top: 0; }
 /* under the question: the four checks its idea must pass, each its own mark in a circle, and the step the notebook is on */
 .idealine { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 10px 0 0; }
 .passes { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; text-align: left; padding: 3px 8px 3px 0; border: 0; border-radius: 4px; background: none; color: var(--ink2); }

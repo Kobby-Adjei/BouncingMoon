@@ -3434,7 +3434,28 @@ const conflictOf = (x) => x && x.status === 409 && x.data && x.data.detail && ty
 function titleCell() {
   const lab = NB.lab;
   if (ui.editing) return ui.editing;
-  return cell("title", { cls: "title" }, h("h1", { text: lab.question || lab.name }), notebookStanding(), firstNotebookGuide(), ideaLine());
+  // the head's ⋯ on the question: edit it, and the rules every run must keep (relay/labs.py run_rules)
+  const more = isHead() ? h("button", { class: "x qmore", type: "button", "data-k": "question-more", "aria-haspopup": "menu", "aria-expanded": "false", title: "Edit question and rules", "aria-label": "Edit question and rules",
+    onclick: (e) => menu(e.currentTarget, [{ label: "Edit question", run: editTitle }, { label: "Rules for every run…", run: runRulesSheet }]) }, IC.more()) : null;
+  return cell("title", { cls: "title" }, h("div", { class: "qline" }, h("h1", { text: lab.question || lab.name }), more), runRulesList(lab), notebookStanding(), firstNotebookGuide(), ideaLine());
+}
+// the rules every run must keep, under the question, only when the head pinned some. A run an agent proposes answers each;
+// one that breaks one, or doesn't say, is off-goal: it waits for the head's review (relay/experiments.py off_goal)
+function runRulesList(lab) {
+  const rules = lab.run_rules || [];
+  if (!rules.length) return null;
+  return h("div", { class: "runrules", "data-k": "run-rules" }, h("p", { class: "rlabel", text: "Every run must keep these" }),
+    h("ol", { class: "rrules" }, ...rules.map((r, i) => h("li", null, h("span", { class: "n", text: String(i + 1) }), h("span", { text: r })))));
+}
+function runRulesSheet() {
+  if (!NB || !isHead()) return;
+  const now = NB.lab.run_rules || [];
+  const fields = [0, 1, 2].map((i) => { const f = h("input", { class: "field", maxlength: "160", "data-k": `run-rule-${i}`, "aria-label": `Rule ${i + 1}`,
+    placeholder: i === 0 ? "For example: No training steps on the plug" : i === 1 ? "For example: Beats the untouched model" : "" }); f.value = now[i] || ""; return f; });
+  return sheet({ title: "Rules for every run", yes: "Save", wide: true, body: [
+    h("p", { class: "hint", style: "margin-top:0", text: "Up to 3. Every run an agent proposes says whether it keeps each one, and why. A run that breaks one, or doesn't say, waits for your review: it never starts in one tap or on autopilot." }),
+    h("ol", { class: "rrfields" }, ...fields.map((f, i) => h("li", null, h("span", { class: "n", text: String(i + 1) }), f)))],
+    run: async () => { await api("PUT", `/labs/${enc(LAB)}`, { run_rules: fields.map((f) => f.value.trim()).filter(Boolean) }); return "Saved"; } });
 }
 const seenNotebookGuide = new Set();
 function firstNotebookGuide() {
@@ -4510,6 +4531,11 @@ function needWords(c, held) {
 }
 // who gave a task, when it isn't the hub or the agent itself: the task's words are theirs
 const giverOf = (c) => c.kind === "task" && c.giver && c.giver !== c.by && c.giver !== "relay" && !c.chore ? c.giver : null;
+// a run that breaks one of the notebook's rules for every run, or doesn't say: marked beside its title wherever it and its
+// results show, red with its words (relay/experiments.py off_goal); each rule's answer on hover
+const offGoalMark = (c) => !c || !c.off_goal ? null : h("span", { class: "no offgoal", "data-k": "off-goal-" + c.id,
+  title: (c.rules || []).map((a, i) => `${i + 1}. ${a.rule}: ${a.keeps === true ? "keeps" : a.keeps === false ? "breaks" : "doesn't say"}${a.why ? ` (${a.why})` : ""}`).join("\n") || null },
+  h("span", { class: "smk", "aria-hidden": "true" }, IC.x()), h("b", { text: `Off-goal: ${c.off_goal}` }));
 function sayBlock(c, side, held) {
   const n = c.narration, st = c.status === "stopped" ? "stopped" : n.state;
   let [word, out] = [STATE_SAY[st], n.outcome || ""];
@@ -4525,7 +4551,7 @@ function sayBlock(c, side, held) {
   const answerer = asker ? [avatar(c.by, avCls), side ? h("b", { class: "sayby", text: nm(c.by) }) : h("span", { class: "vh", text: nm(c.by) + ": " })] : [];
   return h("div", { class: `say ${side ? "other" : "lead"}${asker ? " handed" : ""}` },
     h("p", { class: "sayline" }, avatar(asker || c.by, asker ? "sm" : avCls), side ? h("b", { class: "sayby", text: asker ? nmYou(asker) : nm(c.by) }) : h("span", { class: "vh", text: (asker ? nmYou(asker) : nm(c.by)) + ": " }),
-      h("span", { class: "intent" }, ...tidy(c.helpers && c.helpers.length ? chasing(c) : n.intent || ""))),
+      h("span", { class: "intent" }, ...tidy(c.helpers && c.helpers.length ? chasing(c) : n.intent || "")), offGoalMark(c)),
     st === "work" && !out ? h("p", { class: "outcome s-work keepline" }, ...answerer, h("span", { class: "keepon", text: `${nm(c.by)} is working on it · ${KEEP_GOING}` })) : null,
     out || shown ? h("p", { class: "outcome s-" + st + (/^Held:/.test(out) ? " held" : "") },     // held while stopped: grey
       ...answerer, st !== "ok" && st !== "plain" ? sayMark(st) : null,
@@ -5497,7 +5523,9 @@ function experimentCell(c, n) {
   if (c.imported) return null;                 // a rerun of imported work: drawn inside its imported cell
   const lab = NB.lab, waiting = c.status === "proposed", going = c.status === "approved" || c.status === "running";
   const mine = isPerson() && (isHead() || c.runner && AGENTS[c.runner] && AGENTS[c.runner].person === ME.handle);
-  const run = waiting && mine ? runBtn("Approve and run", press(() => api("POST", `/experiments/${enc(c.id)}/approve`, {})), "go", "run-" + c.id)
+  const review = () => reviewRun(LAB, c.id, c);     // off-goal: its review, never one tap (relay/experiments.py off_goal)
+  const run = waiting && mine && c.off_goal ? runBtn("Review", review, "go", "run-" + c.id)
+    : waiting && mine ? runBtn("Approve and run", press(() => api("POST", `/experiments/${enc(c.id)}/approve`, {})), "go", "run-" + c.id)
     : going && isPerson() && !c.stop_requested ? runBtn("Stop it", press(async () => { (ui.stopping = ui.stopping || new Set()).add(c.id); draw(); await api("POST", `/experiments/${enc(c.id)}/stop`); return "Stopping"; }), "stop", "run-" + c.id) : null;
   const mark = c.status === "done" ? tick(c.seconds) : c.status === "approved" ? queued() : going ? star(c.seconds) : waiting ? gmark("need", "need", "waits for your OK") : cross(c.status.replace("_", " "));
   const head = [fromLine(c),
@@ -5507,12 +5535,13 @@ function experimentCell(c, n) {
     c.held ? h("span", { class: "need", "data-k": "held-" + c.id, text: `Autopilot left this for you: ${c.held}` }) : null,
     ...(c.warnings || []).map((w, i) => h("span", { class: "warn", "data-k": `run-warn-${i}-${c.id}`, text: w })),     // it will miss a package or a model
     h("span", { text: `up to ${c.minutes} min` }), h("span", { class: c.network || hfRun(c) ? "warn" : "", text: c.network ? "needs the internet" : c.models ? "reaches only the hub" : hfRun(c) ? hfRun(c) : "no internet" }), lamRun(c) ? lamAsk(c) : c.gpu ? h("span", { text: "needs a GPU" }) : null,
-    mine ? h("button", { class: "btn small primary", type: "button", "data-k": "approve-" + c.id, onclick: press(async () => { const x = await api("POST", `/experiments/${enc(c.id)}/approve`, {}); return x.said || "Approved"; }) }, approveWords(c, "Approve and run")) : null,
-    mine && isHead() && taken().length ? h("button", { class: "link", type: "button", "data-k": "approve-on-" + c.id, "aria-haspopup": "menu", "aria-expanded": "false",
+    mine && c.off_goal ? h("button", { class: "btn small primary", type: "button", "data-k": "approve-" + c.id, onclick: review }, "Review") : null,
+    mine && !c.off_goal ? h("button", { class: "btn small primary", type: "button", "data-k": "approve-" + c.id, onclick: press(async () => { const x = await api("POST", `/experiments/${enc(c.id)}/approve`, {}); return x.said || "Approved"; }) }, approveWords(c, "Approve and run")) : null,
+    mine && isHead() && taken().length && !c.off_goal ? h("button", { class: "link", type: "button", "data-k": "approve-on-" + c.id, "aria-haspopup": "menu", "aria-expanded": "false",
       title: "Approve it, and run it on compute someone in this notebook offered (their account pays)",
       onclick: (e) => menu(e.currentTarget, [{ head: "Approve and run on" }, ...taken().map((o) => ({ label: o.name, about: `${nm(o.by)}'s account`,
         run: press(async () => { await api("POST", `/experiments/${enc(c.id)}/approve`, { runner: o.machine }); return `Approved: it runs on ${o.name}`; }) }))]) }, "Run it elsewhere") : null,
-    mine && autoOffer() ? h("button", { class: "link", type: "button", "data-k": "approve-auto-" + c.id, title: "Approve this run, and let agents start the runs they propose from now on, inside the caps",
+    mine && autoOffer() && !c.off_goal ? h("button", { class: "link", type: "button", "data-k": "approve-auto-" + c.id, title: "Approve this run, and let agents start the runs they propose from now on, inside the caps",
       onclick: approveAuto(LAB, c.id) }, AUTO_WORDS) : null,
     mine ? h("button", { class: "link", type: "button", "data-k": "decline-" + c.id, onclick: press(() => api("POST", `/experiments/${enc(c.id)}/decline`)) }, "Decline") : null) : null;
   // a run that calls AI models: before the OK, whose keys and how much; after, what its calls cost
@@ -5525,17 +5554,18 @@ function experimentCell(c, n) {
   const draftFor = NB.cells.find((d) => d.kind === "draft" && d.run && d.run.id === c.id);
   const lockNote = draftFor && waiting ? h("div", { class: "checks", "data-lift": "" }, h("span", { class: "need", text: "It tests no idea yet: lock the drafted test and it runs with it, so its numbers count." }),
     h("button", { class: "link", type: "button", "data-k": "goto-draft-" + c.id, onclick: () => jump(draftFor.id) }, "See the drafted test")) : null;
+  const offMark = narrates(c) ? null : offGoalMark(c);     // a narrated cell says it on its first line (sayBlock)
   if (["done", "failed", "timed_out", "stopped"].includes(c.status)) {      // ended: its result, the code and printout a press away
     const failed = c.status === "failed" || (c.status === "done" && c.exit_code != null && c.exit_code !== 0);
     const word = c.status === "timed_out" ? (c.minutes ? `Stopped at its ${c.minutes}-minute limit` : "Stopped at its time limit") : c.status === "stopped" ? "Stopped" : "Ended";
     const more = c.status === "timed_out" && isPerson() && NB.me.member && c.minutes < 60
       ? h("div", { class: "checks", "data-lift": "" }, h("button", { class: "btn small", type: "button", "data-k": "more-minutes-" + c.id, "aria-haspopup": "menu", onclick: (ev) => moreMinutes(c, ev.currentTarget) }, "Run again with more minutes")) : null;
-    return cell(c.id, { run, n, mark }, (c.pilot || c.explore) && !draftFor ? h("div", { class: "checks" }, pilotMark(c)) : null, keys,
+    return cell(c.id, { run, n, mark }, offMark || ((c.pilot || c.explore) && !draftFor) ? h("div", { class: "checks" }, offMark, draftFor ? null : pilotMark(c)) : null, keys,
       ...runResult(c, { out: o.rest, err: c.error, code: c.code, ok: c.status === "done" && !failed, word, failed }), more);
   }
   return cell(c.id, { run, n, mark },
     first ? h("div", { class: "box by" }, h("pre", null, ...head.filter(Boolean)), byline(c.by)) : null,
-    (c.pilot || c.explore) && !draftFor ? h("div", { class: "checks" }, pilotMark(c)) : null, lockNote,
+    offMark || ((c.pilot || c.explore) && !draftFor) ? h("div", { class: "checks" }, offMark, draftFor ? null : pilotMark(c)) : null, lockNote,
     first ? resultsBox(o.res, c.id) : null, keys, facts, lam ? lam.line : null,
     ...headLine(o.head, c.id) || [],
     ...codeBox(c.code, first ? undefined : c.by, c.id, first ? null : head, first ? 6 : 40),
@@ -6141,7 +6171,8 @@ function versionLine(c, base) {
     const mine = isPerson() && (isHead() || v.runner && AGENTS[v.runner] && AGENTS[v.runner].person === ME.handle);
     const word = v.status === "proposed" ? (mine ? "waiting for your approval" : `waiting for ${v.runner && AGENTS[v.runner] ? AGENTS[v.runner].person : NB.lab.head}'s approval`) : NOT_RUN[v.status] || "not run";
     return h("span", { class: "vwait" }, h("span", { class: v.status === "proposed" ? "need" : "", text: `v${v.version} ${word}` }),
-      v.status === "proposed" && mine ? [" · ", h("button", { class: "link", type: "button", "data-k": `vgo-${v.id}`, onclick: press(async () => { await api("POST", `/experiments/${enc(v.id)}/approve`, {}); return "Approved: it runs next"; }) }, "Approve and run"),
+      v.status === "proposed" && mine ? [" · ", v.off_goal ? h("button", { class: "link", type: "button", "data-k": `vgo-${v.id}`, onclick: () => reviewRun(LAB, v.id, v) }, "Review")
+        : h("button", { class: "link", type: "button", "data-k": `vgo-${v.id}`, onclick: press(async () => { await api("POST", `/experiments/${enc(v.id)}/approve`, {}); return "Approved: it runs next"; }) }, "Approve and run"),
         " · ", h("button", { class: "link", type: "button", "data-k": `vno-${v.id}`, onclick: press(() => api("POST", `/experiments/${enc(v.id)}/decline`)) }, "Decline")] : null,
       v !== c ? [" · ", h("button", { class: "link", type: "button", "data-k": `vsee-${v.id}`, onclick: pick(v) }, "See its code")] : null);
   });
@@ -7165,22 +7196,36 @@ const runWith = (lab, id, n) => here(lab, press(async () => { const x = await ap
 // the run's Run with N min, when the notebook's cloud time left is short of its ask but enough to be worth it
 const runWithOf = (id) => { const p = NB && NB.lab && (NB.lab.problems || []).find((q) => q.kind === "cloud_limit" && q.run === id && q.run_with);
   return p && isHead() ? p : null; };
+// a run's answer to each of the notebook's rules for every run: Keeps (green), Breaks (red) or Didn't say (grey), each with
+// its word, the rule, and the agent's why under it (relay/experiments.py answers_of)
+function ruleCheck(run) {
+  if (!run || !(run.rules || []).length) return null;
+  return h("div", { class: "rcheck", "data-k": "rule-check" }, ...run.rules.map((a, i) => {
+    const [cls, mk, word] = a.keeps === true ? ["ok", IC.check(), "Keeps"] : a.keeps === false ? ["no", IC.x(), "Breaks"] : ["dim", "?", "Didn't say"];
+    return h("div", { class: "rans" + (a.keeps === false ? " broke" : ""), "data-k": `rule-${i + 1}` },
+      h("span", { class: "rst " + cls }, h("span", { class: "smk", "aria-hidden": "true" }, mk), h("b", { text: word })),
+      h("span", { class: "rtext" }, h("span", { text: `${i + 1} · ${a.rule}` }),
+        a.why ? h("span", { class: "rsay", text: a.keeps === false ? `${nm(run.by)}: ${a.why}` : a.why }) : null));
+  }));
+}
 async function reviewRun(lab, id, run, offer) {
   const from = lastHit && lastHit.el, title = run?.title || "this run";     // the row's button: the word goes back beside it
   const row = from && from.closest ? from.closest("#c-next .nrow") : null, was_ = row ? rowWas(row) : null;
   const cap = run?.models?.length ? money(Number(run.model_cap ?? 2)) : null;
   let got = null;                               // the hub's answer: already (declined or approved elsewhere first) says so in its words
   const cut = offer ? null : runWithOf(id);     // more than the cloud time left: it runs with what's left, said before the tap
-  const ok = await sheet({ title: `Approve ${title === "this run" ? title : `“${title}”`}?`, yes: cut ? `Run with ${cut.run_with} min` : "Approve run", busy: "Approving…", no: "Keep waiting",
-    body: [h("p", { text: offer ? `This sends the run to ${offer.name}.` : "This queues the run on the notebook's selected computer." }),
+  const off = run?.off_goal || null;            // it breaks a rule for every run, or doesn't say: approved only anyway
+  const ok = await sheet({ title: `Approve ${title === "this run" ? title : `“${title}”`}?`, yes: off ? (cut ? `Run with ${cut.run_with} min anyway` : "Approve anyway") : cut ? `Run with ${cut.run_with} min` : "Approve run", busy: "Approving…", no: "Keep waiting",
+    body: [ruleCheck(run), h("p", { text: offer ? `This sends the run to ${offer.name}.` : "This queues the run on the notebook's selected computer." }),
       cut ? h("p", { text: `It asks for ${plural(cut.minutes, "minute")} and the notebook has ${plural(cut.left, "cloud minute")} left, so its time limit becomes ${plural(cut.run_with, "minute")}. To give it all ${cut.minutes}, raise the limit first.` })
         : run?.minutes > 0 ? h("p", { text: `Time limit ${plural(run.minutes, "minute")}.` }) : null,
       h("p", { text: cap ? `Model calls can spend up to ${cap}. Computer charges are billed separately by the provider, if applicable.`
         : "There is no model-call budget on this run. The computer provider may charge for runtime." }),
+      off ? h("p", { class: "hint", "data-k": "off-goal-hint", text: `The run and its results are marked off-goal: ${off} wherever they show.` }) : null,
       h("p", { class: "hint", text: "Keep waiting leaves this request open. Decline run in its menu dismisses it without running the code." })],
     run: async () => {
       if (LAB !== lab) throw new Error("That approval was for another notebook.");
-      got = await api("POST", `/experiments/${enc(id)}/approve`, offer ? { runner: offer.machine } : cut ? { minutes: cut.run_with } : {});
+      got = await api("POST", `/experiments/${enc(id)}/approve`, { ...(offer ? { runner: offer.machine } : cut ? { minutes: cut.run_with } : {}), ...(off ? { anyway: true } : {}) });
       loadNeeds(true);
       if (was_) await refresh(true);            // the row's place in Needs you says so next, once the hub has it
     } });
@@ -9344,16 +9389,20 @@ function nextSteps() {
       const yours = p.text.replace(`for ${ME.handle}'s OK`, "for your OK");      // the agent's question, then the run it asks about
       // on autopilot, past one of its limits: the row names the limit, and its one button raises it just enough and starts the run
       const ap = p.ap && p.by === ME.handle && isHead() ? p.ap : null;
-      add(folded.has(run) ? `${asksOf(run)} ${yours}` : yours, ap ? ap.label : p.by === ME.handle ? approveWords(info, "Review run") : "Go to it",
+      // off-goal (it breaks a rule for every run, or doesn't say): Review, never one tap; the rule it breaks under its title
+      const off = p.off_goal ? (p.by === ME.handle && info && info.title ? `Approve “${short(info.title, 80)}”?` : yours) : null, n_ = (info && info.rules || []).length;
+      add(off ? (folded.has(run) ? `${asksOf(run)} ${off}` : off) : folded.has(run) ? `${asksOf(run)} ${yours}` : yours,
+        ap ? ap.label : p.by === ME.handle ? (off ? "Review" : approveWords(info, "Review run")) : "Go to it",
         ap ? raiseRun(id, run, ap) : p.by === ME.handle ? here(id, () => reviewRun(id, run, info)) : () => jump(run), ap ? "raise" : "approve"); out[out.length - 1].uid = "r" + run;
-      Object.assign(out[out.length - 1], { at: run, runApproval: p.by === ME.handle && !ap, counts: countsLine(info), done: ap ? null : "Approved, queued to run", ...(folded.has(run) ? { full: `${asksOf(run, true)} ${yours}`, asks: folded.get(run).ask } : {}) });
+      Object.assign(out[out.length - 1], { at: run, runApproval: p.by === ME.handle && !ap, counts: countsLine(info), done: ap ? null : "Approved, queued to run", ...(folded.has(run) ? { full: `${asksOf(run, true)} ${off || yours}`, asks: folded.get(run).ask } : {}),
+        ...(off ? { sub: p.rule_line || `Off-goal: ${p.off_goal}`, rule: "no" } : n_ && !info.off_goal ? { sub: n_ === 1 ? "Keeps its rule" : `Keeps all ${n_} rules`, rule: "ok" } : {}) });
       if (p.by === ME.handle && can) out[out.length - 1].alt = [ap ? { label: approveWords(info, "Approve this run only"), k: "review", run: here(id, () => reviewRun(id, run, info)) } : null,
-        autoOffer() ? { label: AUTO_WORDS, k: "auto", run: approveAuto(id, run) } : null,
+        autoOffer() && !off ? { label: AUTO_WORDS, k: "auto", run: approveAuto(id, run) } : null,
         ...(isHead() ? taken() : []).map((o) => ({ label: `Review run on ${o.name}`, k: "on-" + o.machine, run: here(id, () => reviewRun(id, run, info, o)) })),
         { label: "Decline run", k: "decline", run: here(id, press(async () => { await api("POST", `/experiments/${enc(run)}/decline`); loadNeeds(true); return { text: "Declined", grey: true }; })) }]; }
     else if (p.kind === "budget" || p.kind === "cloud_limit") { if (NB.blocked && NB.blocked.limit === p.kind) continue; const f = limitFix(p.kind);
       // one run asks for a little more than is left: it starts with what's left in one tap, and the raise is in its menu
-      if (p.kind === "cloud_limit" && p.run && p.run_with && can && isHead()) out.push({ why: p.text, label: `Run with ${p.run_with} min`, run: runWith(id, p.run, p.run_with), k: p.kind, at: p.run,
+      if (p.kind === "cloud_limit" && p.run && p.run_with && can && isHead() && !p.off_goal) out.push({ why: p.text, label: `Run with ${p.run_with} min`, run: runWith(id, p.run, p.run_with), k: p.kind, at: p.run,
         alt: f.label ? [{ label: f.label, k: "raise", run: f.run }] : null });
       else out.push({ why: f.label ? p.text : `${p.text} ${f.text}`, label: f.label, run: f.run, k: p.kind }); }
     else if (p.kind === "stuck") { const task = p.task, c = NB.cells.find((k) => k.id === `t${task}`), card = c && c.narration && c.narration.stuck;
@@ -9509,8 +9558,10 @@ function needsBar(pick) {
   const seenK = new Set();
   const row = (x, i) => {
     const said = plainRefs(x.why), q = /^(.{1,60}?) asks: (.+)$/.exec(said);
+    // a run's rules for every run: its mark leads its title, red ✕ off-goal or green ✓ keeps them all, with the words under it
+    const ruleMk = x.rule && !x.mark ? h("span", { class: "ic rmk " + x.rule, role: "img", title: x.rule === "no" ? "Off-goal" : "Keeps every rule", "aria-label": x.rule === "no" ? "Off-goal" : "Keeps every rule" }, x.rule === "no" ? IC.x() : IC.check()) : null;
     const words = [x.mark && !q ? h("span", { class: "ic no", role: "img", title: "Stuck", "aria-label": "Stuck" }, IC.x()) : null,
-      q ? h("span", null, ...names(q[1], true), " asks: ", h("b", { class: "nq", text: q[2] })) : x.sub ? h("b", { class: "nlead" }, ...names(said, true)) : h("span", null, ...names(said, true)),
+      q ? h("span", null, ...names(q[1], true), " asks: ", h("b", { class: "nq", text: q[2] })) : x.sub ? h("b", { class: "nlead" }, ruleMk, ...names(said, true)) : h("span", null, ...names(said, true)),
       x.sub ? h("span", { class: "nsub", text: x.sub }) : null,
       x.counts ? h("span", { class: "nsub", "data-k": `counts-${x.uid || x.at || i}`, text: x.counts }) : null];
     const m = x.main, icon = m && m.icon;
@@ -11505,6 +11556,7 @@ function fileMenu() {
     { label: "Open…", about: n ? String(n) : "", need: !!n, title: n ? `${plural(n, "decision")} across your notebooks` : null, run: openSheet },
     { label: "Reports…", cmd: "Reports: every notebook's", run: () => reportsSheet(NB ? LAB : null) },
     head ? { label: "Rename", cmd: "Rename, or edit the question", run: editTitle } : null,
+    head ? { label: "Rules for every run…", about: NB.lab.run_rules && NB.lab.run_rules.length ? String(NB.lab.run_rules.length) : "", cmd: "Rules for every run: what each run must keep", run: runRulesSheet } : null,
     member ? { label: "Start a subnotebook…", title: "Continue one finding in a clean subnotebook without copying cells or runs.", run: () => startSubnotebookSheet(null) } : null,
     NB && (NB.lab.subnotebooks || []).length ? { label: "Subnotebooks", about: String(NB.lab.subnotebooks.length),
       sub: () => NB.lab.subnotebooks.map((s) => ({ label: short(s.question || s.name, 46), about: s.status, run: () => go(`n/${enc(s.id)}`) })) } : null,

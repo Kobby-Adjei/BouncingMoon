@@ -68,6 +68,7 @@ INSTRUCTIONS = (
 from . import show as SHOW
 from . import chain as CHAIN                   # the question chain (chain.py)
 from . import narrate as NARRATE              # each step's intent and outcome line (narrate.py)
+from .experiments import RULES_DESCRIPTION    # a run's answer to each of the notebook's rules for every run
 from .papers import OUTSIDE_TOOLS, outside_refusal
 from .research import NAMES as RESEARCH_NAMES   # read_arxiv_source … search_data, fetch_model: one handler for all of them
 from .hosted import RESULT_WORDS, STUCK_WORDS   # how a result is written for the person (labs.WRITING, in short); when stuck
@@ -386,6 +387,9 @@ TOOLS = [
             "builds_on": {"type": "array", "items": {"type": "string"}, "maxItems": 5,
                           "description": "Runs this one builds on (ex_… or code_run:N), when you didn't open them in this task: the notebook "
                                          "shows where each run came from. A run you opened in this task with experiment_status is recorded by itself."},
+            "rules": {"type": "array", "maxItems": 3, "description": RULES_DESCRIPTION,
+                      "items": {"type": "object", "properties": {"keeps": {"type": "boolean"}, "why": {"type": "string", "maxLength": 240}},
+                                "required": ["keeps"], "additionalProperties": False}},
             "say": {"type": "string", "description": NARRATE.SAY_DESCRIPTION}},
             "required": ["task", "code"], "additionalProperties": False},
     },
@@ -477,6 +481,9 @@ TOOLS = [
                                          "shows where each run came from. A run you opened in this task with experiment_status is recorded by itself."},
             "network": {"type": "boolean", "description": "It needs the internet: to download public files too big for fetch_dataset (over 50 MB) or from a site it can't reach. Say what it downloads in `why`. Its person approves it (or already let it download, from the stuck task). Not for a Hugging Face model: fetch_model brings it in once and the run loads it from data/models/ with no internet, so it starts without waiting for anyone."},
             "pilot": {"type": "boolean", "description": "A pilot: it checks that the code and the data work; its numbers count toward no idea. Leave out for a run that answers the question: it must test an idea with a locked test (task, or the hub drafts one for the person to lock with the run)."},
+            "rules": {"type": "array", "maxItems": 3, "description": RULES_DESCRIPTION,
+                      "items": {"type": "object", "properties": {"keeps": {"type": "boolean"}, "why": {"type": "string", "maxLength": 240}},
+                                "required": ["keeps"], "additionalProperties": False}},
             "say": {"type": "string", "description": NARRATE.SAY_DESCRIPTION}},
             "required": ["lab", "title", "code"], "additionalProperties": False},
     },
@@ -1104,6 +1111,10 @@ def mount(app, hub) -> None:
             raise ToolError("code: the Python to run.")
         with store.ro() as c:
             lab = c.execute("SELECT * FROM labs WHERE id=?", (t["lab"],)).fetchone()
+        from .experiments import code_refusal
+        off = code_refusal(lab, args.get("rules"))   # it breaks one of the notebook's rules for every run, or doesn't say
+        if off:
+            raise ToolError(off)
         if t["status"] == "waiting":                # work has started: from now its hypothesis's test can't be declared after the fact
             try:
                 hub.tasks.start(me, t["id"])
@@ -1204,7 +1215,9 @@ def mount(app, hub) -> None:
 
     def tool_run_experiment(me, args):
         try:
-            body = ExperimentIn(**{k: v for k, v in args.items() if k in ExperimentIn.model_fields and k not in ("replaces", "from_run")})   # versions and variants: the app's; an agent says builds_on
+            from .experiments import rules_in
+            body = ExperimentIn(**{k: v for k, v in args.items() if k in ExperimentIn.model_fields and k not in ("replaces", "from_run", "rules")},
+                                rules=rules_in(args.get("rules")))   # versions and variants: the app's; an agent says builds_on
             x = hub.experiments.propose(me, body)
         except ExperimentError as e:
             raise ToolError(str(e))
@@ -1219,7 +1232,7 @@ def mount(app, hub) -> None:
                    " It tests no idea, so the hub drafted one from its METRIC lines: the person locks the idea and approves the run "
                    "with one press, and then its numbers count." if x.get("idea_draft") else
                    " A pilot: its numbers count toward no idea." if x.get("pilot") else "")
-                + x.get("models_said", "") + x.get("warned", "") + x.get("still_waiting", "")), x     # stop_experiment withdraws one (hosted agents have no such tool)
+                + x.get("rules_said", "") + x.get("models_said", "") + x.get("warned", "") + x.get("still_waiting", "")), x     # stop_experiment withdraws one (hosted agents have no such tool)
 
     def open_run_for(me, task: int, rid: str):
         """Open a finished run inside one of your open lab tasks: kept as evidence there, so a check of it can hold. The run
