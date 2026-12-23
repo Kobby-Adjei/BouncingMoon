@@ -9,7 +9,7 @@ both draw what this says). The rules, in order:
 
 A chart that names its baseline (one of its names) and which way is better, over arms or named values, is first drawn
 against it: the baseline is the line at 0 and each other name a bar of its difference (its mean's) from it, best first,
-to the right when worse and to the left when better, with one line above it saying how many beat the baseline. Bars from
+above the baseline to the right and below it to the left, with one line above it saying how many beat the baseline. Bars from
 0 of the raw values would draw 9.56 and 9.55 alike.
   groups   several series over the same names: dots, each series its own mark
   ordered  numbers along x, in order: a line
@@ -139,19 +139,24 @@ def versus(b: dict, rule: str, cats: list, groups: dict) -> dict | None:
 
 def versus_says(vs: dict) -> str:
     """The one line above a chart against its baseline: how many beat it, by the means alone (the gates judge it)."""
-    rows, base, better = vs["rows"], vs["base"], vs["better"]
+    rows, base, better, n = vs["rows"], vs["base"], vs["better"], len(vs["rows"])
     avg = " on average" if any(r["n"] > 1 for r in rows) or vs["n"] > 1 else ""
-    if better is None:
-        up = sum(r["d"] > 0 for r in rows)
-        return (f"All {len(rows)} are above {base}{avg}." if up == len(rows) and len(rows) > 1 else
-                f"All {len(rows)} are below {base}{avg}." if up == 0 and all(r["d"] < 0 for r in rows) and len(rows) > 1 else
-                f"{up} of {len(rows)} are above {base}{avg}.")
+    if better is None:                          # which way is better isn't said: above and below, never "beat"
+        up, down = sum(r["d"] > 0 for r in rows), sum(r["d"] < 0 for r in rows)
+        if n == 1:
+            return f"{rows[0]['name']} is {'above' if up else 'below' if down else 'level with'} {base}{avg}."
+        for k, way in ((up, "above"), (down, "below")):
+            if k == n:
+                return f"{'Both' if n == 2 else f'All {n}'} are {way} {base}{avg}."
+        return f"{up} of {n} {'is' if up == 1 else 'are'} above {base}{avg}."
     won = [r for r in rows if (r["d"] < 0 if better == "lower" else r["d"] > 0)]
     if not won:
-        return f"None of the {len(rows)} beat {base}{avg}." if len(rows) > 1 else f"{rows[0]['name']} didn't beat {base}{avg}."
+        return f"{rows[0]['name']} didn't beat {base}{avg}." if n == 1 else f"Neither beat {base}{avg}." if n == 2 else f"None of the {n} beat {base}{avg}."
+    if len(won) == n:
+        return f"{won[0]['name']} beat {base}{avg}." if n == 1 else f"{'Both' if n == 2 else f'All {n}'} beat {base}{avg}."
     if len(won) == 1:
-        return f"{won[0]['name']} beat {base}{avg}" + ("." if len(rows) == 1 else f", the other {len(rows) - 1} didn't." if len(rows) > 2 else ", the other didn't.")
-    return f"All {len(rows)} beat {base}{avg}." if len(won) == len(rows) else f"{len(won)} of {len(rows)} beat {base}{avg}."
+        return f"{won[0]['name']} beat {base}{avg}, the other{'' if n == 2 else ' ' + str(n - 1)} didn't."
+    return f"{len(won)} of {n} beat {base}{avg}."
 
 
 def _why(rule, chose, asked, out, cats, arms, nser, off, bars_ok) -> str:

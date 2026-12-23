@@ -596,7 +596,7 @@ def run_charts(rows: list, test: Optional[dict] = None, cap: int = RUN_CHARTS) -
                 pts += [[names_[a], m["value"]] for m in mine[:each]]
                 who += [m["who"] for m in mine[:each]]
             b = {"type": "chart", "kind": "strip", "x_label": "version", "series": [{"points": pts}]}
-            if declared and test.get("baseline") in names_:     # drawn against the declared baseline, which way is better said
+            if declared and test.get("baseline") is not None and test["baseline"] in names_:     # a bar isn't a version on the chart     # drawn against the declared baseline, which way is better said
                 b["baseline"], b["better"] = names_[test["baseline"]], "higher" if test.get("higher", True) else "lower"
         elif None not in seeds and len(set(seeds)) == len(seeds):
             col = _label(_readable(arms[0]), 30) if arms[0] else "every seed"

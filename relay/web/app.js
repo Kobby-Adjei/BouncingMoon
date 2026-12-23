@@ -7694,13 +7694,15 @@ function cfRows(b, d, f, W, kind) {
   return { svg, base: ax.offset ? ax.fmt(ax.list[0]) : null };
 }
 // each name against the chart's baseline (chartform.versus): the baseline is the line at 0, each other name a bar of its
-// difference, best first; worse to the right, better to the left, so a bar's length is the gap and not the value
+// difference, best first; above it to the right, below it to the left, so a bar's length is the gap and not the value
 function cfVersus(b, d, f, W) {
-  const vs = f.versus, rows = vs.rows, ref = vs.value, unit = b.y_label ? " " + b.y_label : "", lab = (r) => cfSign(r.d, ref);
-  const maxName = Math.min(Math.max(...rows.map((r) => cfW(r.name))), W * 0.38), names = rows.map((r) => cfWrap(r.name, maxName));
-  const L = Math.ceil(maxName) + 16, room = (sg) => Math.max(0, ...rows.filter((r) => Math.sign(r.d) === sg).map((r) => cfW(lab(r), true))) + 14;
+  const vs = f.versus, rows = vs.rows, unit = b.y_label ? " " + b.y_label : "";
+  const ref = 10 * Math.max(...rows.map((r) => Math.abs(r.d))) || vs.value, lab = (r) => cfSign(r.d, ref);     // 3 significant digits of the largest gap
+  const room = (sg) => Math.max(0, ...rows.filter((r) => Math.sign(r.d) === sg).map((r) => cfW(lab(r), true))) + 14;
   const lo = Math.min(0, ...rows.map((r) => r.d)), hi = Math.max(0, ...rows.map((r) => r.d)), span = hi - lo || 1;
   const PL = lo < 0 ? room(-1) : 0, R = room(1);
+  const maxName = Math.max(24, Math.min(Math.max(...rows.map((r) => cfW(r.name))), W * 0.38, W - PL - R - 56)), names = rows.map((r) => cfWrap(r.name, maxName));
+  const L = Math.ceil(maxName) + 16;
   const x = (v) => L + PL + (v - lo) / span * Math.max(40, W - L - PL - R), x0 = x(0);
   const top = 24, rowH = (k) => Math.max(36, names[k].length * 18 + 14);
   let yy = top; const ys = rows.map((r, k) => { const at = yy + rowH(k) / 2; yy += rowH(k); return at; });
@@ -7722,14 +7724,19 @@ function cfVersus(b, d, f, W) {
 // the one line above a chart against its baseline: how many beat it (chartform.versus_says, the same words)
 function cfVersusSays(vs) {
   const rows = vs.rows, base = vs.base, n = rows.length, avg = rows.some((r) => r.n > 1) || vs.n > 1 ? " on average" : "";
-  if (!vs.better) {
-    const up = rows.filter((r) => r.d > 0).length;
-    return up === n && n > 1 ? `All ${n} are above ${base}${avg}.` : up === 0 && rows.every((r) => r.d < 0) && n > 1 ? `All ${n} are below ${base}${avg}.` : `${up} of ${n} are above ${base}${avg}.`;
+  const all = n === 2 ? "Both" : `All ${n}`;
+  if (!vs.better) {                                    // which way is better isn't said: above and below, never "beat"
+    const up = rows.filter((r) => r.d > 0).length, down = rows.filter((r) => r.d < 0).length;
+    if (n === 1) return `${rows[0].name} is ${up ? "above" : down ? "below" : "level with"} ${base}${avg}.`;
+    if (up === n) return `${all} are above ${base}${avg}.`;
+    if (down === n) return `${all} are below ${base}${avg}.`;
+    return `${up} of ${n} ${up === 1 ? "is" : "are"} above ${base}${avg}.`;
   }
   const won = rows.filter((r) => vs.better === "lower" ? r.d < 0 : r.d > 0);
-  if (!won.length) return n > 1 ? `None of the ${n} beat ${base}${avg}.` : `${rows[0].name} didn't beat ${base}${avg}.`;
-  if (won.length === 1) return `${won[0].name} beat ${base}${avg}` + (n === 1 ? "." : n > 2 ? `, the other ${n - 1} didn't.` : ", the other didn't.");
-  return won.length === n ? `All ${n} beat ${base}${avg}.` : `${won.length} of ${n} beat ${base}${avg}.`;
+  if (!won.length) return n === 1 ? `${rows[0].name} didn't beat ${base}${avg}.` : n === 2 ? `Neither beat ${base}${avg}.` : `None of the ${n} beat ${base}${avg}.`;
+  if (won.length === n) return n === 1 ? `${won[0].name} beat ${base}${avg}.` : `${all} beat ${base}${avg}.`;
+  if (won.length === 1) return `${won[0].name} beat ${base}${avg}, the other${n === 2 ? "" : " " + (n - 1)} didn't.`;
+  return `${won.length} of ${n} beat ${base}${avg}.`;
 }
 // a line over an ordered x: a crosshair finds the nearest x and says every series' value there
 function cfLine(b, d, f, W, dotsOnly, tipAt) {
@@ -7863,7 +7870,7 @@ function showChart(b, o = {}) {           // o.own: the hub's own chart of a run
     cur === "line" ? pic(26, 10, s("line", { x1: 1, x2: 25, y1: 5, y2: 5, style: "stroke:var(--ink)", "stroke-width": "2", "stroke-dasharray": SERIES_DASH[k % 4] || null }))
       : pic(12, 12, s("circle", { cx: 6, cy: 6, r: 4.5, style: `stroke:var(--ink);${SERIES_INK[k % 4]}`, "stroke-width": "1.4" })), x.name || `series ${k + 1}`))) : null;
   let say = null;
-  if (f.versus && cur !== "table") {
+  if (f.versus && cur === "versus") {
     const bt = f.versus.better, dir = bt ? `${bt} is better, bars to the right are ${bt === "lower" ? "worse" : "better"}` : `bars to the right are above it`;
     say = h("p", { class: "cf-say" }, h("b", { text: cfVersusSays(f.versus) }), h("span", { class: "dim", text: ` · ${dir}` }));
   } else if (f.diff) {

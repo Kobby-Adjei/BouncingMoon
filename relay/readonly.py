@@ -1558,16 +1558,17 @@ INFO_SVG = ("<svg class=i viewBox='0 0 16 16' width=15 height=15 aria-hidden=tru
 
 def _cf_versus(b, d, f, W=CF_W):
     """Each name against the chart's baseline (chartform.versus), as the app draws it (cfVersus): the baseline is the
-    line at 0, each other name a bar of its difference, best first, worse to the right and better to the left."""
+    line at 0, each other name a bar of its difference, best first, above it to the right and below it to the left."""
     vs = f["versus"]
-    rows, ref, unit = vs["rows"], vs["value"], (" " + b["y_label"]) if b.get("y_label") else ""
+    rows, unit = vs["rows"], (" " + b["y_label"]) if b.get("y_label") else ""
+    ref = 10 * max(abs(r["d"]) for r in rows) or vs["value"]      # 3 significant digits of the largest gap
     lab = lambda r: ("−" if r["d"] < 0 else "+") + _fix(abs(r["d"]), ref)
-    maxn = min(max(_tw(r["name"]) for r in rows), W * 0.38)
-    names = [_wrap(r["name"], maxn) for r in rows]
-    L = math.ceil(maxn) + 16
     room = lambda sg: max([0] + [_tw(lab(r), True) for r in rows if (r["d"] > 0) - (r["d"] < 0) == sg]) + 14
     lo, hi = min([0] + [r["d"] for r in rows]), max([0] + [r["d"] for r in rows])
     span, PL, R = (hi - lo) or 1, room(-1) if lo < 0 else 0, room(1)
+    maxn = max(24, min(max(_tw(r["name"]) for r in rows), W * 0.38, W - PL - R - 56))
+    names = [_wrap(r["name"], maxn) for r in rows]
+    L = math.ceil(maxn) + 16
     x = lambda v: L + PL + (v - lo) / span * max(40, W - L - PL - R)
     x0, top = x(0), 24
     heights = [max(36, len(n) * 18 + 14) for n in names]
@@ -1619,7 +1620,7 @@ def show_chart(b: dict, own: bool = False) -> str:
     else:
         fig, base = _cf_dots(b, d, f)
     say = ""
-    if f.get("versus") and cur != "table":
+    if f.get("versus") and cur == "versus":
         from .chartform import versus_says
         bt, base_ = f["versus"]["better"], f["versus"]["base"]
         dir_ = f"{bt} is better, bars to the right are {'worse' if bt == 'lower' else 'better'}" if bt else "bars to the right are above it"
