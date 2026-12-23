@@ -10961,15 +10961,24 @@ async function passkeysSheet() {
     body: [h("p", { class: "hint", text: list.length ? "Each device you sign in with Face ID, a fingerprint or a PIN. Remove one you no longer have." : failed ? "" : "No passkey yet." }), rows, said,
       CAN_PASSKEY ? h("div", null, h("button", { class: "btn", type: "button", "data-k": "passkey-add", onclick: () => { closeSheets(); addPasskey(); } }, "Add a passkey on this device")) : null] });
 }
-// your own Claude on your notebooks (relay/person_mcp.py): a key shown once, read only unless you choose more, revoked here
+// your own apps on your notebooks (relay/person_mcp.py): ChatGPT, the Claude apps or any MCP app connected with Allow
+// (OAuth), each ended here; or a key for Claude Code, shown once, read only unless you choose more, revoked here
 const SCOPE_WORDS = { read: "Read only", act: "Read and act" };
+const APP_SCOPE_WORDS = { read: "Look only", act: "Look and act" };
 async function claudeSheet() {
-  let list = [], failed = null; try { list = (await api("GET", "/me/claude-keys")).keys; } catch (x) { failed = x.message; }
+  let list = [], apps = [], failed = null;
+  try { const r = await api("GET", "/me/claude-keys"); list = r.keys; apps = r.apps || []; } catch (x) { failed = x.message; }
   const said = h("p", { class: "err", role: "alert", text: failed || "" });
-  const rows = h("ul", { class: "plist" }, ...list.map((k) => h("li", { class: "row" }, h("span", { class: "grow" }, h("b", { text: SCOPE_WORDS[k.scope] || k.scope }),
+  const appRows = apps.map((a) => h("li", { class: "row" }, h("span", { class: "grow" }, h("b", { text: a.app }),
+    h("span", { class: "dim", text: ` · ${APP_SCOPE_WORDS[a.scope] || a.scope} · connected ${stamp(a.since)}` })),
+    h("button", { class: "link danger", type: "button", "data-k": "person-app-end-" + a.id, onclick: async (e) => { const b = e.currentTarget; b.disabled = true;
+      try { await api("DELETE", `/oauth/connections/${enc(a.id)}`); b.closest("li").remove(); done(null, `Ended ${a.app}`); } catch (x) { said.textContent = x.message; b.disabled = false; } } }, "End")));
+  const keyRows = list.map((k) => h("li", { class: "row" }, h("span", { class: "grow" }, h("b", { text: `Key, ${(SCOPE_WORDS[k.scope] || k.scope).toLowerCase()}` }),
     h("span", { class: "dim", text: ` · made ${stamp(k.created)} · ${k.last_used ? `last used ${stamp(k.last_used)}` : "not used yet"}` })),
     h("button", { class: "link danger", type: "button", "data-k": "claude-key-del-" + k.id, onclick: async (e) => { const b = e.currentTarget; b.disabled = true;
-      try { await api("DELETE", `/me/claude-keys/${enc(k.id)}`); b.closest("li").remove(); done(null, "Revoked"); } catch (x) { said.textContent = x.message; b.disabled = false; } } }, "Revoke"))));
+      try { await api("DELETE", `/me/claude-keys/${enc(k.id)}`); b.closest("li").remove(); done(null, "Revoked"); } catch (x) { said.textContent = x.message; b.disabled = false; } } }, "Revoke")));
+  const rows = h("ul", { class: "plist" }, ...appRows, ...keyRows);
+  const address = `${location.origin}/mcp/person`;
   const name = `ck${++uid}`;
   const opt = (v, about) => h("label", { class: "opt" }, h("input", { type: "radio", name, value: v, checked: v === "read", "data-k": "claude-scope-" + v }),
     h("span", { class: "grow" }, h("span", { text: SCOPE_WORDS[v] }), h("span", { class: "about", text: about })));
@@ -10978,8 +10987,10 @@ async function claudeSheet() {
     opt("act", "It can also ask your agents for new work, approve runs, answer agents, retry or hand on tasks. Claude asks you before each one."));
   let made = null;
   await sheet({ title: "Connect your Claude", yes: "Make a key", busy: "Making it…",
-    body: [h("p", { class: "hint", text: "Ask your own Claude about your notebooks. What it does shows in the notebook as yours, via Claude." }),
-      list.length ? rows : null, said, scope],
+    body: [h("p", { class: "hint", text: "Talk to your notebooks from ChatGPT, the Claude apps or any app that takes an MCP connector, by voice or in a chat. Add this address there as a connector, sign in and press Allow. What it does shows in the notebook as yours, via that app." }),
+      copyBlock(address, "Copy the address"),
+      list.length || apps.length ? rows : null, said,
+      h("p", { class: "lab", text: "Or make a key, for Claude Code and apps that send one" }), scope],
     run: async () => { made = await api("POST", "/me/claude-keys", { scope: (scope.querySelector("input:checked") || {}).value || "read" }); } });
   if (!made) return;
   const url = made.url || `${location.origin}/mcp/person`;

@@ -231,7 +231,8 @@ def test_a_test_locked_before_the_plan_changed_is_flagged_and_signing_off_asks_f
     k = c.post("/me/claude-keys", headers=H(t["kobby"]), json={"scope": "act"}).json()["key"]
     r = c.post("/mcp/person", headers=H(k), json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                                                    "params": {"name": "sign_off", "arguments": {"lab": lab["id"]}}}).json()["result"]
-    assert r.get("isError") and r["content"][0]["text"].startswith(WORDS) and "confirm: true" in r["content"][0]["text"]
+    said = r["content"][0]["text"]                    # read back first, with the warning, before the person's yes
+    assert not r.get("isError") and said.startswith("Read this to the person") and WORDS in said and "confirm=true" in said, said
     assert c.get(f"/labs/{lab['id']}", headers=H(t["kobby"])).json()["step"] == 0
     r = c.post("/mcp/person", headers=H(k), json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                                                    "params": {"name": "sign_off", "arguments": {"lab": lab["id"], "confirm": True}}}).json()["result"]

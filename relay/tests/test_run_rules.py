@@ -219,7 +219,7 @@ def test_run_again_and_a_variant_keep_the_first_runs_answers(lab):
 
 def test_the_persons_claude_approves_an_off_goal_run_only_anyway(lab):
     c, app, kobby, cc, x = lab
-    from relay.tests.test_person_mcp import call, key
+    from relay.tests.test_person_mcp import call, key, yes
     ruled(c, kobby, x)
     _, e = propose(c, cc, x, [BREAK, KEEP, KEEP])
     k = key(c, kobby)["key"]
@@ -228,7 +228,9 @@ def test_the_persons_claude_approves_an_off_goal_run_only_anyway(lab):
     res, text = call(c, k, "approve_run", {"run": e["id"]})
     assert res["isError"] and "Approve it anyway to run it off-goal" in text, text
     assert run(app, e["id"])["status"] == "proposed"
-    res, text = call(c, k, "approve_run", {"run": e["id"], "anyway": True})
+    res, text = call(c, k, "approve_run", {"run": e["id"], "anyway": True})      # read back first, saying it's off-goal
+    assert not res["isError"] and "the off-goal run" in text and run(app, e["id"])["status"] == "proposed", text
+    res, text = yes(c, k, "approve_run", {"run": e["id"], "anyway": True})
     assert not res["isError"], text
     assert run(app, e["id"])["status"] != "proposed"
 

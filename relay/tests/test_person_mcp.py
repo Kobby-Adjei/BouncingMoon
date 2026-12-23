@@ -60,6 +60,16 @@ def call(c, k, name, args=None):
     return res, res["content"][0]["text"]
 
 
+def yes(c, k, name, args=None):
+    """An act that reads back first: the sentence, then the call again with confirm=true. Returns the act's (res, text);
+    a refusal at the read-back comes back as it is."""
+    res, text = call(c, k, name, args)
+    if res["isError"]:
+        return res, text
+    assert text.startswith("Read this to the person and wait for a yes: ") and res["structuredContent"]["needs_confirm"], text
+    return call(c, k, name, {**(args or {}), "confirm": True})
+
+
 def events(c, kob, x):
     return c.get(f"/labs/{x['id']}/events", headers=H(kob)).json()["events"]
 
@@ -111,9 +121,11 @@ def test_tools_differ_by_scope_and_a_read_key_cant_act(hub):
     assert init["protocolVersion"] == "2025-06-18" and "needs_me" in init["instructions"]
     names = lambda k: {tl["name"]: tl for tl in rpc(c, k, "tools/list").json()["result"]["tools"]}
     r, a = names(read), names(act)
-    assert set(r) == {"needs_me", "my_notebooks", "notebook_status", "task", "run", "agents"}
+    assert set(r) == {"needs_me", "my_notebooks", "notebook_status", "task", "run", "agents", "whats_happening", "notebooks",
+                      "results", "ideas", "cell", "search_notebook", "files", "read_file"}
     assert set(a) - set(r) == {"approve_run", "decline_run", "retry_task", "give_task_to", "drop_task", "go_ahead", "answer",
-                               "sign_off", "pause_notebook", "resume_notebook", "ask_notebook", "note_task"}
+                               "sign_off", "pause_notebook", "resume_notebook", "ask_notebook", "note_task", "create_notebook",
+                               "stop_run", "edit_question", "set_run_rules", "add_agent", "remove_agent", "set_autopilot"}
     assert all(tl["annotations"]["readOnlyHint"] for tl in r.values())
     assert all(a[n]["annotations"]["destructiveHint"] and not a[n]["annotations"]["readOnlyHint"] for n in set(a) - set(r))
     res, text = call(c, read, "approve_run", {"run": eid})
@@ -168,10 +180,10 @@ def test_a_person_cant_see_or_act_on_a_notebook_they_arent_in(hub):
 def test_approve_run_is_only_for_the_runs_approver_and_is_recorded_via_claude(hub):
     c, app, t, x, eid, t1, t2 = hub
     ann = key(c, t["ann"])["key"]                       # a member, not who approves a run on kobby's computer
-    res, text = call(c, ann, "approve_run", {"run": eid})
+    res, text = yes(c, ann, "approve_run", {"run": eid})
     assert res["isError"] and status_of(app, eid) == "proposed"
     k = key(c, t["kobby"])["key"]
-    res, text = call(c, k, "approve_run", {"run": eid})
+    res, text = yes(c, k, "approve_run", {"run": eid})
     assert not res["isError"], text
     assert status_of(app, eid) == "approved"
     line = [e for e in events(c, t["kobby"], x) if e["kind"] == "run" and e["ref"] == eid][-1]
@@ -186,33 +198,33 @@ def test_each_act_calls_the_web_buttons_route_and_is_recorded_as_the_person_via_
         return [e for e in events(c, t["kobby"], x)[n:] if e["by"] == "kobby"]
 
     n = len(events(c, t["kobby"], x))
-    res, text = call(c, k, "retry_task", {"task": t2, "note": "Use the cached numbers."})
+    res, text = yes(c, k, "retry_task", {"task": t2, "note": "Use the cached numbers."})
     assert not res["isError"], text
     with app.state.store.ro() as cx:
         assert cx.execute("SELECT status FROM lab_tasks WHERE id=?", (t2,)).fetchone()["status"] in ("waiting", "working")
     assert since(n) and all(e["text"].endswith("(via Claude)") for e in since(n))
-    res, text = call(c, k, "retry_task", {"task": t2})                    # not stuck any more: nothing to try again
+    res, text = yes(c, k, "retry_task", {"task": t2})                    # not stuck any more: nothing to try again
     assert res["isError"] and "isn't stuck" in text
 
     n = len(events(c, t["kobby"], x))
-    res, text = call(c, k, "decline_run", {"run": eid})
+    res, text = yes(c, k, "decline_run", {"run": eid})
     assert not res["isError"] and status_of(app, eid) == "declined"
     assert any(e["text"] == "kobby declined “GPU rerun”. (via Claude)" for e in since(n))
 
     for name, on in (("pause_notebook", True), ("resume_notebook", False)):
         n = len(events(c, t["kobby"], x))
-        res, text = call(c, k, name, {"lab": x["id"]})
+        res, text = yes(c, k, name, {"lab": x["id"]})
         assert not res["isError"], text
         assert c.get(f"/labs/{x['id']}", headers=H(t["kobby"])).json()["paused"] is on
         assert since(n) and since(n)[-1]["text"].endswith("(via Claude)")
 
     n = len(events(c, t["kobby"], x))
-    res, text = call(c, k, "give_task_to", {"task": t2, "to": "lead-bot"})
+    res, text = yes(c, k, "give_task_to", {"task": t2, "to": "lead-bot"})
     assert not res["isError"], text
     assert any("given to lead-bot" in e["text"] and e["text"].endswith("(via Claude)") for e in since(n))
 
     n = len(events(c, t["kobby"], x))
-    res, text = call(c, k, "drop_task", {"task": t1})
+    res, text = yes(c, k, "drop_task", {"task": t1})
     assert not res["isError"], text
     assert any(e["text"].startswith(f"Task {t1} taken back") and e["text"].endswith("(via Claude)") for e in since(n))
     # what the person does in the app itself carries no such mark
@@ -239,21 +251,21 @@ def test_answer_sign_off_and_go_ahead_press_the_same_buttons(hub):
         assert q["closed"] is not None
     assert any(e["by"] == "kobby" and "Large" in e["text"] and e["text"].endswith("(via Claude)") for e in events(c, t["kobby"], x))
     # nothing waits for a sign-off yet: said plainly
-    res, text = call(c, k, "sign_off", {"lab": x["id"]})
+    res, text = yes(c, k, "sign_off", {"lab": x["id"]})
     assert res["isError"] and "Nothing in Weights waits for your sign-off." == text
     # the lead finishes the plan step: a sign-off for the head; signing it off moves the notebook on
     with app.state.store.tx() as cx:
         app.state.tasks.give(cx, "relay", x["id"], "kobby", "Sign off Plan. lead-bot's summary: test the layer.", kind="signoff")
-    res, text = call(c, k, "sign_off", {"lab": x["id"]})
+    res, text = yes(c, k, "sign_off", {"lab": x["id"]})
     assert not res["isError"], text
     assert c.get(f"/labs/{x['id']}", headers=H(t["kobby"])).json()["step"] == 1
     assert any(e["kind"] == "step" and e["text"].endswith("(via Claude)") for e in events(c, t["kobby"], x))
     # go_ahead on a task that isn't held answers as the Go button does
-    res, text = call(c, k, "go_ahead", {"task": t1})
+    res, text = yes(c, k, "go_ahead", {"task": t1})
     assert "isn't waiting for an OK" in text or res["isError"]
     # only the head says what goes ahead
     ann = key(c, t["ann"])["key"]
-    res, text = call(c, ann, "pause_notebook", {"lab": x["id"]})
+    res, text = yes(c, ann, "pause_notebook", {"lab": x["id"]})
     assert res["isError"] and "head" in text
 
 
@@ -363,9 +375,9 @@ def test_approve_run_can_lower_a_runs_time_limit_never_raise_it(hub):
     asked; more than it asked is refused and changes nothing."""
     c, app, t, x, eid, t1, t2 = hub
     k = key(c, t["kobby"])["key"]
-    res, text = call(c, k, "approve_run", {"run": eid, "minutes": 9})
+    res, text = yes(c, k, "approve_run", {"run": eid, "minutes": 9})
     assert res["isError"] and "can only lower a run's time limit" in text and status_of(app, eid) == "proposed", text
-    res, text = call(c, k, "approve_run", {"run": eid, "minutes": 3})
+    res, text = yes(c, k, "approve_run", {"run": eid, "minutes": 3})
     assert not res["isError"] and "with a 3-minute limit" in text, text
     with app.state.store.ro() as cx:
         r = cx.execute("SELECT status, minutes, asked_minutes FROM experiments WHERE id=?", (eid,)).fetchone()
