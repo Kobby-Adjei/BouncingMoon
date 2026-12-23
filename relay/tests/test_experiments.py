@@ -329,3 +329,78 @@ def test_code_python_cant_read_is_refused_before_anyone_approves(lab):
     assert X.syntax_problem("print(1)\n") is None
     assert X.syntax_problem("await f()\n") and X.syntax_problem("x = 1\x00\n")
     assert X.syntax_problem(nb.replace('print(1', 'print(1)'), "a.ipynb") is None
+
+
+def test_a_cloud_notebooks_ipython_lines_run_instead_of_stopping_it():
+    """The cloud runs one Python file: a notebook's cells were joined as plain Python, so its first !pip or %timeit
+    line stopped the run (Dec 22). Plain cells are still joined as they are; IPython's lines go through IPython."""
+    import importlib.util
+    import json
+    import os
+    import tempfile
+    import subprocess
+    import sys
+    from relay.experiments import notebook_script, packages_missing
+
+    def nb(*cells):
+        return json.dumps({"cells": [{"cell_type": "code", "source": c} for c in cells]
+                                    + [{"cell_type": "markdown", "source": "# notes"}], "nbformat": 4, "nbformat_minor": 5})
+
+    script, ipy = notebook_script(nb("x = 1", ["y = x + 1\n", "print(y)"]))
+    assert not ipy and script == "x = 1\n\ny = x + 1\nprint(y)"           # plain Python: as before, no IPython needed
+    assert notebook_script("not json") == ("not json", False)
+    for magic in ("!ls", "files = !ls", "%timeit 1", "%%time\n1", "np.mean?", "await f()", "display(1)",
+                  "from IPython.display import Image"):
+        assert notebook_script(nb("x = 1", magic))[1], magic
+    assert not notebook_script(nb("s = '!important %d' % 3", "a = 1 != 2"))[1]   # ! and % inside plain Python
+    assert "IPython" not in packages_missing(nb("from IPython.display import display"), "a.ipynb", [], "python", True)
+
+    if importlib.util.find_spec("IPython") is None:
+        return
+    script, ipy = notebook_script(nb(
+        ("%matplotlib inline\n" if importlib.util.find_spec("matplotlib") else "") + "import os\nx = 3\nfiles = !echo a b\nprint('files', files)",
+        "%timeit -n1 -r1 sum(range(x))\n!echo shell {x}\n%env BM_T=ok\nprint(os.environ['BM_T'])",
+        "%%time\ny = x * 2\nprint('y', y)",
+        "import asyncio\nawait asyncio.sleep(0)\nprint('awaited')",
+        "def f():\n    return 1 / 0\nf()",
+        "print('never')"))
+    assert ipy
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "cell.py")
+        with open(path, "w") as f:
+            f.write(script)
+        r = subprocess.run([sys.executable, "-u", path], cwd=d, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+    assert r.returncode == 1, r.stderr
+    for said in ("files ['a b']", "shell 3", "ok", "y 6", "awaited"):
+        assert said in r.stdout, (said, r.stdout)
+    assert "never" not in r.stdout
+    assert 'File "cell 5", line 3' in r.stderr and "ZeroDivisionError" in r.stderr
+    assert "_bm_" not in r.stderr                                          # the runner's own frames are left out
+
+    script, _ = notebook_script(nb("!echo hi", "import sys\nsys.exit(3)", "print('never')"))
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "cell.py")
+        with open(path, "w") as f:
+            f.write(script)
+        r = subprocess.run([sys.executable, "-u", path], cwd=d, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+    assert r.returncode == 3 and "never" not in r.stdout                   # sys.exit keeps its code, as in plain Python
+
+    def run(*cells):
+        script, ipy = notebook_script(nb(*cells))
+        assert ipy
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "cell.py")
+            with open(path, "w") as f:
+                f.write(script)
+            return subprocess.run([sys.executable, "-u", path], cwd=d, capture_output=True, text=True, timeout=120,
+                                  stdin=subprocess.DEVNULL)
+    for ends, code in (("exit()", 0), ("quit()", 0), ("exit(3)", 3)):      # Python's exit, not IPython's shell-closing one
+        r = run("!echo hi", ends, "print('never')")
+        assert r.returncode == code and "never" not in r.stdout, (ends, r.stderr)
+    r = run("from __future__ import annotations\n!echo hi", "def h(x: Undefined) -> None:\n    pass\nprint('ok')")
+    assert r.returncode == 0 and "ok" in r.stdout, r.stderr                  # a __future__ import holds for later cells
+    r = run("len?")
+    assert r.returncode == 0 and "\x1b[" not in r.stdout                    # no colour codes in the run's log
+    if importlib.util.find_spec("matplotlib"):
+        r = run("%matplotlib inline\nimport matplotlib.pyplot as plt\nplt.plot([1, 2]); plt.show()\nprint('axes', len(plt.gcf().axes))")
+        assert r.returncode == 0 and "axes 1" in r.stdout, r.stderr          # show() doesn't throw the figure away

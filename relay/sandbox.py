@@ -62,7 +62,10 @@ OUTPUT_CHARS = 12_000              # what an agent reads back from one call
 LOG_EVERY = 1.0                    # a cloud run's live output is written to its log at most this often (seconds)
 PACKAGES = ("numpy", "pandas", "scipy", "matplotlib", "seaborn", "scikit-learn", "statsmodels",
             # audio, images and video: read, cut, measure and write them (ffmpeg itself is in the image too)
-            "librosa", "soundfile", "pillow", "opencv-python-headless", "imageio", "imageio-ffmpeg")
+            "librosa", "soundfile", "pillow", "opencv-python-headless", "imageio", "imageio-ffmpeg",
+            # parquet, the format Hugging Face datasets come in: pandas reads it only through pyarrow, and code that calls
+            # pd.read_parquet never imports it, so nothing could warn (Dec 22: a GPU run stopped at its parquet file)
+            "pyarrow")
 SYSTEM_PACKAGES = ("ffmpeg", "libsndfile1")
 EXTRA_MAX = 20                     # extra pip packages a task's cloud machine may ask for
 SPEC = {"cpus": 2, "memory_gb": 4, "packages": list(PACKAGES)}
@@ -1497,6 +1500,12 @@ class Cloud:
             reqs = json.loads(x["requirements"] or "[]")
             gpu = size["gpu"] if x["preset"] == "pytorch-gpu" else None
             extra = tuple(reqs) + (("torch",) if gpu and not any(r.lower().startswith("torch") for r in reqs) else ())
+            code, ipy = x["code"], False
+            if x["filename"].endswith(".ipynb"):          # a notebook: its code cells, in order, as one script
+                from .experiments import IPYTHON, notebook_script
+                code, ipy = notebook_script(x["code"])
+                if ipy and not any(re.split(r"[\[<>=!~ ;@]", r.strip(), maxsplit=1)[0].lower() == "ipython" for r in reqs):
+                    extra += (IPYTHON,)
             network = bool(x["network"]) if "network" in x.keys() else False
             calls = {}
             if models:                                # its model token and the hub's address: never a key
@@ -1598,13 +1607,9 @@ class Cloud:
             staged = self.stage(box, lab, tuple(json.loads(x["inputs"] or "[]")), code=x["code"], state=st, who=x["proposed_by"])
             ex.set_staged(eid, [f"{f['name']}:{f['sha256']}" for f in staged])     # what a run again has to match
             ex.cloud_log(eid, self.staged_note(staged, st.get("short") or (), st.get("left") or ""))
-            code = x["code"]
-            if x["filename"].endswith(".ipynb"):          # a notebook: run its code cells in order
-                try:
-                    code = "\n\n".join("".join(c["source"]) if isinstance(c["source"], list) else c["source"]
-                                       for c in json.loads(x["code"])["cells"] if c.get("cell_type") == "code")
-                except Exception:
-                    pass
+            if ipy:
+                ex.cloud_log(eid, "Every cell runs through IPython first, as in Jupyter, because this notebook uses what only "
+                                  "IPython runs (! or % lines, display, or await outside a function).\n")
             # its output goes to the cell as it comes, whole lines only and with the run's model token taken out (a token
             # cut across two chunks would otherwise slip past the scrub)
             secret = calls["env"]["BM_MODEL_TOKEN"] if models else None

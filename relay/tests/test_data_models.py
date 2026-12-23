@@ -964,7 +964,8 @@ def test_a_run_missing_a_package_or_over_the_model_cap_is_told_when_proposed(boa
             "from transformers import AutoModel\nfrom sklearn.linear_model import Ridge\nfrom PIL import Image\nimport bm\n"
             "try:\n    import wandb\nexcept ImportError:\n    wandb = None\nfrom . import helpers\n")
     assert EX.imports_of(code) == ["os", "json", "re", "numpy", "pandas", "pyarrow", "transformers", "sklearn", "PIL", "bm"]
-    assert EX.packages_missing(code, "main.py", [], "pytorch-gpu", True) == ["pyarrow", "transformers"]
+    assert EX.packages_missing(code, "main.py", [], "pytorch-gpu", True) == ["transformers"]   # every cloud machine has pyarrow
+    assert EX.packages_missing(code, "main.py", [], "pytorch-gpu", False) == ["pyarrow", "transformers", "sklearn"]
     assert EX.packages_missing(code, "main.py", ["transformers>=4.40", "PyArrow==15.0"], "pytorch-gpu", True) == []
     assert EX.packages_missing("import torch", "main.py", [], "pytorch-gpu", True) == []          # a GPU run has torch
     assert EX.packages_missing("import torch", "main.py", [], "data", True) == ["torch"]
@@ -974,6 +975,10 @@ def test_a_run_missing_a_package_or_over_the_model_cap_is_told_when_proposed(boa
     assert EX.packages_missing("this isn't python (", "main.py", [], "data", True) == []
     assert EX.packages_missing("import sklearn", "main.py", [], "data", False) == []    # the preset brings scikit-learn
     assert EX.packages_missing("import sklearn", "main.py", [], "python", False) == ["sklearn"]
+    pip = "import os\nos.system('pip install duckdb')\nimport duckdb"   # its own pip install: only a run with the internet can
+    assert EX.packages_missing(pip, "main.py", [], "data", True) == []
+    assert EX.packages_missing(pip, "main.py", [], "data", True, online=False) == ["duckdb"]
+    assert "since the run has no internet" in EX.packages_words(["duckdb"], True, own_pip=True)
     assert "sklearn (pip name scikit-learn)" in EX.packages_words(["sklearn"], False)
     c, app, kobby, labx = board
     net.routes = model_routes()
@@ -988,11 +993,11 @@ def test_a_run_missing_a_package_or_over_the_model_cap_is_told_when_proposed(boa
     said = app.state.hosted.call("claude", row(labx), "run_experiment", {"lab": labx["id"], "title": "Stitch it", "preset": "pytorch-gpu",
                                  "code": "import pyarrow.parquet as pq\nimport transformers\nimport torch\n"
                                          "a = 'data/models/acme--tiny-clap'\nb = 'data/models/acme--other-clap'"}, n)
-    assert "It imports pyarrow and transformers, which aren't in its requirements" in said, said
+    assert "It imports transformers, which isn't in its requirements" in said, said
     assert "acme--other-clap is left out of data/models/" in said and "acme--tiny-clap is left" not in said, said
     ex = c.get("/experiments", params={"lab": labx["id"]}, headers=H(kobby)).json()[0]
     assert ex["status"] == "proposed" and ex["warnings"] == [
-        "pyarrow and transformers aren't installed and not in its requirements", "acme--other-clap won't fit in the 0 GB of models a machine gets"]
+        "transformers isn't installed and not in its requirements", "acme--other-clap won't fit in the 0 GB of models a machine gets"]
     nb = c.get(f"/labs/{labx['id']}/notebook", headers=H(kobby)).json()
     assert next(k for k in nb["cells"] if k["kind"] == "experiment" and k["id"] == ex["id"])["warnings"] == ex["warnings"]
     said = app.state.hosted.call("claude", row(labx), "run_experiment", {"lab": labx["id"], "title": "Stitch it right", "preset": "pytorch-gpu",
