@@ -4814,7 +4814,7 @@ function taskCell(c, n) {
       : going(`${nm(c.by)} ${c.quiet ? "has been quiet for a while" : c.doing ? `is on it: ${c.doing}` : "is working on it"}`)) : null,
     c.status === "working" && c.progress && !c.asking ? h("pre", { class: "out wrap dim", text: c.progress }) : null,
     waits ? h("div", { class: "live", text: waits }) : null,
-    modelLine(c),
+    modelLine(c), subagentsLine(c),
     c.status === "stuck" ? h("div", { class: "outp" }, h("p", null, h("b", { class: "no", text: "Stuck. " }), ...tidy(c.result || ""))) : c.status === "stopped" ? h("p", { class: "outcome s-stopped" }, sayMark("stopped"), h("span", { text: stoppedWords(c) })) : proseOut(firstAnswer(c), c.id),
     c.helpers ? helpersBlock(c) : null,
     c.results_in && !(c.shows || []).some((x) => x.open) ? [resultsIn(c), ...planFold(c)] : showBlocks(c), closingAsk(c), signedLine(c),
@@ -10236,6 +10236,15 @@ function modelLine(c) {
     : c.model_mode === "auto" ? "Its model is chosen for this task" : null;     // the plan's default: nothing to say
   if (!words) return null;
   return h("div", { class: "checks" }, h("span", { class: "dim", text: words }));
+}
+// what its Full Claude Code handed to subagents, from Claude Code's own record of each (hub.py set_subagents)
+function subagentsWords(subs) {
+  return !(subs || []).length ? null
+    : `Used ${subs.length} subagent${subs.length === 1 ? "" : "s"}: ` + subs.map((x) => x.what + (x.finished ? "" : " (didn't finish)")).join(" · ");
+}
+function subagentsLine(c) {
+  const words = subagentsWords(c.subagents);
+  return words ? h("div", { class: "checks", "data-k": "subs-" + c.id }, h("span", { class: "dim", text: words })) : null;
 }
 // a run's tested models are fixed: another model is a new version of the run, approved on its own
 async function runSwitchSheet(c) {

@@ -592,6 +592,9 @@ class Page:
             live = f"<div class=live role=status><span class=spin aria-hidden=true>●</span><span>{esc(c.get('doing') or 'Working…')}</span></div>"
         elif c["status"] == "waiting":
             live = f"<div class=live>Waiting for {esc(self.nm(c['by']))}.</div>"
+        from .notebook import subagents_words
+        subs = subagents_words(c.get("subagents"))
+        live += f"<div class=checks><span class=dim>{esc(subs)}</span></div>" if subs else ""
         body = (self.cmd_box(c["by"], what) + live
                 + (f"<div class=outp><p><b class=no>Stuck. </b>{esc(c.get('result') or '')}</p></div>" if c["status"] == "stuck" else prose_out(c.get("result")))
                 + shows_html(c.get("shows"), self)

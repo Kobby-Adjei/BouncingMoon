@@ -434,6 +434,8 @@ class Tasks:
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN stop_requested INTEGER NOT NULL DEFAULT 0")
             if "waits_off" not in cols:                                          # a person's note let it go before its run ended
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN waits_off INTEGER NOT NULL DEFAULT 0")
+            if "subagents" not in cols:                                          # the subagents its Full Claude Code started (JSON)
+                c.execute("ALTER TABLE lab_tasks ADD COLUMN subagents TEXT")
             # a run that ends, by any of the paths that end or decline a run (done, failed, stopped, declined, replaced
             # by a new version, a night's end, its agent removed), is noted here; just before that write commits, the
             # tasks waiting on it are their owners' turn (_readers_go), so a task parked on a run never waits forever

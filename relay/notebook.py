@@ -57,6 +57,24 @@ SETTLED = {"run": None, "datacheck": None, "experiment": ("done", "failed", "tim
            "check": ("done",)}
 
 
+def subagents_of(raw) -> list:
+    """A task's subagents as the helper recorded them (Claude Code's own record of each): [{what, model, finished}]."""
+    try:
+        v = json.loads(raw) if raw else []
+    except ValueError:
+        return []
+    return [{"what": str(x.get("what") or "")[:200], "model": x.get("model"), "finished": x.get("finished") is True}
+            for x in v if isinstance(x, dict) and x.get("what")] if isinstance(v, list) else []
+
+
+def subagents_words(subs) -> Optional[str]:
+    """The line under a task that used subagents (the app's subagentsWords says the same)."""
+    if not subs:
+        return None
+    return (f"Used {len(subs)} subagent{'' if len(subs) == 1 else 's'}: "
+            + " · ".join(x["what"] + ("" if x.get("finished") else " (didn't finish)") for x in subs))
+
+
 def _clip(s: Optional[str], n: int = TEXT_MAX) -> str:
     s = s or ""
     return s if len(s) <= n else s[:n] + "\n…"
@@ -432,6 +450,9 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                     "signed_off": signed.get(t["step"]) if t["status"] == "done" and t["step"] in signed and t["kind"] == "work"
                     and (col(t, "advance") or SIGN_RX.search(t["result"] or "")) else None,
                     "stuck_ask": json.loads(t["stuck_ask"]) if t["status"] == "stuck" and col(t, "stuck_ask") and not public else None}
+            subs = subagents_of(col(t, "subagents"))
+            if subs:                                       # what its Full Claude Code handed to subagents (hub.py set_subagents)
+                base["subagents"] = subs
             claims = []
             for x in claimed.get(t["id"], ()):
                 ev = x["evidence"]
