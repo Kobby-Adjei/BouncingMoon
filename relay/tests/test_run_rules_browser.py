@@ -115,7 +115,7 @@ def test_the_rules_show_under_the_question_and_an_off_goal_run_is_reviewed(serve
     sheet = pg.wait_for_selector("dialog[open]")
     assert [r.text_content() for r in pg.query_selector_all('dialog[open] [data-k="rule-check"] .rst')] == ["Breaks", "Keeps", "Keeps"]
     assert "myclaudecode: trains the plug's maps" in sheet.text_content()
-    assert "The run and its results are marked off-goal: breaks rule 1 wherever they show." in sheet.text_content()
+    assert "Its cell in the notebook stays marked off-goal (breaks rule 1)." in sheet.text_content()
     assert pg.evaluate("getComputedStyle(document.documentElement).overflow === 'hidden' || getComputedStyle(document.body).overflow === 'hidden'"), "the sheet holds the page"
     shot(pg, "review.png")
     pg.click('dialog[open] button:has-text("Approve anyway")')

@@ -17,7 +17,7 @@ import re
 import threading
 import uuid
 from pathlib import Path
-from typing import Optional
+from typing import Annotated, Optional
 
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -259,6 +259,17 @@ def run_rules_of(r) -> list:
         return []
 
 
+def realign_waiting(c, thread: int, rules: list) -> None:
+    """The head changed the rules every run must keep: each agent's run still waiting for an OK is judged by the rules
+    now, so a run queued before the rules were pinned waits for review, and one waiting on a rule since removed doesn't.
+    Answers follow their rule's text; a new rule is unanswered. A person's own run carries no answers."""
+    from .experiments import align_answers, answers_of
+    for x in c.execute("SELECT e.id, e.rule_answers FROM experiments e JOIN agents a ON a.handle=e.proposed_by"
+                       " WHERE e.thread=? AND e.status='proposed' AND a.role!='human'", (thread,)).fetchall():
+        new = align_answers(rules, None, answers_of(x)) if rules else None
+        c.execute("UPDATE experiments SET rule_answers=? WHERE id=?", (json.dumps(new) if new else None, x["id"]))
+
+
 def run_rules_words(r) -> str:
     """What an agent reads about them, in its briefing and its task: empty when the notebook has none."""
     rules = run_rules_of(r)
@@ -350,7 +361,7 @@ class LabEdit(BaseModel):
     question: Optional[str] = Field(default=None, max_length=600)
     steps: Optional[list[StepIn]] = Field(default=None, min_length=1, max_length=STEPS_MAX)
     rules: Optional[list[str]] = Field(default=None, max_length=20)
-    run_rules: Optional[list[str]] = Field(default=None, max_length=10)   # what every run must keep (experiments.off_goal): 3 once empties go
+    run_rules: Optional[list[Annotated[str, Field(max_length=400)]]] = Field(default=None, max_length=10)   # what every run must keep (experiments.off_goal): 3 once empties go
     stance: Optional[str] = Field(default=None, max_length=300)
     would_change: Optional[str] = Field(default=None, max_length=300)
     was_brief: Optional[str] = Field(default=None, max_length=BRIEF_MAX)   # what each was when editing began: a newer save
@@ -936,7 +947,8 @@ class Labs:
                     out.append({"kind": "cloud_limit", "who": None, "fix": "cloud_limit", "run": e["id"], "at": e["created"],
                                 "title": e["title"], "minutes": e["minutes"], "left": short, "run_with": fit, **({"off_goal": og} if og else {}),
                                 "text": f"“{e['title']}” asks for {e['minutes']} cloud minutes and the notebook has {short} left. "
-                                        + (f"Run it with {fit} minutes, or raise the limit." if fit else "Raise the limit to approve it.")})
+                                        + (f"It's off-goal ({og}): review it first." if og else
+                                           f"Run it with {fit} minutes, or raise the limit." if fit else "Raise the limit to approve it.")})
                     break
         mc = getattr(hub, "modelcalls", None)            # runs call models at the hub's own address: it must resolve
         if mc and rt and rt.get("cloud") and me is not None and me in rows and "owner" in rows[me].keys() and rows[me]["owner"]:
@@ -1687,6 +1699,7 @@ class Labs:
                                                                    for i, x in enumerate(run_rules, 1))) if run_rules else "No rules for every run now."
                     note = f"{note} {said}" if note else f"{me['handle']} changed the rules every run must keep. {said}"
                     sets.append("run_rules=?"); args.append(json.dumps(run_rules))
+                    realign_waiting(c, r["thread"], run_rules)
             if note:
                 self.event(c, r, "settings", note.strip(), by=me["handle"])
             if sets:

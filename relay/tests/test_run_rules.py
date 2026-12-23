@@ -207,8 +207,7 @@ def test_run_again_and_a_variant_keep_the_first_runs_answers(lab):
     again = c.post(f"/experiments/{e['id']}/again", headers=H(kobby))
     assert again.status_code == 200, again.text
     a = again.json()
-    assert a["off_goal"] == "breaks rule 1" and a["rules"] == e["rules"]
-    assert a["status"] == "proposed", "the person's run again of an off-goal run still waits for its review"
+    assert a["off_goal"] is None and a["status"] != "proposed", "a person's own run again is theirs to make: it runs"
     from relay.experiments import ExperimentIn, RuleAnswerIn
     ex = app.state.experiments
     v = ex.propose("cc", ExperimentIn(lab=x["id"], title="Variant", code="print(2)", from_run=e["id"]))   # gives none of its own
@@ -232,3 +231,34 @@ def test_the_persons_claude_approves_an_off_goal_run_only_anyway(lab):
     res, text = call(c, k, "approve_run", {"run": e["id"], "anyway": True})
     assert not res["isError"], text
     assert run(app, e["id"])["status"] != "proposed"
+
+
+def test_a_persons_new_version_of_an_agents_off_goal_run_is_theirs(lab):
+    c, app, kobby, cc, x = lab
+    ruled(c, kobby, x)
+    _, e = propose(c, cc, x, [BREAK, KEEP, KEEP])
+    mine = c.post("/experiments", headers=H(kobby), json={"lab": x["id"], "title": "Fixed", "code": "print(2)", "replaces": e["id"]}).json()
+    assert mine["off_goal"] is None, "the agent's answers aren't put in the person's mouth"
+    assert c.post(f"/experiments/{mine['id']}/approve", headers=H(kobby), json={}).status_code == 200
+
+
+def test_pinning_rules_judges_runs_already_waiting(lab):
+    c, app, kobby, cc, x = lab
+    _, early = propose(c, cc, x)                              # queued before any rule
+    assert early["off_goal"] is None
+    ruled(c, kobby, x)
+    assert c.get(f"/experiments/{early['id']}", headers=H(kobby)).json()["off_goal"] == "doesn't say on rules 1, 2 and 3"
+    refused = c.post(f"/experiments/{early['id']}/approve", headers=H(kobby), json={})
+    assert refused.status_code == 400 and "anyway" in refused.json()["detail"]
+
+
+def test_changing_or_clearing_rules_follows_the_answers(lab):
+    c, app, kobby, cc, x = lab
+    ruled(c, kobby, x)
+    _, e = propose(c, cc, x, [BREAK, KEEP, KEEP])
+    ruled(c, kobby, x, [RULES[1], RULES[0]])                   # reordered: the answer follows its rule's text
+    assert c.get(f"/experiments/{e['id']}", headers=H(kobby)).json()["off_goal"] == "breaks rule 2"
+    ruled(c, kobby, x, [])                                     # no rules now: nothing waits on one
+    got = c.get(f"/experiments/{e['id']}", headers=H(kobby)).json()
+    assert got["off_goal"] is None and got["rules"] == []
+    assert c.post(f"/experiments/{e['id']}/approve", headers=H(kobby), json={}).status_code == 200

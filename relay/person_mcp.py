@@ -114,7 +114,7 @@ ACT_TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "run": {"type": "string", "description": "The run's id, ex_…"},
          "minutes": {"type": "integer", "minimum": 1, "description": "Optional: a lower time limit than the run asked for, in minutes"},
-         "anyway": {"type": "boolean", "description": "Approve an off-goal run all the same: the run and its results stay marked off-goal. Only when the person said so."}},
+         "anyway": {"type": "boolean", "description": "Approve an off-goal run all the same; its cell stays marked off-goal. Only when the person said so."}},
          "required": ["run"], "additionalProperties": False}},
     {"name": "decline_run", "title": "Decline a run",
      "description": "Decline a run that waits for this person's OK. It doesn't run; its agent is told.",

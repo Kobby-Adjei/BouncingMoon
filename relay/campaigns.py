@@ -622,7 +622,7 @@ class Campaigns:
         """Why a proposed run needs the head after all, or None when the night's lease covers it."""
         from .experiments import off_goal
         og = off_goal(x)
-        if og:                                       # drift: only the head runs a run that breaks the notebook's rules
+        if og:                                       # drift: a run that breaks the notebook's rules runs only when its approver says anyway
             return f"it's off-goal: it {og}."
         if bool(x["network"]) if "network" in x.keys() else False:
             return "it needs the internet, and tonight's runs don't get it."

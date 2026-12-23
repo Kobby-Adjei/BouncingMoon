@@ -7221,7 +7221,7 @@ async function reviewRun(lab, id, run, offer) {
         : run?.minutes > 0 ? h("p", { text: `Time limit ${plural(run.minutes, "minute")}.` }) : null,
       h("p", { text: cap ? `Model calls can spend up to ${cap}. Computer charges are billed separately by the provider, if applicable.`
         : "There is no model-call budget on this run. The computer provider may charge for runtime." }),
-      off ? h("p", { class: "hint", "data-k": "off-goal-hint", text: `The run and its results are marked off-goal: ${off} wherever they show.` }) : null,
+      off ? h("p", { class: "hint", "data-k": "off-goal-hint", text: `Its cell in the notebook stays marked off-goal (${off}).` }) : null,
       h("p", { class: "hint", text: "Keep waiting leaves this request open. Decline run in its menu dismisses it without running the code." })],
     run: async () => {
       if (LAB !== lab) throw new Error("That approval was for another notebook.");

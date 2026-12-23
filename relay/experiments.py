@@ -1630,13 +1630,13 @@ class Experiments:
             return None
         if body.rules is not None:
             return align_answers(rules, body.rules)
+        a = c.execute("SELECT role FROM agents WHERE handle=?", (me,)).fetchone()
+        if a is not None and a["role"] == "human":
+            return None                             # a person's own run (a version or run again too) is theirs to make
         src = next((x for x in (again_of, body.replaces, body.from_run) if x and str(x).startswith("ex_")), None)
         first = c.execute("SELECT rule_answers FROM experiments WHERE id=? AND thread=?", (src, lab["thread"])).fetchone() if src else None
         before = answers_of(first) if first is not None else []
-        if before:
-            return align_answers(rules, None, before)
-        a = c.execute("SELECT role FROM agents WHERE handle=?", (me,)).fetchone()
-        return align_answers(rules) if a is None or a["role"] != "human" else None
+        return align_answers(rules, None, before) if before else align_answers(rules)
 
     @staticmethod
     def _covered_ok(c, me: str, lab, task: Optional[int], at: Optional[float] = None) -> bool:
