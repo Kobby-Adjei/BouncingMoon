@@ -435,8 +435,12 @@ class Tasks:
             # tasks waiting on it are their owners' turn (_readers_go), so a task parked on a run never waits forever
             c.execute("CREATE TABLE IF NOT EXISTS ended_runs(run TEXT PRIMARY KEY)")
             if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='experiments'").fetchone():
-                c.execute("CREATE TRIGGER IF NOT EXISTS run_readers_go AFTER UPDATE OF status ON experiments"
-                          " WHEN OLD.status IN ('proposed','approved','running') AND NEW.status NOT IN ('proposed','approved','running')"
+                # it fires when a run stops being one that ends by itself (GOING): it ended, or it was sent back to wait
+                # for an OK (a stranded run that calls models, a machine taken back), which no longer holds a task
+                # (run_going). Dropped first: CREATE TRIGGER IF NOT EXISTS would keep an older hub's rule
+                c.execute("DROP TRIGGER IF EXISTS run_readers_go")
+                c.execute("CREATE TRIGGER run_readers_go AFTER UPDATE OF status ON experiments"
+                          " WHEN OLD.status IN ('approved','running') AND NEW.status NOT IN ('approved','running')"
                           " BEGIN INSERT OR IGNORE INTO ended_runs(run) VALUES (NEW.id); END")
             if "stopped_by" not in cols:                                         # who stopped it, when, and whether its agent heard
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN stopped_by TEXT")
@@ -453,6 +457,26 @@ class Tasks:
             # a person's own run is read in its cell: the hidden "read its output" tasks older hubs gave people are closed
             c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE run IS NOT NULL AND status IN ('waiting','working')"
                       " AND owner IN (SELECT handle FROM agents WHERE role='human')", (hub.now(),))
+            if not c.execute("SELECT 1 FROM meta WHERE key='readers_freed_v1'").fetchone():
+                self.free_unheld_readers(c)
+                c.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('readers_freed_v1', '1')")
+
+    def free_unheld_readers(self, c) -> list:
+        """Once, on a hub from before Dec 23: tasks that waited on a run nothing holds them for any more (one waiting for
+        an OK, or declined) are their owners' turn, as release_readers makes them when a run ends. Task 1664 waited on
+        ex_142a32b8bb, which waited for an OK, and would never have been offered."""
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
+            return []
+        freed = []
+        for t in c.execute("SELECT * FROM lab_tasks WHERE status='waiting' AND (run IS NOT NULL OR id IN (SELECT task FROM task_waits))"
+                           " ORDER BY id").fetchall():
+            if self.run_going(c, t):
+                continue
+            c.execute("UPDATE lab_tasks SET turn=?, touched=? WHERE id=?", (self._turn(c), self.hub.now(), t["id"]))
+            if not t["held"]:
+                self._woke(t["owner"], t["id"])
+            freed.append(t["id"])
+        return freed
 
     # ------------------------------------------------------------ reading
     def row(self, c, n: int):

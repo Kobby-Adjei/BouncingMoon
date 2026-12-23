@@ -195,8 +195,8 @@ def test_a_run_that_asks_a_little_more_cloud_time_than_is_left_starts_with_what_
     assert c.post(f"/experiments/{e['id']}/approve", headers=H(agent), json={"minutes": 58}).status_code == 400
     r = c.post(f"/experiments/{e['id']}/approve", headers=H(kobby), json={"minutes": 61})
     assert r.status_code == 400 and "can only lower a run's time limit" in r.text, r.text
-    r = c.post(f"/experiments/{e['id']}/approve", headers=H(kobby), json={"minutes": 59})      # still more than is left
-    assert r.status_code == 400 and "this asks for 59" in r.text, r.text
+    r = c.post(f"/experiments/{e['id']}/approve", headers=H(kobby), json={"minutes": 59})      # still more than is left: said
+    assert r.status_code == 400 and said in r.text, r.text                                     # with what the run asked for
     assert row(app, e["id"])["minutes"] == 60 and row(app, e["id"])["asked_minutes"] is None   # a refused Approve changes nothing
     assert not any("to stop at" in t for t in events(app, x["id"]))
     got = c.post(f"/experiments/{e['id']}/approve", headers=H(kobby), json={"minutes": 58}).json()

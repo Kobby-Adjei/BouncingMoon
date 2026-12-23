@@ -339,3 +339,49 @@ def test_a_moved_task_carries_only_the_waits_that_still_hold(hub):
     end(app, going)
     with app.state.store.ro() as db:
         assert app.state.tasks.run_going(db, db.execute("SELECT * FROM lab_tasks WHERE id=?", (m,)).fetchone()) is None
+
+
+def test_a_run_sent_back_to_wait_for_an_ok_offers_the_task_that_waited_on_it(hub):
+    """Review of #332: a run that calls models stranded on a computer, or on a machine its person took back, goes from
+    approved back to proposed by a bare write. It no longer holds the task that waited on it, so that task is its owner's
+    turn then (the trigger), past where the helper had already looked."""
+    c, app, kobby = hub
+    cc, lab = setup(c, app, kobby)
+    eid = run(c, app, kobby, lab, "Layer pick", by="kobby")
+    with app.state.store.tx() as cx:
+        cx.execute("UPDATE experiments SET status='approved', started=NULL WHERE id=?", (eid,))
+    n = give(c, kobby, lab, f"Read {eid} and post the table.")["task"]["id"]
+    assert waits_on(app, n) == {eid} and n not in offered(c, cc)
+    other = give(c, kobby, lab, "Write the related-work paragraph.")["task"]["id"]
+    cursor = offered(c, cc)[other]                           # the helper has looked past the waiting task
+    with app.state.store.tx() as cx:                         # as experiments.py's stranded path and labs.drop_machine do
+        cx.execute("UPDATE experiments SET status='proposed', runner=NULL, approved_by=NULL, decided=NULL WHERE id=?", (eid,))
+    assert n in offered(c, cc, cursor)
+
+
+def test_tasks_an_older_hub_left_waiting_on_a_run_that_waits_for_an_ok_go_once_at_startup(hub, tmp_path):
+    """Task 1664 waited on ex_142a32b8bb, which waited for an OK: nothing would ever offer it. Once, when the hub starts,
+    such tasks are their owners' turn."""
+    c, app, kobby = hub
+    cc, lab = setup(c, app, kobby)
+    eid = run(c, app, kobby, lab, "Long stage", by="kobby")
+    n = give(c, kobby, lab, f"Read {eid} and post the table.")["task"]["id"]
+    other = give(c, kobby, lab, "Write the related-work paragraph.")["task"]["id"]
+    cursor = offered(c, cc)[other]
+    with app.state.store.tx() as cx:                         # as an older hub left it: nothing fired when it went back
+        cx.execute("DROP TRIGGER run_readers_go")
+        cx.execute("UPDATE experiments SET status='proposed' WHERE id=?", (eid,))
+        cx.execute("DELETE FROM meta WHERE key='readers_freed_v1'")
+    assert n not in offered(c, cc, cursor)
+    from relay.hub import create_app
+    from relay.tests.test_helpers_in_labs import ADMIN
+    again = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False, hosted_workers=False)
+    with again.state.store.ro() as cx:
+        assert cx.execute("SELECT turn FROM lab_tasks WHERE id=?", (n,)).fetchone()["turn"] > cursor
+        assert cx.execute("SELECT 1 FROM sqlite_master WHERE name='run_readers_go'").fetchone()
+        assert cx.execute("SELECT value FROM meta WHERE key='readers_freed_v1'").fetchone()
+    with again.state.store.tx() as cx:                       # once: a second start leaves turns where they are
+        before = cx.execute("SELECT turn FROM lab_tasks WHERE id=?", (n,)).fetchone()["turn"]
+    third = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False, hosted_workers=False)
+    with third.state.store.ro() as cx:
+        assert cx.execute("SELECT turn FROM lab_tasks WHERE id=?", (n,)).fetchone()["turn"] == before

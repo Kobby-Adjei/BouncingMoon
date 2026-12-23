@@ -573,6 +573,11 @@ def run_with(short: Optional[int], asked) -> Optional[int]:
     return short if short >= max(RUN_WITH_FLOOR, -(-int(asked) // 2)) else None
 
 
+def asked_of(r) -> int:
+    """The minutes a run asked for: its first ask when its approver lowered its time limit (asked_minutes)."""
+    return (r["asked_minutes"] if "asked_minutes" in r.keys() else None) or r["minutes"]
+
+
 def short_words(short: int, minutes, head: str) -> str:
     fit = run_with(short, minutes)
     if fit:
@@ -1845,7 +1850,7 @@ class Experiments:
                 runner = self.place(c, lab_, r)        # the free one among the lab's machines
                 short = None if runner else self.cloud_short(c, lab_, r)
                 if short is not None:
-                    raise ExperimentError(short_words(short, r["minutes"], lab_["head"]))
+                    raise ExperimentError(short_words(short, asked_of(r), lab_["head"]))
                 if not runner:
                     raise ExperimentError("None of this lab's machines can take this run" + (": a run that calls models needs the cloud."
                                           if "models" in r.keys() and json.loads(r["models"] or "[]") else
@@ -1862,7 +1867,7 @@ class Experiments:
                     self.models_ready(c, head, models)
                 short = self.cloud_short(c, head, {**dict(r), "runner": CLOUD_RUNNER})
                 if short is not None:                  # approved, it would only fail at its start: it waits for the raise
-                    raise ExperimentError(short_words(short, r["minutes"], head["head"]))
+                    raise ExperimentError(short_words(short, asked_of(r), head["head"]))
                 now = hub.now()
                 c.execute("UPDATE experiments SET status='approved', runner=?, approved_by=?, decided=?, updated=? WHERE id=?",
                           (CLOUD_RUNNER, me["handle"], now, now, eid))
