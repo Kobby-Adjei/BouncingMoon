@@ -113,7 +113,7 @@ def test_tools_differ_by_scope_and_a_read_key_cant_act(hub):
     r, a = names(read), names(act)
     assert set(r) == {"needs_me", "my_notebooks", "notebook_status", "task", "run", "agents"}
     assert set(a) - set(r) == {"approve_run", "decline_run", "retry_task", "give_task_to", "drop_task", "go_ahead", "answer",
-                               "sign_off", "pause_notebook", "resume_notebook", "ask_notebook"}
+                               "sign_off", "pause_notebook", "resume_notebook", "ask_notebook", "note_task"}
     assert all(tl["annotations"]["readOnlyHint"] for tl in r.values())
     assert all(a[n]["annotations"]["destructiveHint"] and not a[n]["annotations"]["readOnlyHint"] for n in set(a) - set(r))
     res, text = call(c, read, "approve_run", {"run": eid})
@@ -300,3 +300,59 @@ def test_ask_notebook_starts_work_for_the_lead_as_the_chat_box_does(hub):
     # bea isn't in the notebook: her Claude can't ask it anything
     res, text = call(c, key(c, t["bea"])["key"], "ask_notebook", {"lab": x["id"], "what": "hello"})
     assert res["isError"]
+
+
+def agent_call(c, tok, name, args):
+    """A connected agent's own tool call (/mcp): what it reads at the end of the result."""
+    r = c.post("/mcp", headers=H(tok), json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}})
+    assert r.status_code == 200, r.text
+    return r.json()["result"]["content"][0]["text"]
+
+
+def test_note_task_reaches_the_working_agent_mid_task_as_a_reply_on_its_cell_does(hub):
+    c, app, t, x, eid, t1, t2 = hub
+    k = key(c, t["kobby"])["key"]
+    with app.state.store.ro() as cx:
+        tasks_before = cx.execute("SELECT COUNT(*) FROM lab_tasks").fetchone()[0]
+    n = len(events(c, t["kobby"], x))
+    res, text = call(c, k, "note_task", {"task": t1, "text": "Change of plan: use 5 seeds, not 3."})
+    assert not res["isError"], text
+    assert text.startswith("Sent to lead-bot.") and res["structuredContent"]["did"] == "note"
+    with app.state.store.ro() as cx:                     # a note on the task under way, not new work
+        assert cx.execute("SELECT COUNT(*) FROM lab_tasks").fetchone()[0] == tasks_before
+        assert cx.execute("SELECT status FROM lab_tasks WHERE id=?", (t1,)).fetchone()["status"] == "working"
+    # lead-bot (a connected agent) gets it at the end of its next tool result, once
+    got = agent_call(c, t["lead"], "search_lab", {"lab": x["id"], "query": "seeds"})
+    assert f"Note from kobby on task {t1}: Change of plan: use 5 seeds, not 3." in got, got
+    assert "Note from kobby" not in agent_call(c, t["lead"], "search_lab", {"lab": x["id"], "query": "seeds"})
+    mine = [e for e in events(c, t["kobby"], x)[n:] if e["by"] == "kobby"]
+    assert mine and all(e["text"].endswith("(via Claude)") for e in mine)
+    # on a stuck task, as the cell's reply does: it tries again, with the note
+    res, text = call(c, k, "note_task", {"task": t2, "text": "Use the cached numbers."})
+    assert not res["isError"], text
+    with app.state.store.ro() as cx:
+        assert cx.execute("SELECT status FROM lab_tasks WHERE id=?", (t2,)).fetchone()["status"] in ("waiting", "working")
+    with app.state.store.tx() as cx:                     # a sign-off is given with sign_off, not as a note
+        s = app.state.tasks.give(cx, "relay", x["id"], "kobby", "Sign off Plan.", kind="signoff")["task"]["id"]
+    res, text = call(c, k, "note_task", {"task": s, "text": "Looks fine."})
+    assert res["isError"] and "sign_off" in text, text
+    res, text = call(c, k, "note_task", {"task": t1, "text": "   "})
+    assert res["isError"] and "what to tell" in text
+    res, text = call(c, k, "note_task", {"task": t1, "text": "x" * 2001})
+    assert res["isError"] and "2000 characters" in text
+
+
+def test_note_task_is_only_for_who_may_reply_on_the_task(hub):
+    c, app, t, x, eid, t1, t2 = hub
+    with app.state.store.ro() as cx:
+        before = cx.execute("SELECT COUNT(*) FROM task_notes WHERE task=?", (t1,)).fetchone()[0]
+    # bea isn't in the notebook; ann is, but she neither heads it, gave the task, nor runs lead-bot
+    res, text = call(c, key(c, t["bea"])["key"], "note_task", {"task": t1, "text": "Stop and use 10 seeds."})
+    assert res["isError"] and "that you're in" in text, text
+    res, text = call(c, key(c, t["ann"])["key"], "note_task", {"task": t1, "text": "Stop and use 10 seeds."})
+    assert res["isError"] and "Only the lab's head, whoever gave the task, or the agent's person" in text, text
+    res, text = call(c, key(c, t["kobby"], "read")["key"], "note_task", {"task": t1, "text": "Use 10 seeds."})
+    assert res["isError"] and "can only read" in text
+    with app.state.store.ro() as cx:
+        assert cx.execute("SELECT COUNT(*) FROM task_notes WHERE task=?", (t1,)).fetchone()[0] == before
+    assert "Note from" not in agent_call(c, t["lead"], "search_lab", {"lab": x["id"], "query": "seeds"})

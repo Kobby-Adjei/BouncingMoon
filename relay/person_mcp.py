@@ -29,6 +29,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field, ValidationError
 
 from .connector import initialized, newer_client, rpc_error
+from .talk import NOTE_MAX
 
 SCHEMA = """
 -- a person's keys for their own Claude (person_mcp.py): only the hash is kept, and scope is 'read' or 'act'
@@ -50,7 +51,8 @@ INSTRUCTIONS = (
     "Start with `needs_me` (what waits on them) or `my_notebooks`, then `notebook_status` for one notebook: what it waits "
     "on and on whom, stuck work and why, the current step. `task`, `run` and `agents` read one thing closely. "
     "With an act key you can also press the app's buttons for them: approve_run, decline_run, retry_task, give_task_to, "
-    "drop_task, go_ahead, answer, sign_off, pause_notebook, resume_notebook, and ask_notebook to start new work as the "
+    "drop_task, go_ahead, answer, sign_off, pause_notebook, resume_notebook, note_task to tell an agent something about "
+    "a task it already has (a change of plan reaches it while it works), and ask_notebook to start new work as the "
     "notebook's chat box does. Each act is recorded in the notebook's history "
     "as theirs, done via Claude. Tell them what you are about to do and why before each act, and act only on what they "
     "asked for. Speak plainly: name runs and tasks by what they do, not only by their ids."
@@ -131,9 +133,23 @@ ACT_TOOLS = [
                     "When an idea's locked test is older than the plan, it says so and signs off only with confirm.",
      "inputSchema": {**_lab_arg(), "properties": {**_lab_arg()["properties"], "confirm": {
          "type": "boolean", "description": "Sign off even though an idea's locked test was made before the last plan change"}}}},
+    {"name": "note_task", "title": "Add a note to a task",
+     "description": "Tell an agent something about a task it has, as a reply on the task's cell in the app does. While the "
+                    "agent works on it, the note reaches it with its next step (a connected agent reads \"Note from <person> on "
+                    "task N: …\" at the end of its next tool result), so a change of plan lands in the work under way. If the "
+                    "task is waiting to start, the note goes with what it asks. If it is done, the task goes back to its agent "
+                    "with the note; if stuck, the agent tries again with it; if stopped, it carries on with it. If the agent has "
+                    "a question open, these words are its answer. A bare yes such as \"go ahead\" approves what waits for this "
+                    "person's OK there (a run, or work it hands on), and a bare no to \"Start it?\" declines the run, as in the "
+                    "app, so say a note in full words. A sign-off is given with sign_off, not here. The head, whoever gave the "
+                    "task and the agent's own person can reply on it; sending a done or stuck task back is for the head or "
+                    "the giver.",
+     "inputSchema": _task_arg({"text": {"type": "string", "description": f"What to tell the agent, in the person's words "
+                                                                       f"({NOTE_MAX} characters at most)"}}, ("task", "text"))},
     {"name": "ask_notebook", "title": "Ask a notebook's agents",
      "description": "Ask or tell a notebook's agents something new, as the box at the bottom of the notebook does: it becomes a "
-                    "task for the lead agent, or for the agent named in to. Use it to start work, such as a search for prior papers.",
+                    "task for the lead agent, or for the agent named in to. Use it to start work, such as a search for prior papers. "
+                    "To change or add to a task an agent already has, use note_task.",
      "inputSchema": {"type": "object", "properties": {
          "lab": {"type": "string", "description": "The notebook: its id (lab_…), its number or its exact name"},
          "what": {"type": "string", "description": "What to ask or tell, in the person's words (1000 characters at most)"},
@@ -660,6 +676,20 @@ def mount(app, hub) -> None:
         x = press("POST", "/labs/{lab_id}/step", me, lab_id=lab["id"], body=body(MoveIn, to=s["step"] + 1, seen=stale))
         return f"Signed off. {lab['name']} is now on step {s['step'] + 2}: {steps[s['step'] + 1]['name']}.", x
 
+    def tool_note_task(me, args):
+        """A reply on the task's cell, as the app's: the same route, so the same rights and the same effect by status."""
+        n = task_n(args)
+        text = str(args.get("text") or "").strip()
+        if not text:
+            raise Refused("text: what to tell the agent about the task.")
+        if len(text) > NOTE_MAX:
+            raise Refused(f"A note holds up to {NOTE_MAX} characters. This one has {len(text)}.")
+        t = task_row(me, n)
+        if t.get("kind") == "signoff":
+            raise Refused(f"Task {n} is a step's sign-off: give it with sign_off, or note the lead's work instead.")
+        x = press("POST", "/tasks/{n}/reply", me, n=n, body=body(ReplyIn, text=text))
+        return said(x, f"Sent to {t['owner']}."), x
+
     def tool_ask_notebook(me, args):
         lab = lab_of(me, args.get("lab"))
         what = str(args.get("what") or "").strip()
@@ -697,7 +727,7 @@ def mount(app, hub) -> None:
                 "task": tool_task, "run": tool_run, "agents": tool_agents,
                 "approve_run": tool_approve_run, "decline_run": tool_decline_run, "retry_task": tool_retry_task,
                 "give_task_to": tool_give_task_to, "drop_task": tool_drop_task, "go_ahead": tool_go_ahead, "answer": tool_answer,
-                "sign_off": tool_sign_off, "ask_notebook": tool_ask_notebook, "pause_notebook": lambda me, a: tool_pause(me, a, True),
+                "sign_off": tool_sign_off, "note_task": tool_note_task, "ask_notebook": tool_ask_notebook, "pause_notebook": lambda me, a: tool_pause(me, a, True),
                 "resume_notebook": lambda me, a: tool_pause(me, a, False)}
 
     def labs_touched(me: dict, name: str, args: dict, data) -> set:
@@ -724,7 +754,7 @@ def mount(app, hub) -> None:
 
     ACT_WORDS = {"approve_run": "approved run {run}", "decline_run": "declined run {run}", "retry_task": "asked task {task} to try again",
                  "give_task_to": "gave task {task} to {to}", "drop_task": "dropped task {task}", "go_ahead": "OK'd task {task}",
-                 "answer": "answered task {task}", "sign_off": "signed off the step", "ask_notebook": "asked the notebook's agents something", "pause_notebook": "stopped everything",
+                 "answer": "answered task {task}", "note_task": "left a note on task {task}", "sign_off": "signed off the step", "ask_notebook": "asked the notebook's agents something", "pause_notebook": "stopped everything",
                  "resume_notebook": "resumed the notebook"}
 
     def act(me: dict, name: str, args: dict):
