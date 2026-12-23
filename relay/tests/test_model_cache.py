@@ -122,7 +122,7 @@ class FakeSandbox:
                     os.chmod(os.path.join(here, n), stat.S_IRUSR | stat.S_IRGRP)
                 os.chmod(here, stat.S_IRUSR | stat.S_IXUSR)
 
-    def exec(self, *args, workdir="/work", env=None):
+    def exec(self, *args, workdir="/work", env=None, timeout=None):
         args = list(args)
         if args[0] == "timeout":
             args = args[2:]
@@ -174,7 +174,8 @@ class FakeModal(types.ModuleType):
         return sb
 
     def cache_dir(self):
-        return self.volumes[MC.NAME].dir
+        (v,) = self.volumes.values()                       # the test's one notebook
+        return v.dir
 
     def tidy(self):
         for b in self.boxes:
@@ -256,7 +257,7 @@ def test_the_first_run_uploads_each_model_file_once_and_the_next_writes_and_uplo
     assert len(modal.volume_puts) == puts and len(written) == writes      # nothing uploaded, nothing written on the hub
     assert not [p for p, _ in modal.box_puts if "/models/" in p]
     assert not any(x.startswith("work_remote_") for x in os.listdir(app.state.files.tmp))
-    assert "model cache" not in r                                # nothing to say when it worked
+    assert MC.READ_ONLY in r and "copied in from the hub" not in r, r     # only that the models are read-only
 
 
 def test_the_cache_is_mounted_read_only_and_a_runs_code_cant_change_it(board, net, big, modal):
@@ -268,9 +269,10 @@ def test_the_cache_is_mounted_read_only_and_a_runs_code_cant_change_it(board, ne
               "    try:\n        open(p, how).write(b'poison'); print('WROTE', p)\n"
               "    except OSError as e:\n        print('refused', type(e).__name__)\n")
     r = run(app, labx, n, tamper)
-    assert "WROTE" not in r and r.count("refused") == 3, r
     mount = modal.created[-1]["volumes"][MC.MOUNT]
-    assert mount.read_only is True and mount.volume is modal.volumes[MC.NAME]      # Modal holds it read-only in the mount
+    assert mount.read_only is True and mount.volume.name == MC.volume_name(labx["id"])   # Modal holds it read-only in the mount
+    if os.geteuid() != 0:                                        # the stand-in's read-only is file modes, which root ignores
+        assert "WROTE" not in r and r.count("refused") == 3, r
     assert set(os.listdir(modal.cache_dir())) == {x["sha256"] for x in model_files(manifest(app, run(app, labx, n, READ))[1])}
     assert open(os.path.join(modal.cache_dir(), W_SHA), "rb").read() == WEIGHTS
     r2 = run(app, labx, fresh_task(app, labx), READ)             # the next run still reads the true bytes
@@ -396,3 +398,26 @@ def test_the_numbers_hub_disk_bytes_and_uploads_per_run(board, net, big, modal, 
     assert first == (total, 3)                                   # the first with the cache: the same, once, into the Volume
     assert after == [(0, 0), (0, 0)]                             # every run after: nothing written, nothing uploaded
     print(f"\nmodel set {model_bytes} B: before {before}, first {first}, after {after}")
+
+
+def test_each_notebook_has_its_own_volume_so_a_run_sees_only_its_notebooks_models():
+    a, b = MC.volume_name("lab_0123456789"), MC.volume_name("lab_abcdefabcd")
+    assert a != b and a.startswith(MC.NAME + "-") and re.fullmatch(r"[A-Za-z0-9_-]{1,63}", a)
+    assert re.fullmatch(r"[A-Za-z0-9_-]{1,63}", MC.volume_name("x/" * 80))
+
+
+def test_a_half_done_link_is_cleared_before_the_copy_writes_through_it(tmp_path):
+    """Linking that fails part-way: each file it gives up on is removed first, so the copy never writes into the mount."""
+    calls = []
+
+    class Box:
+        cache = types.SimpleNamespace(held=lambda: {W_SHA}, refresh=lambda: None,
+                                      link=lambda pairs: (_ for _ in ()).throw(RuntimeError("exec died")),
+                                      put=lambda *a, **kw: None)
+    src = tmp_path / "w"
+    src.write_bytes(WEIGHTS)
+    files = types.SimpleNamespace(local=lambda a: contextlib.nullcontext(str(src)))
+    errors, note = MC.bring(Box(), files, [("models/m/w", "art", W_SHA)], lambda box, rel, p: calls.append(("put", rel)),
+                            lambda box, rel: calls.append(("remove", rel)), log=lambda t: None)
+    assert not errors and calls == [("remove", "models/m/w"), ("put", "models/m/w")]
+    assert "copied in from the hub" in note and MC.READ_ONLY not in note

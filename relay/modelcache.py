@@ -3,7 +3,7 @@
 Before this, every GPU run copied each model it named from the hub: weights kept on Hugging Face were streamed to a
 temporary copy on the hub's disk, checked, uploaded into the machine and deleted (about 1.3 GB written and 1.3 GB
 uploaded for Pythia-160m and Qwen2.5-Coder-0.5B, run after run). Now each file goes up once, into the Volume
-`relay-models` in the run owner's own Modal account, at /<sha256>; later runs find it there and the hub's disk isn't
+`relay-models-<notebook>` in the run owner's own Modal account, at /<sha256>; later runs find it there and the hub's disk isn't
 touched.
 
 Modal's own Volume does the keeping (reuse before building): the hub puts files in with `batch_upload`, and every
@@ -19,9 +19,19 @@ import json
 import re
 from typing import Callable, Optional
 
-NAME = "relay-models"                 # one Volume per Modal account
+NAME = "relay-models"                 # the Volumes' names begin so: one per notebook, in the account that runs it
 MOUNT = "/models-cache"               # where every Modal machine has it, read-only
 SHA_RE = re.compile(r"[0-9a-f]{64}\Z")
+LINK_BATCH = 200                      # files linked per command in the machine (keeps its arguments short)
+LINK_SECONDS = 600                    # one batch's hashing and linking, at most
+READ_ONLY = ("The models in data/models/ are read-only (they come from the model cache): save changed weights elsewhere, "
+             "such as /work/out.")
+
+
+def volume_name(lab_id: str) -> str:
+    """The notebook's own Volume. One per notebook, not one per account: a machine sees every file in the Volume it
+    mounts, and a notebook's runs may see only that notebook's models, as before."""
+    return f"{NAME}-{re.sub(r'[^A-Za-z0-9_-]', '-', str(lab_id))}"[:63]
 
 # Run inside the machine: each (data path, sha256) is linked to the cached file only if the file hashes to it. Prints
 # {path: why} for those that weren't (missing, bad, or an error's name).
@@ -79,24 +89,28 @@ class Cache:
 
     def link(self, pairs: list) -> dict:
         """data/<rel> -> /models-cache/<sha> for each (rel, sha) whose cached file hashes right; {rel: why} for the rest."""
-        if not pairs:
-            return {}
-        # -I, from /: nothing an earlier cell left in /work (a json.py, say) is imported in its place
-        p = self.sb.exec("python", "-I", "-c", LINK, json.dumps(pairs), MOUNT, self.data_dir, workdir="/")
-        text = p.stdout.read()
-        if p.wait() != 0:
-            raise RuntimeError(f"linking failed: {(p.stderr.read() or '')[-200:]}")
-        return json.loads(text.strip().splitlines()[-1])
+        out = {}
+        for i in range(0, len(pairs), LINK_BATCH):
+            part = pairs[i:i + LINK_BATCH]
+            # -I, from /: nothing an earlier cell left in /work (a json.py, say) is imported in its place
+            p = self.sb.exec("python", "-I", "-c", LINK, json.dumps(part), MOUNT, self.data_dir, workdir="/", timeout=LINK_SECONDS)
+            text = p.stdout.read()
+            if p.wait() != 0:
+                raise RuntimeError(f"linking failed: {(p.stderr.read() or '')[-200:]}")
+            out.update(json.loads(text.strip().splitlines()[-1]))
+        return out
 
 
-def bring(box, files, items: list, put_path: Callable, log: Callable = print) -> tuple:
+def bring(box, files, items: list, put_path: Callable, remove_path: Optional[Callable] = None, log: Callable = print) -> tuple:
     """Each (rel, artifact, sha256) into the box at data/<rel>: from the Volume when the box has one, else (and for
     anything the Volume can't give) copied from the hub as before. Returns ({rel: the error that kept it out}, a note for
     the run, or "")."""
     errors: dict = {}
 
-    def copy(rel: str, artifact: str) -> None:
+    def copy(rel: str, artifact: str, clear: bool = False) -> None:
         try:
+            if clear and remove_path:                # a link a half-done linking left: a copy would write through it
+                remove_path(box, rel)
             with files.local(artifact) as path:
                 put_path(box, rel, path)
         except Exception as e:
@@ -166,6 +180,8 @@ def bring(box, files, items: list, put_path: Callable, log: Callable = print) ->
         a, sha = of[rel]
         if why == "bad":                             # in the Volume but not those bytes: copied in, and put right
             try:
+                if remove_path:
+                    remove_path(box, rel)
                 with files.local(a) as path:
                     put_path(box, rel, path)
                     try:
@@ -175,6 +191,8 @@ def bring(box, files, items: list, put_path: Callable, log: Callable = print) ->
             except Exception as e:
                 errors[rel] = e
         else:
-            copy(rel, a)
-    note = "The model cache couldn't give every file, so those were copied in from the hub." if broke or missed else ""
+            copy(rel, a, clear=True)
+    linked = any(rel not in missed for rel, _ in pairs)
+    note = " ".join(x for x in ("The model cache couldn't give every file, so those were copied in from the hub."
+                                if broke or missed else "", READ_ONLY if linked else "") if x)
     return errors, note

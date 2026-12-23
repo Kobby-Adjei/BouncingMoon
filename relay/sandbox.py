@@ -221,7 +221,8 @@ def remove_path(box, rel: str) -> None:
 def box_said(box, text: str) -> None:
     """A word for the run's notes about how its models went in (the model cache), until the notes are written."""
     try:
-        box.cache_said = text
+        had = getattr(box, "cache_said", "") or ""
+        box.cache_said = had if text in had else f"{had} {text}".strip()    # one model's word doesn't hide another's
     except AttributeError:
         pass
 
@@ -255,8 +256,9 @@ class ModalBox:
     allowlist). `env`: variables for the run's code only (the run's model token and the hub's proxy address)."""
     def __init__(self, token: str, network: bool = False, seconds: int = TASK_SECONDS, packages: tuple = (), gpu: Optional[str] = None,
                  env: Optional[dict] = None, hosts: Optional[list] = None, cpus: Optional[int] = None, memory_gb: Optional[int] = None,
-                 image_id: Optional[str] = None):
-        """image_id: the exact image an earlier run had (Run again), instead of building one from the recipe."""
+                 image_id: Optional[str] = None, models_volume: Optional[str] = None):
+        """image_id: the exact image an earlier run had (Run again), instead of building one from the recipe.
+        models_volume: the notebook's model cache (modelcache.volume_name), mounted read-only; none, no cache."""
         import modal
         tid, secret = token.split(":", 1)
         self.token = token                        # only to take it out of Modal's error words (scrub)
@@ -278,9 +280,10 @@ class ModalBox:
         # Out of reach, the machine starts without it and models are copied in as before
         self.cache, self.cache_note, mounts, vol = None, "", {}, None
         try:
-            vol = modal.Volume.from_name(modelcache.NAME, create_if_missing=True, client=self.client)
-            vol.hydrate()
-            mounts = {modelcache.MOUNT: vol.with_mount_options(read_only=True)}
+            if models_volume:
+                vol = modal.Volume.from_name(models_volume, create_if_missing=True, client=self.client)
+                vol.hydrate()
+                mounts = {modelcache.MOUNT: vol.with_mount_options(read_only=True)}
         except Exception as e:
             print(f"[relay] model cache unreachable: {type(e).__name__}", flush=True)
             self.cache_note = "The model cache couldn't be reached, so the models were copied in from the hub."
@@ -291,14 +294,21 @@ class ModalBox:
                                         **({"gpu": gpu} if gpu else {}), **({"volumes": volumes} if volumes else {}))
         try:                                      # an image looked up by id may only be found missing here, when it's used
             try:
+                self.sb = None
                 self.sb = make(mounts)
+                self.sb.filesystem.make_directory("/work/out")
             except Exception as e:                # the Volume itself, gone or refused: the machine is made without it
-                if not mounts or not (isinstance(e, modal.exception.NotFoundError) or "volume" in str(e).lower()):
+                if not mounts or "volume" not in str(e).lower():
                     raise
                 print(f"[relay] model cache not mounted: {type(e).__name__}", flush=True)
+                if self.sb is not None:           # made, then failed at its mount: ended, never billed on
+                    try:
+                        self.sb.terminate()
+                    except Exception:
+                        pass
                 mounts, self.cache_note = {}, "The model cache couldn't be mounted, so the models were copied in from the hub."
                 self.sb = make({})
-            self.sb.filesystem.make_directory("/work/out")
+                self.sb.filesystem.make_directory("/work/out")
         except modal.exception.NotFoundError:
             if image_id:
                 raise ImageGone(GONE_WORDS) from None
@@ -730,6 +740,11 @@ class Cloud:
             c.execute("CREATE TRIGGER IF NOT EXISTS code_run_boxes_delete AFTER DELETE ON code_runs "
                       "BEGIN DELETE FROM code_run_boxes WHERE run = OLD.id; END")
 
+    def cache_of(self, lab_id: str) -> dict:
+        """The notebook's model cache, for a Modal machine (others take no such argument, and copy as before)."""
+        ok = isinstance(self.Box, type) and issubclass(self.Box, ModalBox)
+        return {"models_volume": modelcache.volume_name(lab_id)} if ok else {}
+
     # ------------------------------------------------------------ the key
     def has_key(self, person: str) -> bool:
         return bool(self.token(person))
@@ -950,7 +965,7 @@ class Cloud:
             # from the account's model cache when the machine has it (each file uploaded once, ever); else, and for any
             # file it can't give, as before: weights kept on Hugging Face streamed, checked, then put in
             errors, said = modelcache.bring(box, self.hub.files, [(rel, a, sha) for _, rel, a, _, sha in wanted], put_path,
-                                            log=lambda t: print(t, flush=True))
+                                            remove_path, log=lambda t: print(t, flush=True))
             if said:
                 box_said(box, said)
             for mid, rel, artifact, fsize, sha in wanted:
@@ -1097,7 +1112,8 @@ class Cloud:
                 fresh = None
                 try:
                     size = spec_of(lab)
-                    fresh = self.Box(token, network=False, packages=packages, cpus=size["cpus"], memory_gb=size["memory_gb"])
+                    fresh = self.Box(token, network=False, packages=packages, cpus=size["cpus"], memory_gb=size["memory_gb"],
+                                     **self.cache_of(lab["id"]))
                     state: dict = {}
                     staged = self.stage(fresh, lab, code=code, state=state, who=me)
                     frozen = fresh.run(FREEZE, 120)
@@ -1295,7 +1311,7 @@ class Cloud:
             size = m.get("spec") or {}                     # the same machine it had
             try:                                           # the very image it ran on, else one built from the recipe
                 box = self.Box(token, network=False, packages=pinned, cpus=size.get("cpus"), memory_gb=size.get("memory_gb"),
-                               **({"image_id": image} if image else {}))
+                               **({"image_id": image} if image else {}), **self.cache_of(r["lab"]))
             except ImageGone:
                 machine = "gone"                           # nothing ran: the person chooses a rebuilt machine, or not
                 raise
@@ -1339,7 +1355,8 @@ class Cloud:
                 models_here = [f for f in here if f.get("model")]
                 if models_here:                      # by their hash: from the model cache when the machine has it
                     errors, _ = modelcache.bring(box, hub.files, [(f["name"], hub.files.row(f["media"])["artifact"], f["sha256"])
-                                                                  for f in models_here], put_path, log=lambda t: print(t, flush=True))
+                                                                  for f in models_here], put_path, remove_path,
+                                                   log=lambda t: print(t, flush=True))
                     for f in models_here:
                         e = errors.get(f["name"])
                         if isinstance(e, RemoteError):
@@ -1641,7 +1658,7 @@ class Cloud:
                 attempt = uuid.uuid4().hex[:12]       # this process's try: only it may start the code (code_may_start)
                 ex.set_spec(eid, {"setup": True, "attempt": attempt, **carry})     # its machine is being made: a restart starts it afresh
                 box = self.Box(token, network=network, seconds=x["minutes"] * 60, packages=extra, gpu=gpu, cpus=size["cpus"],
-                               memory_gb=size["memory_gb"], **calls)
+                               memory_gb=size["memory_gb"], **calls, **self.cache_of(lab["id"]))
                 setup = {"cpus": size["cpus"], "memory_gb": size["memory_gb"], "gpu": gpu, **note, "setup": True, "attempt": attempt, **carry}
                 try:                                  # the machine, before its code starts: a restart ends it and starts again
                     setup["setup_box"] = box.box_id()
