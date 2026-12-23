@@ -353,7 +353,7 @@ def test_an_approved_run_starts_there_by_itself_comes_back_and_is_ended_there(ow
     assert code_run[code_run.index("--network") + 1] == "none" and "--gpus" in code_run
     pkgs_run = next(a for a in calls if a[:1] == ["run"] and f"bm-pkgs-{tag}" in a)
     for argv in (code_run, pkgs_run):                                               # not root, no capabilities, a memory cap
-        assert argv[argv.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}" and "HOME=/tmp" in argv
+        assert argv[argv.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}" and "HOME=/tmp" in argv and "USER=bm" in argv and "LOGNAME=bm" in argv
         assert argv[argv.index("--cap-drop") + 1] == "ALL" and argv[argv.index("--security-opt") + 1] == "no-new-privileges"
         assert argv[argv.index("--memory") + 1] == "14400m"
     assert ["kill", f"bm-run-{tag}", f"bm-pkgs-{tag}"] in calls                   # ended there by name

@@ -62,7 +62,7 @@ def hardened(x: dict) -> list:
     write is then the user's to remove, and code can't act as root on someone's computer."""
     if not x.get("tag"):
         return []
-    argv = ["--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"]
+    argv = ["--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-e", "USER=bm", "-e", "LOGNAME=bm", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"]
     return argv + (["--memory", f"{x['memory_mb']}m"] if x.get("memory_mb") else [])
 
 
