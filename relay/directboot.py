@@ -64,7 +64,7 @@ def name_of(spec: str) -> str:
 
 def make_venv(v: str, ship) -> str:
     for extra in ([], ["--without-pip"]):      # without ensurepip (python3-venv not installed): the server's pip
-        p = subprocess.run([sys.executable, "-m", "venv", "--system-site-packages", *extra, v], capture_output=True, text=True,
+        p = subprocess.run([sys.executable, "-m", "venv", "--system-site-packages", *extra, v], stdin=subprocess.DEVNULL, capture_output=True, text=True,
                            errors="replace", timeout=300)
         if p.returncode == 0:
             return os.path.join(v, "bin", "python")
@@ -79,7 +79,7 @@ def missing(py: str, packages: list) -> list:
     probe = ("import importlib.metadata as m, json, sys\nout = []\nfor n in json.loads(sys.argv[1]):\n    try:\n"
              "        m.distribution(n)\n    except Exception:\n        out.append(n)\nprint(json.dumps(out))\n")
     try:
-        got = subprocess.run([py, "-c", probe, json.dumps(sorted(set(names.values())))], capture_output=True, text=True, timeout=120)
+        got = subprocess.run([py, "-c", probe, json.dumps(sorted(set(names.values())))], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
         absent = set(json.loads(got.stdout.strip().splitlines()[-1]))
     except Exception:
         return list(packages)
@@ -104,7 +104,7 @@ def venv_for(packages: list, ship) -> str:
         ok = True
         if todo:
             t0 = time.time()
-            p = subprocess.run([py, "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--no-input", *todo],
+            p = subprocess.run([py, "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--no-input", *todo], stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=1800)
             ok = p.returncode == 0
             ship.say(f"[bm] installed {len(todo)} packages in {time.time() - t0:.0f}s" if ok
@@ -115,13 +115,15 @@ def venv_for(packages: list, ship) -> str:
 
 
 # ---------------------------------------------------------------- every process of the run
-def subreaper() -> None:
+def subreaper() -> str:
     """Orphans of the code come back to this process instead of init (Linux), so the tree can't be left."""
     try:
         import ctypes
-        ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0)          # PR_SET_CHILD_SUBREAPER
+        if ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) == 0:     # PR_SET_CHILD_SUBREAPER
+            return "orphans come back to the boot"
     except Exception:
         pass
+    return "no subreaper here"
 
 
 def parents() -> dict:
@@ -136,7 +138,7 @@ def parents() -> dict:
                     pass
         return out
     try:
-        for line in subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, timeout=30).stdout.splitlines():
+        for line in subprocess.run(["ps", "-A", "-o", "pid=,ppid="], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30).stdout.splitlines():
             a = line.split()
             if len(a) == 2 and a[0].isdigit() and a[1].isdigit():
                 out[int(a[0])] = int(a[1])
@@ -160,7 +162,7 @@ def tagged(tag: str) -> set:
                     pass
         return out
     try:                                        # macOS (the tests): ps shows the environment after the arguments
-        for line in subprocess.run(["ps", "-E", "-ww", "-A", "-o", "pid=,command="], capture_output=True, text=True,
+        for line in subprocess.run(["ps", "-E", "-ww", "-A", "-o", "pid=,command="], stdin=subprocess.DEVNULL, capture_output=True, text=True,
                                    errors="replace", timeout=30).stdout.splitlines():
             a = line.split()
             if a and a[0].isdigit() and want in a[1:]:
@@ -194,7 +196,7 @@ def alive(pid: int) -> bool:
 def end_all(root: int, tag: str, unit=None) -> None:
     """Every process of the run: SIGTERM, then SIGKILL after KILL_GRACE (its scope too, where there is one)."""
     if unit:
-        subprocess.run(["systemctl", "--user", "kill", "--signal=TERM", unit + ".scope"], capture_output=True, timeout=30)
+        quick(["systemctl", "--user", "kill", "--signal=TERM", unit + ".scope"], 10)
     pids = run_pids(root, tag)
     for p in pids:
         for kill in (lambda: os.killpg(p, signal.SIGTERM), lambda: os.kill(p, signal.SIGTERM)):
@@ -206,7 +208,7 @@ def end_all(root: int, tag: str, unit=None) -> None:
     while time.time() - t0 < KILL_GRACE and any(alive(p) for p in pids):
         time.sleep(0.2)
     if unit:
-        subprocess.run(["systemctl", "--user", "kill", "--signal=KILL", unit + ".scope"], capture_output=True, timeout=30)
+        quick(["systemctl", "--user", "kill", "--signal=KILL", unit + ".scope"], 10)
     for p in pids | run_pids(root, tag):
         for kill in (lambda: os.killpg(p, signal.SIGKILL), lambda: os.kill(p, signal.SIGKILL)):
             try:
@@ -232,20 +234,47 @@ def pss_kb(pids: set) -> int:
     return total
 
 
+def quick(argv: list, seconds: float):
+    """A short call that can't hold the boot: no stdin, a time limit; None when it didn't answer."""
+    try:
+        return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=seconds)
+    except Exception:
+        return None
+
+
 def scope_of(tag: str, memory_mb) -> tuple:
-    """(the argv prefix, the unit) for a systemd user scope with MemoryMax, where one can be made here; else ([], None)."""
-    if not tag or not shutil.which("systemd-run"):
-        return [], None
+    """(the argv prefix, the unit, what was found) for a systemd user scope with MemoryMax, where one can be made here
+    (the user's systemd answers, and a test scope with the same settings starts in seconds); else ([], None, why)."""
+    if not tag or not shutil.which("systemd-run") or not shutil.which("systemctl"):
+        return [], None, "no systemd"
     if not os.environ.get("XDG_RUNTIME_DIR") and os.path.isdir(f"/run/user/{os.getuid()}"):
         os.environ["XDG_RUNTIME_DIR"] = f"/run/user/{os.getuid()}"
-    try:
-        if subprocess.run(["systemd-run", "--user", "--scope", "--quiet", "true"], capture_output=True, timeout=20).returncode:
-            return [], None
-    except Exception:
-        return [], None
+    up = quick(["systemctl", "--user", "is-system-running"], 3)
+    if up is None or up.stdout.strip() not in ("running", "degraded"):
+        return [], None, "no user systemd"
+    props = ["-p", f"MemoryMax={memory_mb}M"] if memory_mb else []
+    t = quick(["systemd-run", "--user", "--scope", "--quiet", f"--unit=bm-probe-{tag}", *props, "--", "true"], 5)
+    if t is None or t.returncode:
+        return [], None, "systemd made no scope"
     unit = f"bm-run-{tag}"
-    return ["systemd-run", "--user", "--scope", "--quiet", f"--unit={unit}",
-            *(["-p", f"MemoryMax={memory_mb}M"] if memory_mb else []), "--"], unit
+    return ["systemd-run", "--user", "--scope", "--quiet", f"--unit={unit}", *props, "--"], unit, "a systemd scope with MemoryMax"
+
+
+def started(p, seconds: float = 10) -> bool:
+    """A scope's systemd-run becomes the code (it execs it): False if it is still systemd-run after seconds."""
+    if not os.path.isdir("/proc/self"):
+        return True
+    t0 = time.time()
+    while time.time() - t0 < seconds:
+        try:
+            if b"systemd-run" not in open(f"/proc/{p.pid}/cmdline", "rb").read().split(b"\0")[0]:
+                return True
+        except OSError:
+            return True                         # gone already: its exit says the rest
+        if p.poll() is not None:
+            return True
+        time.sleep(0.1)
+    return False
 
 
 NOW = {}                                            # the code's pid, tag and scope while it runs: for a Stop
@@ -266,9 +295,18 @@ def run(x: dict, work: str, py: str, ship) -> int:
            **{k: str(v) for k, v in x["code_env"].items()}, "BM_TAG": x.get("tag") or ""}
     for k in ("BM_RUN", "BM_HUB"):
         env.pop(k, None)
-    pre, unit = scope_of(x.get("tag") or "", x.get("memory_mb"))
-    p = subprocess.Popen(pre + [py, "-u", "cell.py"], cwd=work, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                         errors="replace", start_new_session=True)
+    pre, unit, how = scope_of(x.get("tag") or "", x.get("memory_mb"))
+    start = lambda pre: subprocess.Popen(pre + [py, "-u", "cell.py"], cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                         stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True)
+    p = start(pre)
+    if pre and not started(p):
+        end_all(p.pid, "", None)
+        p.wait()
+        pre, unit, how = [], None, "systemd's scope didn't start in 10 s"
+        p = start(pre)
+    ship.say(f"[bm] ending it: {NOW.get('reaper', 'no subreaper here')}, its processes from "
+             f"{'/proc' if os.path.isdir('/proc/self') else 'ps'}, memory by "
+             f"{'PSS' if os.path.exists(f'/proc/{p.pid}/smaps_rollup') else 'RSS where it can be read'}, {how if pre else 'no scope (' + how + ')'}")
     NOW.update(root=p.pid, tag=x.get("tag") or "", unit=unit)
     with open(os.path.join(x["home"], "code.pid"), "w") as f:   # a hint for the hub's end: the code can write it too
         f.write(str(p.pid))
@@ -314,7 +352,7 @@ def token_of(environ) -> dict:
 
 
 def main(environ=None) -> int:
-    subreaper()
+    NOW["reaper"] = subreaper()
     signal.signal(signal.SIGTERM, stopped)
     x = boot.env_of(token_of(environ if environ is not None else os.environ))
     os.environ.pop("BM_RUN", None)

@@ -190,6 +190,7 @@ class Fake:
 def own(board, monkeypatch, tmp_path):
     c, app, kobby, labx = board
     fake = Fake(tmp_path / "srv")
+    SERVERS[:] = [fake.dir]
     monkeypatch.setattr(sshbox, "SSH_BIN", fake.ssh)
     monkeypatch.setattr(sshbox, "getaddrinfo", fake.getaddrinfo)
     monkeypatch.setattr(sshbox, "WAIT_EVERY", 0.2)
@@ -240,9 +241,24 @@ def propose(c, kobby, labx, code, **kw):
     return x
 
 
+SERVERS = []                    # the fake servers' folders: their boots' own logs, said when a wait times out
+
+
+def seen(fn, wait, c=None, kobby=None, eid=None):
+    """until(), and on a time-out what the server's boot wrote (boot.log) and the run's log, so CI says why."""
+    try:
+        return until(fn, wait)
+    except AssertionError:
+        import glob
+        logs = "".join(f"\n--- {f}\n" + open(f, errors="replace").read()[-3000:]
+                       for d in SERVERS for f in glob.glob(os.path.join(d, "**", "boot.log"), recursive=True))
+        run = c.get(f"/experiments/{eid}", headers=H(kobby)).json() if c else {}
+        raise AssertionError(f"timed out; run {run.get('status')}: {(run.get('log') or '')[-2000:]}{logs or ' (no boot.log)'}") from None
+
+
 def ended(c, kobby, eid, wait=60):
-    return until(lambda: (lambda e: e if e["status"] not in ("approved", "running") else None)(
-        c.get(f"/experiments/{eid}", headers=H(kobby)).json()), wait)
+    return seen(lambda: (lambda e: e if e["status"] not in ("approved", "running") else None)(
+        c.get(f"/experiments/{eid}", headers=H(kobby)).json()), wait, c, kobby, eid)
 
 
 def private(app):
@@ -822,6 +838,7 @@ def test_a_run_without_docker_goes_straight_on_the_server_says_so_and_comes_back
     assert e["status"] == "done", (e["error"], e["log"])
     assert f"Your server: NVIDIA A10. {words}" in e["log"] and "venv True no token" in e["log"]
     assert "outside Docker: it can read ubuntu's files" in e["log"].split("venv True")[0]     # the boot says it too
+    assert "[bm] ending it: " in e["log"].split("venv True")[0]                         # which of the Linux-only steps it had
     assert e["ran_outside"] and e["notice"] == "Ran outside Docker on the head's server: its numbers can't be held to a sealed machine."
     assert e["machine"]["outside"]
     assert any(f["name"] == "result.txt" for f in c.get(f"/labs/{labx['id']}/files", headers=H(kobby)).json()["files"])
@@ -842,7 +859,8 @@ def test_stop_ends_a_run_without_docker_and_everything_it_started(own, monkeypat
     code = ("import os, subprocess, time\nchild = subprocess.Popen(['sleep', '120'])\n"
             "print('pids', os.getpid(), child.pid, flush=True)\ntime.sleep(120)\n")
     x = propose(c, kobby, labx, code)
-    got = until(lambda: (lambda l: l if "pids " in l else None)(c.get(f"/experiments/{x['id']}", headers=H(kobby)).json()["log"]), 60)
+    got = seen(lambda: (lambda l: l if "pids " in l else None)(c.get(f"/experiments/{x['id']}", headers=H(kobby)).json()["log"]), 60,
+               c, kobby, x["id"])
     pids = [int(p) for p in got.split("pids ")[1].split()[:2]]
     c.post(f"/experiments/{x['id']}/stop", headers=H(kobby))
     assert ended(c, kobby, x["id"], 40)["status"] == "stopped"
@@ -970,7 +988,7 @@ def test_a_run_that_double_forks_and_rewrites_its_pid_file_is_still_ended(own, m
             "time.sleep(0.5)\nopen('../code.pid', 'w').write('999999')\n"
             "print('escaped', flush=True)\ntime.sleep(120)\n")
     x = propose(c, kobby, labx, code)
-    until(lambda: "escaped" in c.get(f"/experiments/{x['id']}", headers=H(kobby)).json()["log"], 60)
+    seen(lambda: "escaped" in c.get(f"/experiments/{x['id']}", headers=H(kobby)).json()["log"], 60, c, kobby, x["id"])
     tag = rows(app)[-1]["instance"]
     from relay import directboot
     before = directboot.tagged(tag)
@@ -1085,3 +1103,27 @@ def test_the_hubs_shell_finds_the_servers_own_python_and_keeps_docker_host():
         out = subprocess.run(["sh", "-c", cmd], env={"HOME": "/home/k", "USER": "k", "LOGNAME": "k", "PATH": "/usr/bin:/bin", **there},
                              capture_output=True, text=True).stdout.strip()
         assert out.startswith(want + "|/home/k/.local/bin:/home/k/miniconda3/bin:"), out
+
+
+def test_a_scope_is_used_only_when_the_users_systemd_answers_and_makes_one_quickly(monkeypatch):
+    from relay import directboot
+    monkeypatch.setattr(directboot.shutil, "which", lambda n: "/usr/bin/" + n)
+    calls = []
+    answers = {}
+    monkeypatch.setattr(directboot, "quick", lambda argv, t: calls.append((argv, t)) or answers.get(argv[1] if argv[0] == "systemctl" else "run"))
+    ok = lambda out="", rc=0: type("P", (), {"stdout": out, "returncode": rc})()
+    assert directboot.scope_of("t1-1", 900) == ([], None, "no user systemd") and calls[-1][1] <= 3      # no answer: never tried
+    answers["--user"] = ok("offline", 1)
+    assert directboot.scope_of("t1-1", 900)[2] == "no user systemd"
+    answers["--user"] = ok("degraded", 1)
+    assert directboot.scope_of("t1-1", 900)[2] == "systemd made no scope" and calls[-1][1] <= 5           # tried, short
+    assert "MemoryMax=900M" in calls[-1][0] and "--unit=bm-probe-t1-1" in calls[-1][0]
+    answers["run"] = ok()
+    pre, unit, how = directboot.scope_of("t1-1", 900)
+    assert unit == "bm-run-t1-1" and pre[-1] == "--" and "MemoryMax=900M" in pre and how == "a systemd scope with MemoryMax"
+    hung = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        assert directboot.started(hung, 0.3)          # not Linux here, or not systemd-run: taken as started
+    finally:
+        hung.kill()
+        hung.wait()
