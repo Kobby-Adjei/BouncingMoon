@@ -76,6 +76,14 @@ CREATE INDEX IF NOT EXISTS lab_files_by_file ON lab_files(file);
 CREATE INDEX IF NOT EXISTS lab_files_by_task ON lab_files(lab, task);
 """
 
+def file_pointer(m: dict) -> str:
+    """A lab file as an agent is told of it: its name, id and size, never its contents."""
+    size = m.get("size")
+    big = None if size is None else f"{size / 2**20:.1f} MB" if size >= 2**20 else f"{max(1, round(size / 1024))} KB"
+    name = " ".join(str(m.get("name") or "a file").split())[:80]
+    return f"“{name}” ({m['id']}" + (f", {big})" if big else ")")
+
+
 # What each role is for: told to the agent when it reads its lab, so the role shapes how it works.
 ROLES = {
     "head": "Runs the lab: sets the question and the method, signs off the steps that need it.",
@@ -1080,6 +1088,33 @@ class Labs:
             version, prev = (before["v"] + 1, before["id"]) if before else (1, None)
             c.execute("UPDATE media SET version=?, prev=? WHERE id=?", (version, prev, mid))
 
+    def file_news(self, c, lab_id: str, by: str, m: dict) -> int:
+        """A person added a file: every agent with open work in the lab hears of it with its next tool result (talk.take),
+        or with the task when it starts. A pointer, never the file. The words are the hub's, so the task isn't locked
+        down for them (tasks.taint); the agent reads the file itself as it reads any lab file."""
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_notes'").fetchone():
+            return 0
+        text = f"Added a file: {file_pointer(m)}. Read it with read_file if it bears on this task."
+        n = 0
+        for t in c.execute("SELECT t.id FROM lab_tasks t JOIN agents a ON a.handle=t.owner WHERE t.lab=? AND t.owner!=?"
+                           " AND t.status IN ('waiting','working') AND a.role!='human'", (lab_id, by)).fetchall():
+            c.execute("INSERT INTO task_notes(task,lab,by,kind,text,at,effect) VALUES (?,?,?,?,?,?,?)",
+                      (t["id"], lab_id, by, "note", text, self.hub.now(), "file"))
+            n += 1
+        return n
+
+    def files_added(self, c, lab_id: str, owner: str, task: dict, cap: int = 10) -> list:
+        """The files people added to the lab while `owner` had no open work here: since its last task in the lab ended
+        (all of them if it had none) until this task was made. Those added later reached it as notes (file_news)."""
+        last = c.execute("SELECT MAX(finished) AS f FROM lab_tasks WHERE lab=? AND owner=? AND id!=? AND finished IS NOT NULL",
+                         (lab_id, owner, task["id"])).fetchone()
+        since = (last["f"] if last else None) or 0
+        rows = c.execute("SELECT m.id, m.name, m.size FROM lab_files f JOIN media m ON m.id=f.file JOIN agents a ON a.handle=f.by"
+                         " WHERE f.lab=? AND f.task IS NULL AND f.run IS NULL AND a.role='human' AND m.revoked IS NULL"
+                         " AND f.at>? AND f.at<=? ORDER BY f.at DESC, f.id DESC LIMIT ?",
+                         (lab_id, since, task["created"], cap)).fetchall()
+        return [file_pointer(dict(x)) for x in dict((x["id"], x) for x in rows).values()]
+
     def add_file(self, me: dict, ref, body: "FileIn") -> dict:
         """A member adds a file to the lab: something they uploaded, or a document as its name and text."""
         hub = self.hub
@@ -1113,6 +1148,8 @@ class Labs:
                     raise LabError("from_lab: that notebook has no file with the same content.")
             self.attach(c, r["id"], me["handle"], [m["id"]], from_lab=body.from_lab)
             self.event(c, r, "file", f"{me['handle']} added {m['name'] or 'a file'}.", by=me["handle"], ref=m["id"])
+            if hub.person_of(c, me["handle"]) == me["handle"]:
+                self.file_news(c, r["id"], me["handle"], m)
             hub.lab_changed(c, r["thread"])
         return self.files(me["handle"], r["id"], {m["id"]})["files"][0]
 

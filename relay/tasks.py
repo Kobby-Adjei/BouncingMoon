@@ -1125,6 +1125,10 @@ class Tasks:
                                                         "AND verdict IN ('shown','close') ORDER BY created, rowid LIMIT 5", (r["hypothesis"],))]
             from .labs import brief_of
             ctx["brief"] = brief_of(lab)
+            added = self.hub.labs.files_added(c, lab["id"], r["owner"], r)
+            if added:                                     # what the person brought in while it had nothing open here
+                ctx["files_added"] = {"say": "Files the people in this lab added since your last task here. Read the ones "
+                                      "that bear on this task with read_file.", "files": added}
             talk = getattr(self.hub, "talk", None)
             ctx["thread"] = talk.lines(c, n, me) if talk else []
             heard = talk.ids(c, n) if talk else []
