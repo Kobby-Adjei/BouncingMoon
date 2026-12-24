@@ -303,13 +303,15 @@ class Watch:
     A row is written before the launch (so a launch whose answer is lost is still looked for) and closed when Lambda
     says the machine is gone. `live`: rows whose run is going in this process; after a restart there are none, so the
     first round ends every machine the old process left on."""
+    TABLE, SCHEMA, NAME = "lambda_machines", SCHEMA, "lambda"    # sshbox.Watch keeps its own runs the same way
+
     def __init__(self, store, now, vault):
         self.store, self.now, self.vault = store, now, vault
         self.live: set = set()
         self.lock = threading.Lock()
         self.thread: Optional[threading.Thread] = None
         with store.tx() as c:
-            for stmt in SCHEMA.split(";"):
+            for stmt in self.SCHEMA.split(";"):
                 if stmt.strip():
                     c.execute(stmt)
             row = c.execute("SELECT id FROM lambda_hub").fetchone()
@@ -324,7 +326,7 @@ class Watch:
     def begin(self, owner: str, key: Optional[str], experiment: Optional[str], lives: float) -> int:
         now = self.now()
         with self.store.tx() as c:
-            row = c.execute("INSERT INTO lambda_machines(experiment, owner, key, created, deadline) VALUES (?,?,?,?,?)",
+            row = c.execute(f"INSERT INTO {self.TABLE}(experiment, owner, key, created, deadline) VALUES (?,?,?,?,?)",
                             (experiment, owner, key, now, now + lives)).lastrowid
         with self.lock:
             self.live.add(row)
@@ -333,12 +335,12 @@ class Watch:
 
     def launched(self, row: int, instance: str, t: dict, region: str) -> None:
         with self.store.tx() as c:
-            c.execute("UPDATE lambda_machines SET instance=?, type=?, label=?, region=?, per_hour=?, launched=? WHERE id=?",
+            c.execute(f"UPDATE {self.TABLE} SET instance=?, type=?, label=?, region=?, per_hour=?, launched=? WHERE id=?",
                       (instance, t["id"], t["label"], region, t["per_hour"], self.now(), row))
 
     def ended(self, row: int, why: str) -> None:
         with self.store.tx() as c:
-            c.execute("UPDATE lambda_machines SET ended=?, why=? WHERE id=? AND ended IS NULL", (self.now(), why, row))
+            c.execute(f"UPDATE {self.TABLE} SET ended=?, why=? WHERE id=? AND ended IS NULL", (self.now(), why, row))
 
     def adopt(self, row: int) -> None:
         """A machine the old hub process launched whose run goes on here (after a restart): not the watchdog's."""
@@ -352,11 +354,11 @@ class Watch:
 
     def row(self, row: int):
         with self.store.ro() as c:
-            return c.execute("SELECT * FROM lambda_machines WHERE id=?", (row,)).fetchone()
+            return c.execute(f"SELECT * FROM {self.TABLE} WHERE id=?", (row,)).fetchone()
 
     def open_rows(self) -> list:
         with self.store.ro() as c:
-            return c.execute("SELECT * FROM lambda_machines WHERE ended IS NULL ORDER BY id").fetchall()
+            return c.execute(f"SELECT * FROM {self.TABLE} WHERE ended IS NULL ORDER BY id").fetchall()
 
     def secret(self, r) -> Optional[str]:
         if r["key"]:
@@ -426,7 +428,7 @@ class Watch:
         with self.lock:
             if self.thread and self.thread.is_alive():
                 return
-            self.thread = threading.Thread(target=self._loop, daemon=True, name="relay-lambda-watch")
+            self.thread = threading.Thread(target=self._loop, daemon=True, name=f"relay-{self.NAME}-watch")
             self.thread.start()
 
     def _loop(self) -> None:
@@ -437,7 +439,7 @@ class Watch:
             try:
                 self.sweep()
             except Exception as e:
-                print(f"[relay] lambda watchdog: {type(e).__name__}", flush=True)
+                print(f"[relay] {self.NAME} watchdog: {type(e).__name__}", flush=True)
             with self.lock:
                 busy = bool(self.live)
             try:
@@ -679,7 +681,7 @@ class LambdaBox:
                 why = f"It reached its deadline ({int(seconds) // 60} minutes and setup), so the hub ended the machine."
                 break
             if not h.get("seen") and now - t0 > BOOT_SECONDS:
-                why = f"The Lambda machine didn't reach the hub in {BOOT_SECONDS // 60} minutes, so the hub ended it."
+                why = self.said_no_boot()
                 break
             if now - last_read >= POLL * 6:       # now and then: Lambda may have ended it (preempted, or ended at Lambda)
                 last_read = now
@@ -688,7 +690,7 @@ class LambdaBox:
                 except LambdaError as e:
                     status = "terminated" if e.code in ("global/object-does-not-exist", "global/not-found") else status
                 if status in ("terminated", "terminating", "preempted"):
-                    why = f"Lambda ended the machine ({status}) before the run finished."
+                    why = self.said_gone(status)
                     break
             time.sleep(min(POLL, 1.0))
         h = self.handoff.get(self.tok) or {}
@@ -706,6 +708,12 @@ class LambdaBox:
             err += f"\n[Stopped at the {int(seconds) // 60}-minute limit for one run.]"
         return {"stdout": "".join(lines), "stderr": err, "exit_code": code_, "stopped": stopped, "streamed": bool(out),
                 "machine_seconds": self.machine_seconds()}
+
+    def said_no_boot(self) -> str:
+        return f"The Lambda machine didn't reach the hub in {BOOT_SECONDS // 60} minutes, so the hub ended it."
+
+    def said_gone(self, status: str) -> str:
+        return f"Lambda ended the machine ({status}) before the run finished."
 
     def machine_seconds(self) -> float:
         if not self.launched_at:

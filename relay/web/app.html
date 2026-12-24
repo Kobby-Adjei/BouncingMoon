@@ -903,8 +903,14 @@ table.gpus .num { text-align: right; } table.gpus tr.on td { background: var(--w
 .lamck[aria-checked="true"] .bx { border-color: var(--ink); background: var(--ink); color: var(--bg); }
 table.gpus th { white-space: nowrap; } table.gpus tr.off td { color: var(--ink2); }
 table.gpus td.lamsold { white-space: nowrap; width: 6em; color: var(--ink2); font-size: 13.5px; }
+.sshaddr { display: grid; grid-template-columns: minmax(8em, 1fr) minmax(12em, 2fr) 6em; gap: 12px; align-items: start; }
+.sshaddr .field { width: 100%; }
+@media (max-width: 520px) { .sshaddr { grid-template-columns: 1fr 6em; } .sshaddr > :nth-child(2) { grid-column: 1 / -1; grid-row: 1; } }
+table.sshfound th { text-align: left; font-weight: 500; font-size: 15px; color: var(--ink2); padding: 6px 10px 6px 0; border-bottom: 1px solid var(--line2); width: 7.5em; white-space: nowrap; vertical-align: top; }
+table.sshfound td { padding: 6px 10px; vertical-align: top; overflow-wrap: anywhere; }
 .checks .wk { color: var(--amber); }
 .optrow { display: flex; align-items: center; gap: 8px; } .optrow > .opt { flex: 1; } .optrow > .link { flex: none; margin-right: 12px; font-size: 13.5px; }
+.optrow > .ib { flex: none; margin-right: 8px; }
 .opt > .box { display: inline-grid; place-items: center; flex: none; width: 18px; height: 18px; border: 1.5px solid var(--edge); border-radius: 4px; color: var(--ink); }
 .opt[aria-checked="true"] > .box { border-color: var(--ink); }
 button.opt:hover:not(:disabled) { background: var(--hover); }

@@ -13,13 +13,19 @@ Standard library only: it runs under the machine's own python3, before anything 
 5. out/ back to the hub with the exit code. The hub then ends the machine: it never ends itself (an OS shutdown on Lambda
    keeps billing), and this script never sees the person's Lambda key.
 
+On a person's own server (sshbox.py: the hub starts this over SSH, as the person's login user) BM_NO_INSTALL is set:
+nothing is installed (that takes root), and a missing Docker or GPU toolkit is said plainly instead. BM_TAG names the
+run's containers, so the hub can end this run alone on a server that has others.
+
 A test runs this same file against a hub on its own machine, with BM_DOCKER pointing at a stand-in for docker.
 """
+import getpass
 import io
 import json
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -46,7 +52,23 @@ def env_of(e) -> dict:
             "gpu": e.get("BM_GPU") == "1", "network": e.get("BM_NETWORK") == "1", "image": e["BM_IMAGE"],
             "packages": [p for p in e.get("BM_PACKAGES", "").split("\n") if p.strip()],
             "code_env": json.loads(e.get("BM_ENV") or "{}"),
-            "home": e.get("BM_HOME") or "/opt/bm", "docker": e.get("BM_DOCKER") or "docker"}
+            "home": e.get("BM_HOME") or "/opt/bm", "docker": e.get("BM_DOCKER") or "docker",
+            "no_install": e.get("BM_NO_INSTALL") == "1", "tag": e.get("BM_TAG") or "",
+            "memory_mb": int(e["BM_MEMORY_MB"]) if (e.get("BM_MEMORY_MB") or "").isdigit() else None}
+
+
+def hardened(x: dict) -> list:
+    """A person's own server (BM_TAG): the login user, not root, with no capabilities, under a memory cap. What they
+    write is then the user's to remove, and code can't act as root on someone's computer."""
+    if not x.get("tag"):
+        return []
+    argv = ["--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-e", "USER=bm", "-e", "LOGNAME=bm", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"]
+    return argv + (["--memory", f"{x['memory_mb']}m"] if x.get("memory_mb") else [])
+
+
+def name_of(x: dict, what: str) -> str:
+    """A container's name: bm-run, or bm-run-<tag> on a person's own server (the hub ends it by that name)."""
+    return f"bm-{what}-{x['tag']}" if x.get("tag") else f"bm-{what}"
 
 
 def install_argv(x: dict, pkgs: str) -> list:
@@ -54,14 +76,14 @@ def install_argv(x: dict, pkgs: str) -> list:
     stand in for pip (python -I ignores the folder it starts in)."""
     script = ("python -I -m pip install --quiet --disable-pip-version-check --no-input --root-user-action=ignore --target /pkgs "
               + " ".join(shlex.quote(p) for p in x["packages"]) + f" && printf %s {shlex.quote(SITE_HOOK)} > /pkgs/sitecustomize.py")
-    return [x["docker"], "run", "--rm", "--name", "bm-pkgs", "--init", "-v", f"{pkgs}:/pkgs", "-w", "/tmp", "--pids-limit", "512",
-            x["image"], "sh", "-c", script]
+    return [x["docker"], "run", "--rm", "--name", name_of(x, "pkgs"), "--init", "-v", f"{pkgs}:/pkgs", "-w", "/tmp", "--pids-limit", "512",
+            *hardened(x), x["image"], "sh", "-c", script]
 
 
 def run_argv(x: dict, work: str, pkgs: str) -> list:
     """The code: its folder the only thing mounted, the packages read-only, no network unless approved with it."""
-    argv = [x["docker"], "run", "--rm", "--name", "bm-run", "--init", "-v", f"{work}:/work", "-w", "/work",
-            "-e", "PYTHONUNBUFFERED=1", "-e", "MPLBACKEND=Agg", "--pids-limit", "512", "--shm-size", "8g"]
+    argv = [x["docker"], "run", "--rm", "--name", name_of(x, "run"), "--init", "-v", f"{work}:/work", "-w", "/work",
+            "-e", "PYTHONUNBUFFERED=1", "-e", "MPLBACKEND=Agg", "--pids-limit", "512", "--shm-size", "8g", *hardened(x)]
     if not x["network"]:
         argv += ["--network", "none"]
     if x["packages"]:
@@ -136,7 +158,32 @@ def sh(argv, ship: Ship, timeout=None) -> int:
     return p.returncode
 
 
+def docker_usable(x: dict, ship: Ship) -> bool:
+    """A person's own server: Docker (and the GPU toolkit for a GPU run) must already work for this user. Nothing is
+    installed; what's missing is said in words its admin can act on."""
+    try:
+        user = getpass.getuser()
+    except Exception:
+        user = "this user"
+    if not shutil.which(x["docker"]):
+        ship.say("[bm] Docker isn't installed on this server: ask its admin to install it. Nothing ran.")
+        return False
+    try:
+        info = subprocess.run([x["docker"], "info"], capture_output=True, text=True, errors="replace", timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        info = None
+    if not info or info.returncode:
+        ship.say(f"[bm] Docker isn't usable by {user} on this server: ask its admin to add you to the docker group. Nothing ran.")
+        return False
+    if x["gpu"] and "nvidia" not in info.stdout.lower():
+        ship.say("[bm] Docker on this server can't reach the GPU: ask its admin to install NVIDIA's container toolkit. Nothing ran.")
+        return False
+    return True
+
+
 def docker_ready(x: dict, ship: Ship) -> bool:
+    if x.get("no_install"):
+        return docker_usable(x, ship)
     if not shutil.which(x["docker"]):
         ship.say("[bm] installing Docker")
         if sh(["sh", "-c", "curl -fsSL https://get.docker.com | sh"], ship, 900):
@@ -174,16 +221,65 @@ def fetch(x: dict, hub: Hub, work: str, ship: Ship) -> None:
     os.remove(path)
 
 
-def send_out(hub: Hub, work: str, code: int, ship: Ship) -> None:
-    buf, out = io.BytesIO(), os.path.join(work, "out")
+def out_files(work: str, ship=None) -> list:
+    """out/'s plain files at its top, as (name, bytes, mtime). The code was root in its container: no link is followed
+    (out/ itself could point at ~/.ssh), and nothing but a regular file, opened with O_NOFOLLOW, is read."""
+    out = os.path.join(work, "out")
+    try:
+        st = os.lstat(out)
+    except OSError:
+        return []
+    if not stat.S_ISDIR(st.st_mode) or os.path.realpath(out) != os.path.join(os.path.realpath(work), "out"):
+        if ship:
+            ship.say("[bm] out/ wasn't a plain folder in the run's folder, so no files came back.")
+        return []
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    try:
+        dfd = os.open(out, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | nofollow)
+    except OSError:
+        return []
+    files = []
+    try:
+        d = os.fstat(dfd)
+        if (d.st_dev, d.st_ino) != (st.st_dev, st.st_ino):       # swapped since the lstat
+            return []
+        for n in sorted(os.listdir(dfd)):
+            if len(files) >= FILES_MAX:
+                break
+            try:
+                s = os.stat(n, dir_fd=dfd, follow_symlinks=False)
+                if not stat.S_ISREG(s.st_mode) or s.st_size > FILE_MAX:
+                    continue
+                fd = os.open(n, os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0), dir_fd=dfd)
+            except OSError:
+                continue
+            with os.fdopen(fd, "rb") as f:
+                s = os.fstat(f.fileno())
+                if not stat.S_ISREG(s.st_mode) or s.st_size > FILE_MAX:
+                    continue
+                data = f.read(FILE_MAX + 1)
+            if len(data) <= FILE_MAX:
+                files.append((n, data, int(s.st_mtime)))
+    finally:
+        os.close(dfd)
+    return files
+
+
+def pack_out(work: str, ship=None) -> bytes:
+    buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as t:
-        for n in sorted(os.listdir(out))[:FILES_MAX] if os.path.isdir(out) else []:
-            p = os.path.join(out, n)
-            if os.path.isfile(p) and os.path.getsize(p) <= FILE_MAX:
-                t.add(p, arcname=n)
+        for n, data, mtime in out_files(work, ship):
+            info = tarfile.TarInfo(n)
+            info.size, info.mtime, info.mode = len(data), mtime, 0o644
+            t.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def send_out(hub: Hub, work: str, code: int, ship: Ship) -> None:
+    body = pack_out(work, ship)
     for i in range(14):                           # through a hub restart too: about seven minutes in all
         try:
-            hub.ask("out", data=buf.getvalue(), headers={"X-BM-Exit": str(code), "Content-Type": "application/gzip"}, timeout=300).read()
+            hub.ask("out", data=body, headers={"X-BM-Exit": str(code), "Content-Type": "application/gzip"}, timeout=300).read()
             return
         except urllib.error.HTTPError as e:
             if e.code == 409 or e.code == 404 and i >= 6:   # it has the answer; or the run is over at the hub (a 404 for
@@ -206,7 +302,8 @@ def main(environ=None) -> int:
     try:
         ship.say("[bm] the machine is up")
         if not docker_ready(x, ship):
-            ship.say("[bm] Docker isn't working on this machine, so the code can't run sealed. Nothing ran.")
+            if not x["no_install"]:               # a server's own words are said already
+                ship.say("[bm] Docker isn't working on this machine, so the code can't run sealed. Nothing ran.")
             return 1
         fetch(x, hub, work, ship)
         os.makedirs(os.path.join(work, "out"), exist_ok=True)

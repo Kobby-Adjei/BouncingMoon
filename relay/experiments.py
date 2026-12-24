@@ -542,6 +542,17 @@ STAGE_MAX, STAGE_FILE_MAX, STAGE_FILES = 200 * 2**20, 50 * 2**20, 40     # a lab
 
 
 
+NO_SERVER_GPU = ("This server has no GPU Docker can use. Its admin can install NVIDIA's container toolkit; then press Check "
+                 "in Where code runs.")
+
+
+def own_server(lab) -> bool:
+    """The notebook's cloud is its head's own server (sshbox.py)."""
+    from .labs import machines_of
+    from .sandbox import spec_of
+    return spec_of(lab)["provider"] == "ssh" and "cloud" in machines_of(lab)
+
+
 MACHINE_KEYS = ("provider", "label", "gpu", "per_hour", "ready", "ended", "machine_seconds", "cost", "fallback", "tried", "why")
 
 
@@ -549,10 +560,10 @@ def machine_of(r, seconds) -> Optional[dict]:
     """Where a run from a Lambda notebook went, for its line in the notebook: the Lambda machine (GPU, price an hour,
     ready, minutes on and cost once ended), or Modal when no GPU was needed or Lambda was sold out. Never a key or id."""
     spec = json.loads(r["spec"]) if "spec" in r.keys() and r["spec"] else None
-    if not spec or not (spec.get("provider") == "lambda" or spec.get("fallback") or spec.get("why")):
+    if not spec or not (spec.get("provider") in ("lambda", "ssh") or spec.get("fallback") or spec.get("why")):
         return None
     m = {k: spec[k] for k in MACHINE_KEYS if spec.get(k) is not None}
-    if m.get("provider") != "lambda":             # it ran on Modal instead: Modal's list price for the time it took
+    if m.get("provider") not in ("lambda", "ssh"):     # ssh: the head's own server (sshbox.py), at no price             # it ran on Modal instead: Modal's list price for the time it took
         m["provider"] = "modal"
         if r["finished"] and seconds:
             from .sandbox import per_second
@@ -1275,6 +1286,8 @@ class Experiments:
             if h == CLOUD_RUNNER:
                 if not (cloud and cloud.runs_ready(lab, models)) or cloud.lab_left(c, lab) < max(60, (r["minutes"] or 0) * 60):
                     continue
+                if gpu and not models and own_server(lab) and not cloud.ssh.gpu(lab["head"]):
+                    continue                    # the head's own server, with no GPU Docker can reach
                 rank = (1, 0)
             else:
                 if models or lab_model or self.hub.person_of(c, h) != lab["head"]:
@@ -2026,10 +2039,16 @@ class Experiments:
                 short = None if runner else self.cloud_short(c, lab_, r)
                 if short is not None:
                     raise ExperimentError(short_words(short, asked_of(r), lab_["head"]))
+                calls = "models" in r.keys() and json.loads(r["models"] or "[]")
+                cloud_ = getattr(self.hub, "cloud", None)
+                if not runner and not calls and PRESETS.get(r["preset"], {}).get("gpu") and own_server(lab_) and cloud_ \
+                        and cloud_.ssh.ready(lab_["head"]) and not cloud_.ssh.gpu(lab_["head"]):
+                    raise ExperimentError(NO_SERVER_GPU)
                 if not runner:
                     raise ExperimentError("None of this lab's machines can take this run" + (": a run that calls models needs the cloud."
-                                          if "models" in r.keys() and json.loads(r["models"] or "[]") else
+                                          if calls else
                                           ": it needs a GPU." if PRESETS.get(r["preset"], {}).get("gpu") else
+                                          ". Your server isn't ready: open Where code runs and press Check." if own_server(lab_) else
                                           ". Add your Modal key, or connect one of its computers."))
             if runner == CLOUD_RUNNER and CLOUD_RUNNER not in self.lab_pool(c, r["thread"]):
                 raise ExperimentError("The cloud isn't one of this lab's machines. Its head can add it where code runs.")
@@ -2040,6 +2059,9 @@ class Experiments:
                 models = json.loads(r["models"] or "[]") if "models" in r.keys() else []
                 if models:
                     self.models_ready(c, head, models)
+                elif PRESETS.get(r["preset"], {}).get("gpu") and own_server(head) and getattr(self.hub, "cloud", None) \
+                        and not self.hub.cloud.ssh.gpu(head["head"]):
+                    raise ExperimentError(NO_SERVER_GPU)
                 short = self.cloud_short(c, head, {**dict(r), "runner": CLOUD_RUNNER})
                 if short is not None:                  # approved, it would only fail at its start: it waits for the raise
                     raise ExperimentError(short_words(short, asked_of(r), head["head"]))
@@ -2349,9 +2371,9 @@ class Experiments:
                 spec = json.loads(r["spec"] or "{}") if r["spec"] else {}
             except ValueError:
                 spec = {}
-            if (spec.get("box") and spec.get("provider") not in ("hf", "lambda")
+            if (spec.get("box") and spec.get("provider") not in ("hf", "lambda", "ssh")
                     or spec.get("provider") == "hf" and spec.get("job") and spec.get("handoff")
-                    or spec.get("provider") == "lambda" and spec.get("machine") and spec.get("handoff") and not spec.get("setup")):
+                    or spec.get("provider") in ("lambda", "ssh") and spec.get("machine") and spec.get("handoff") and not spec.get("setup")):
                 keep.append(r["id"])
         return keep
 

@@ -2184,7 +2184,7 @@ function runtimeButton() {
   if (!m) return h("button", { class: "btn rt" + (isHead() ? " call" : ""), type: "button", "data-k": "rt", onclick: runtimeSheet, title: isHead() ? "Choose where code runs" : `${lab.head} hasn't chosen a machine` }, "Choose computer");
   const all = lab.runs_on && lab.runs_on.length ? lab.runs_on : [m], live = (x) => x.cloud ? x.ready : x.online;
   const up = all.some(live);
-  const one = (x) => `${x.cloud ? (x.provider === "Hugging Face" ? "Cloud: Hugging Face Jobs, with internet" : x.provider === "Lambda Labs" ? "Cloud: a Lambda GPU machine for each run, no internet" : "Cloud machine: sealed, no internet") : x.handle}, ${live(x) ? (x.busy ? "running" : "connected") : x.cloud ? (x.provider === "Hugging Face" ? "its Hugging Face token is missing" : x.provider === "Lambda Labs" ? "its Lambda Labs key is missing" : "its Modal key is missing") : "not connected"}`;
+  const one = (x) => `${x.cloud ? (x.provider === "Hugging Face" ? "Cloud: Hugging Face Jobs, with internet" : x.provider === "Lambda Labs" ? "Cloud: a Lambda GPU machine for each run, no internet" : x.provider === "Your server" ? "Your own server over SSH: one run at a time, no internet" : "Cloud machine: sealed, no internet") : x.handle}, ${live(x) ? (x.busy ? "running" : "connected") : x.cloud ? (x.provider === "Hugging Face" ? "its Hugging Face token is missing" : x.provider === "Lambda Labs" ? "its Lambda Labs key is missing" : x.provider === "Your server" ? "it needs a Check in Where code runs" : "its Modal key is missing") : "not connected"}`;
   const say = (all.length > 1 ? `${all.length} machines, runs go to whichever is idle: ` : "") + all.map(one).join("; ") + "."
     + (all.some((x) => x.cloud) && lab.cloud_limit ? ` ${Math.round((lab.cloud_seconds || 0) / 60)} of ${lab.cloud_limit} cloud minutes used.` : "");
   return h("button", { class: "btn rt", type: "button", "data-k": "rt", "aria-haspopup": "dialog", title: say, "aria-label": say, onclick: runtimeSheet },
@@ -5468,6 +5468,14 @@ function lamLines(c, going) {
   const m = c.machine;
   if (!m) return null;
   const mins = (s) => `${Math.max(1, Math.round((s || 0) / 60))} min`, k = { "data-k": "lam-run-" + c.id };
+  if (m.provider === "ssh") {                  // the head's own server: no price, one run at a time
+    const name = m.label && m.label !== "your server" ? m.label : null;
+    if (going && !m.ready) return { live: "Starting on your server", line: h("div", { class: "checks", ...k }, h("span", { text: name ? `${name} on your server` : "On your server" })) };
+    if (going) return { line: h("div", { class: "checks", ...k }, h("span", { class: "wk", text: "● Running on your server" }),
+      h("span", { text: [name, `on for ${mins(c.seconds)}`].filter(Boolean).join(" · ") })) };
+    return { line: h("div", { class: "checks", ...k }, c.status === "done" ? h("span", { class: "ok", text: "✓ Done on your server" }) : h("span", { text: "On your server" }),
+      h("span", { text: [name, `on for ${mins(m.machine_seconds != null ? m.machine_seconds : c.seconds)}`, m.ended ? "ended there" : null].filter(Boolean).join(" · ") })) };
+  }
   if (m.provider === "lambda") {
     const name = gpuName(m), why = m.why === "no_modal" ? h("span", { text: "No GPU needed, no Modal key: the cheapest GPU" }) : null;
     if (going && !m.ready) return { live: `Starting a GPU machine on Lambda · ${name} · usually 2 to 5 minutes`,
@@ -10387,6 +10395,9 @@ async function runtimeSheet() {
   let lamq = null, lamErr = "";
   const loadLam = async () => { if (!head || !cloud.has_lambda_key) return; try { lamq = await api("GET", `/cloud/lambda?lab=${enc(lab.id)}`); lamErr = ""; } catch (x) { lamq = null; lamErr = x.message || "Couldn't read Lambda's GPUs."; } };
   await loadLam();
+  // your own server: where it is, the line that lets the hub in, and what its last Check found (never the private key)
+  let sshq = null, sshErr = "", sshRemoved = null;      // sshRemoved: the server just removed, and the line to delete on it
+  if (head) { try { sshq = await api("GET", "/cloud/ssh"); } catch {} }
   const body = h("div", { class: "stack" });
   const set = async (patch, said) => { await api("PUT", `/labs/${enc(lab.id)}`, patch); if (LAB !== lab.id) return; await refresh(true); paint(); if (said) done(null, said); };
   const facts = (mm) => [mm.gpus && mm.gpus.length ? mm.gpus.join(", ") : mm.reported ? "no GPU" : null, mm.memory_gb ? `${mm.memory_gb} GB` : null, mm.cpus ? `${mm.cpus} CPUs` : null, mm.os].filter(Boolean).join(" · ");
@@ -10431,16 +10442,18 @@ async function runtimeSheet() {
     // every machine it may run on, ticked; the first is the default, and a run that names none goes to whichever is free
     const ids = (now.runs_on && now.runs_on.length ? now.runs_on : now.runtime ? [now.runtime] : []).map((x) => x.cloud ? "cloud" : x.handle);
     const save = (list, said) => set({ runs_on: list }, said);
-    const toggle = (value, name) => ids.includes(value) ? save(ids.filter((x) => x !== value), `${name} is out of this notebook`)
-      : save([...ids, value], ids.length ? `${name} added: runs go to whichever is idle` : `Code in this notebook now runs on ${name}`);
-    const opt = (value, name, about, onPick, icon, ticked) => { const on = ticked !== undefined ? ticked : ids.includes(value), first = on && ids.length > 1 && ids[0] === value;
+    const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+    const toggle = (value, name) => ids.includes(value) ? save(ids.filter((x) => x !== value), `${cap(name)} is out of this notebook`)
+      : save([...ids, value], ids.length ? `${cap(name)} added: runs go to whichever is idle` : `Code in this notebook now runs on ${name}`);
+    const opt = (value, name, about, onPick, icon, ticked, more) => { const on = ticked !== undefined ? ticked : ids.includes(value), first = on && ids.length > 1 && ids[0] === value;
       return h("div", { class: "optrow" }, h("button", { class: "opt", type: "button", role: "checkbox", "aria-checked": String(on), disabled: !head, "data-k": "rt-" + value,
         onclick: async (e) => { const all = [...e.currentTarget.closest(".sheet, body").querySelectorAll('[data-k^="rt-"]')]; all.forEach((x) => { x.disabled = true; });   // one save at a time: each sends the whole list
           try { await onPick(); } catch (x) { offerErr.textContent = x.message || "That didn't work."; } all.forEach((x) => { x.disabled = !head; }); } },
         h("span", { class: "box", "aria-hidden": "true" }, on ? ICON.check() : null), icon ? h("span", { class: "rtic", "aria-hidden": "true" }, icon()) : null,
         h("span", { class: "grow" }, h("span", { text: name }), h("span", { class: "about", text: about + (first ? " · the default" : "") }))),
         on && !first && ids.length > 1 && head ? h("button", { class: "link quiet", type: "button", "data-k": "rt-default-" + value,
-          onclick: () => save([value, ...ids.filter((x) => x !== value)], `${name} is the default`).catch((x) => { offerErr.textContent = x.message; }) }, "Make default") : null); };
+          onclick: () => save([value, ...ids.filter((x) => x !== value)], `${name} is the default`).catch((x) => { offerErr.textContent = x.message; }) }, "Make default") : null,
+        more || null); };
     const tokenForm = adding === "cloud" ? h("div", { class: "stack tight", style: "padding:10px 12px" },
       h("p", { class: "hint", text: "The cloud machine runs on Modal, with your own Modal key: a free account at modal.com. Add it in Keys, then pick Cloud here." }),
       h("div", null, h("button", { class: "btn primary", type: "button", "data-k": "modal-to-keys", onclick: () => openKeys("modal", true) }, "Add your Modal key in Keys")))
@@ -10519,7 +10532,7 @@ async function runtimeSheet() {
     const pickCloud = async (provider, name) => {
       if (on_(provider)) return toggle("cloud", name);
       return set({ cloud_spec: { provider }, ...(inCloud ? {} : { runs_on: [...ids, "cloud"] }) },
-        inCloud ? `Approved runs now go to ${name}` : ids.length ? `${name} added: runs go to whichever is idle` : `Code in this notebook now runs on ${name}`); };
+        inCloud ? `Approved runs now go to ${name}` : ids.length ? `${cap(name)} added: runs go to whichever is idle` : `Code in this notebook now runs on ${name}`); };
     const sizeOf = sizes.find((z) => z.cores === cs.cpus), gpuOf = gpus.find((g) => g.id === cs.gpu);
     const spec = `${cs.cpus} cores · ${cs.memory_gb} GB · ${cs.gpu} for GPU runs`;
     const article = (g) => (/^[AEHL]/.test(g) ? "an " : "a ") + g;
@@ -10593,6 +10606,60 @@ async function runtimeSheet() {
           + (cloud.has_key ? "A run that needs no GPU runs on Modal. " : "With no Modal key, a run that needs no GPU gets the cheapest ticked GPU. ")
           + "Prices are Lambda's, read just now." }));
     };
+    // your own server: its address, the one line to paste on it, Check, and what Check found
+    const removeServer = async () => {
+      const s = (sshq && sshq.server) || {};
+      const got = await sheet({ title: "Remove your server?", body: h("p", { text: `BouncingMoon forgets ${s.user}@${s.host} and its identity. Runs stop going there.` }),
+        yes: "Remove server", busy: "Removing…", danger: true, run: () => api("DELETE", "/cloud/ssh") });
+      if (!got || got === true) return;
+      sshq = got; sshRemoved = got.removed; sshErr = ""; cloud.has_ssh_server = false; adding = "ssh";
+      if (LAB === lab.id && body.isConnected) paint();
+    };
+    const sshMore = () => head && sshq && sshq.server ? ib(IC.more, "More", { "data-k": "ssh-more", "aria-haspopup": "menu",
+      onclick: (e) => menu(e.currentTarget, [{ label: "Remove server…", icon: "trash", danger: true, run: removeServer }]) }) : null;
+    const sshDetail = () => {
+      if (!head) {                        // a member: where runs go, in one line (the server's address and setup are the head's)
+        if (!on_("ssh")) return null;
+        const g = now.runtime && now.runtime.cloud ? now.runtime.gpu : null;
+        return h("div", { class: "rtdetail stack", "data-k": "ssh-detail" }, h("h3", { class: "rtname" }, IC.computer(), "Your own server"),
+          h("p", { class: "hint", "data-k": "ssh-member", text: `Runs go to ${nm(now.head)}'s server${g ? `: ${g}` : ""}.` }));
+      }
+      const q = sshq || {}, s = q.server || {};
+      const user = input({ value: s.user || "", placeholder: "ubuntu", maxlength: "32", "data-k": "ssh-user", disabled: !head, autocapitalize: "off" });
+      const host = input({ value: s.host || "", placeholder: "gpu.example.org", maxlength: "253", "data-k": "ssh-host", disabled: !head, autocapitalize: "off" });
+      const port = input({ value: String(s.port || 22), inputmode: "numeric", maxlength: "5", "data-k": "ssh-port", disabled: !head });
+      const status = h("span", { class: "hint", role: "status", "data-k": "ssh-status" });
+      const check = async (e) => {
+        const b = e.currentTarget; b.disabled = true; sshErr = ""; status.textContent = "Checking…";
+        try {
+          await api("PUT", "/cloud/ssh", { user: user.value.trim(), host: host.value.trim(), port: port.value.trim() || "22" });
+          sshq = await api("POST", "/cloud/ssh/check");
+        } catch (x) { sshErr = x.message || "That didn't work."; try { sshq = await api("GET", "/cloud/ssh"); } catch {} }
+        cloud.has_ssh_server = !!(sshq && sshq.ready);
+        if (LAB === lab.id && body.isConnected) paint();
+      };
+      for (const el of [user, host, port]) el.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); body.querySelector('[data-k="ssh-check"]')?.click(); } });
+      const mark = { ok: "✓", bad: "✗", warn: "!" }, tone = { ok: "ok", bad: "err", warn: "warn" };
+      const found = [...(q.fingerprint ? [{ name: "Identity", value: `${q.fingerprint}${q.changed ? ", changed since you added it" : ""}`, state: q.changed ? "bad" : null, mono: true }] : []), ...(q.rows || [])];
+      return h("div", { class: "rtdetail stack", "data-k": "ssh-detail" },
+        h("h3", { class: "rtname" }, IC.computer(), "Your own server"),
+        h("p", { class: "hint", text: "A computer you reach over SSH. Approved runs start there by themselves, one at a time, in Docker with no internet unless a run is approved with it." }),
+        sshRemoved ? h("div", { class: "stack tight", "data-k": "ssh-removed" },
+          h("p", { class: "hint", text: `Removed ${sshRemoved.user}@${sshRemoved.host}. To lock BouncingMoon's key out of it too, delete this line from ~/.ssh/authorized_keys there:` }),
+          copyBlock(sshRemoved.entry, "Copy line"),
+          sshRemoved.notice ? h("p", { class: "warn", "data-k": "ssh-removed-notice", text: sshRemoved.notice }) : null) : null,
+        h("div", { class: "sshaddr" }, field("User", user), field("Address", host), field("Port", port)),
+        ...(() => { const let_ = [h("p", { class: "hint", text: "Sign in to the server as that user and paste this line once." }),
+          q.paste ? h("div", { "data-k": "ssh-paste" }, copyBlock(q.paste, "Copy line")) : null];
+          return q.ready ? [h("details", { "data-k": "ssh-let-in" }, h("summary", { text: "The line that lets BouncingMoon in" }), ...let_)]      // done once: folded
+            : [h("h4", { class: "shh", text: "Let BouncingMoon in" }), ...let_]; })(),
+        h("div", { class: "row", style: "align-items:center;gap:12px" }, h("button", { class: "btn primary", type: "button", "data-k": "ssh-check", disabled: !head, onclick: check }, "Check"), status),
+        sshErr ? h("p", { class: "err", role: "alert", "data-k": "ssh-err", text: sshErr }) : null,
+        found.length ? h("table", { class: "gpus sshfound", "data-k": "ssh-found", "aria-label": "What Check found" }, h("tbody", null,
+          ...found.map((r) => h("tr", null, h("th", { scope: "row", text: r.name }),
+            h("td", { class: r.mono ? "mono" : null }, r.state ? h("span", { class: tone[r.state], text: `${mark[r.state]} ${r.value}` }) : r.value))))) : null,
+        q.checked ? h("p", { class: "hint", text: `Checked ${ago(q.checked)}.` + (q.ready && !on_("ssh") ? " Tick Your own server to send runs there." : "") }) : null);
+    };
     const limit = (label, value, key, hint) => { const el = input({ value: String(value), inputmode: "decimal", style: "width:8em", disabled: !head });
       el.addEventListener("change", () => { const v = Number(String(el.value).replace(/[$,\s]/g, "")); if (!(v >= 0)) return toast("Type a number."); set({ [key]: key === "cloud_limit" ? Math.round(v) : v }, "Limit saved").catch((x) => toast(x.message)); });
       return field(label, el, hint); };
@@ -10610,6 +10677,9 @@ async function runtimeSheet() {
           opt(val("lambda"), "Lambda Labs", cloud.has_lambda_key || on_("lambda") ? `${(lamq && lamq.picks ? lamq.picks : lamOrder).slice(0, 2).map(gpuName).join(", then ")} · a machine for each run · no internet`
             : "Add a Lambda key to get started. GPU machines on your account.",
             async () => { if (cloud.has_lambda_key || on_("lambda")) { await pickCloud("lambda", "Lambda Labs"); await loadLam(); paint(); } else { adding = adding === "lambda" ? null : "lambda"; paint(); } }, IC.cloud, on_("lambda")),
+          opt(val("ssh"), "Your own server", cloud.has_ssh_server && sshq && sshq.facts ? `${(sshq.facts.gpus || []).join(", ") || "No GPU"} · one run at a time · no internet`
+            : "A computer you reach over SSH. Runs start there by themselves.",
+            async () => { if (cloud.has_ssh_server || on_("ssh")) { adding = null; await pickCloud("ssh", "your own server"); } else { adding = adding === "ssh" ? null : "ssh"; paint(); } }, IC.computer, on_("ssh"), sshMore()),
           tokenForm),
         h("div", { class: "rtgroup" }, IC.computer(), "Your computers"),
         h("div", { class: "opts", role: "group", "aria-label": "Your computers" },
@@ -10617,7 +10687,8 @@ async function runtimeSheet() {
           head ? h("button", { class: "opt", type: "button", "aria-expanded": String(adding === "own"), onclick: () => { adding = adding === "own" ? null : "own"; paint(); } }, h("span", { class: "rtic", "aria-hidden": "true" }, IC.plus()), h("span", { class: "grow" }, h("span", { text: "Connect a computer" }), h("span", { class: "about", text: "You get one command to run on it." }))) : null,
           head ? own : null,
           null)),
-        inCloud ? (onHF ? hfDetail() : prov === "lambda" ? lamDetail() : cloudDetail()) : cloud.has_key ? cloudDetail() : cloud.has_hf_key ? hfDetail() : cloud.has_lambda_key ? lamDetail() : null),
+        adding === "ssh" || inCloud && prov === "ssh" ? sshDetail() : inCloud ? (onHF ? hfDetail() : prov === "lambda" ? lamDetail() : cloudDetail())
+          : cloud.has_key ? cloudDetail() : cloud.has_hf_key ? hfDetail() : cloud.has_lambda_key ? lamDetail() : cloud.has_ssh_server ? sshDetail() : null),
       pairedName ? h("p", { class: "ok", role: "status", tabindex: "-1", "data-k": "machine-connected",
         text: `${pairedName} is connected. ${head ? "Select it above to use it in this notebook." : "You can now offer it to this notebook."}` }) : null,
       ...offersPart(now),
