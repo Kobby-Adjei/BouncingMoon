@@ -62,6 +62,7 @@ KEY_NAME, KEY_HOST = "cloud-ssh", "ssh"
 CONNECT_SECONDS = 15
 CALL_SECONDS = 90                     # one ssh call (a check, a start, an end), all in
 RUNS = ".bm/runs"                     # under the login user's home: each run's own folder, named by its tag
+SERVER_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/cuda/bin"   # a test adds its stand-ins
 WAIT_EVERY = 2.0                      # a run waiting for the server looks again this often
 WAIT_MAX = 12 * 3600                  # and gives up after this: said, and it ends without starting
 USER_RE = re.compile(r"^[a-z_][a-z0-9_.-]{0,31}$")
@@ -232,7 +233,15 @@ def argv_of(server: dict, key_file: str, known_file: str, trust_new: bool, ip: s
             "-o", f"StrictHostKeyChecking={'accept-new' if trust_new else 'yes'}", "-o", f"UserKnownHostsFile={known_file}",
             "-o", "GlobalKnownHostsFile=/dev/null", "-o", "HashKnownHosts=no", "-o", "CheckHostIP=no", "-o", "UpdateHostKeys=no",
             "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes", "-o", "PermitLocalCommand=no",
-            "-o", "LogLevel=ERROR", "--", ip, "bash -s"]
+            "-o", "LogLevel=ERROR", "--", ip, remote_command()]
+
+
+def remote_command() -> str:
+    """What sshd runs: a bash that reads no profile or rc file, in an environment of only these, so nothing a run left
+    in the login user's shell files (a .bashrc hook) or environment runs in the hub's later calls. The login shell
+    that sshd starts first may still read its own files: the server is the person's, and that is theirs to keep clean."""
+    return (f"env -i PATH={SERVER_PATH} HOME=\"$HOME\" USER=\"$USER\" LOGNAME=\"$LOGNAME\" LANG=C.UTF-8 "
+            "bash --noprofile --norc -s")
 
 
 def said(server: dict, rc: int, err: str, hide: list) -> SSHError:
@@ -309,12 +318,20 @@ def call(server: dict, key: str, script: str, timeout: float = CALL_SECONDS, tru
 
 
 # ---------------------------------------------------------------- what runs on the server
-END_FN = r'''bm_kill() {
-  case "$1" in ''|*[!0-9]*) return 0 ;; esac
-  kill -TERM -- "-$1" 2>/dev/null; kill -TERM "$1" 2>/dev/null
+END_FN = r'''bm_tagged() {
+  if [ -d /proc/self ]; then
+    grep -lzxF "BM_TAG=$1" /proc/[0-9]*/environ 2>/dev/null | sed 's#^/proc/##; s#/environ$##'
+  else
+    ps -E -ww -A -o pid=,command= 2>/dev/null | awk -v t="BM_TAG=$1" '{for (i = 2; i <= NF; i++) if ($i == t) { print $1; break }}'
+  fi
+}
+bm_kill() {
+  ps_=$(for x in "$@"; do [ "$x" != "$$" ] && echo "$x"; done | grep -E '^[1-9][0-9]+$' | sort -u)     # never -1 (every process)
+  [ -n "$ps_" ] || return 0
+  for p in $ps_; do kill -TERM -- "-$p" 2>/dev/null; kill -TERM "$p" 2>/dev/null; done
   n=0
-  while [ $n -lt 25 ] && { kill -0 -- "-$1" 2>/dev/null || kill -0 "$1" 2>/dev/null; }; do sleep 0.2; n=$((n+1)); done
-  kill -KILL -- "-$1" 2>/dev/null; kill -KILL "$1" 2>/dev/null
+  while [ $n -lt 25 ]; do a=; for p in $ps_; do kill -0 "$p" 2>/dev/null && a=1; done; [ -n "$a" ] || break; sleep 0.2; n=$((n+1)); done
+  for p in $ps_; do kill -KILL -- "-$p" 2>/dev/null; kill -KILL "$p" 2>/dev/null; done
   return 0
 }
 bm_end() {
@@ -322,8 +339,10 @@ bm_end() {
   i=$(cat "$d/image" 2>/dev/null)
   case "$i" in ''|*[!A-Za-z0-9._/:@-]*) i= ;; esac
   docker kill "bm-run-$1" "bm-pkgs-$1" >/dev/null 2>&1
-  bm_kill "$(cat "$d/code.pid" 2>/dev/null)"
-  bm_kill "$(cat "$d/pid" 2>/dev/null)"
+  [ -d "/run/user/$(id -u)" ] && export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+  systemctl --user kill --signal=KILL "bm-run-$1.scope" >/dev/null 2>&1
+  bm_kill $(bm_tagged "$1") "$(cat "$d/code.pid" 2>/dev/null)" "$(cat "$d/pid" 2>/dev/null)"
+  bm_kill $(bm_tagged "$1")
   docker kill "bm-run-$1" "bm-pkgs-$1" >/dev/null 2>&1
   rm -rf "$d" 2>/dev/null
   if [ -d "$d" ] && [ -n "$i" ]; then
@@ -356,7 +375,8 @@ def direct_data(env: dict) -> str:
     here = os.path.dirname(os.path.abspath(__file__))
     q = lambda v: "'" + str(v).replace("'", "'\"'\"'") + "'"
     lines = ["#!/bin/bash", "# BouncingMoon: one approved run on this server, outside Docker. The hub ends it when it ends.",
-             ': "${BM_HOME:?}"'] + [f"export {k}={q(v)}" for k, v in env.items()]
+             ': "${BM_HOME:?}"'] + [f"export {k}={q(v)}" for k, v in env.items() if k != "BM_RUN"]
+    lines.append(f'( umask 077; printf %s {q(env.get("BM_RUN", ""))} > "$BM_HOME/.run" )')     # in no environment: a file, deleted on read
     for name in ("lambdaboot.py", "directboot.py"):
         src = gzip.compress(open(os.path.join(here, name), "rb").read(), mtime=0)
         lines.append(f'echo {base64.b64encode(src).decode()} | base64 -d | gunzip > "$BM_HOME/{name}"')
@@ -465,7 +485,8 @@ def usable(f: Optional[dict], direct: bool) -> bool:
 
 
 def outside_words(user: str) -> str:
-    return f"This run goes straight on your server, outside Docker: it can read {user}'s files and reach the internet."
+    return (f"This run goes straight on your server, outside Docker: it can read {user}'s files, reach the internet, and change "
+            "later runs on this server.")
 
 
 def rows_of(f: Optional[dict], user: str, direct: bool = False) -> list:

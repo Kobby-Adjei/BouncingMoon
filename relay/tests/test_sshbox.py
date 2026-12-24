@@ -24,10 +24,11 @@ from relay import lambdacloud, sshbox
 from relay.tests.test_hosted import H, until
 from relay.tests.test_hypotheses import board  # noqa: F401  (a fixture)
 from relay.tests.test_lambda import FAKE_DOCKER
+from relay.tests.test_locked_test_covers_run import lab  # noqa: F401  (a fixture)
 
 HOST = "gpu.example.org"
 FAKE_SSH = r'''#!PYTHON
-import json, os, subprocess, sys
+import json, os, shlex, subprocess, sys
 cfg = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake-ssh.json")))
 args = sys.argv[1:]
 with open(cfg["log"], "a") as f:
@@ -51,7 +52,8 @@ while i < len(args):
         continue
     print(f"fake ssh: {a!r} isn't an option it was meant to get", file=sys.stderr)     # an address taken as an option
     sys.exit(254)
-if dest is None or cmd != ["bash -s"] or flags.get("-F") != "/dev/null" or opts.get("BatchMode") != "yes":
+if dest is None or len(cmd) != 1 or not cmd[0].startswith("env -i PATH=") or not cmd[0].endswith(" bash --noprofile --norc -s") \
+        or flags.get("-F") != "/dev/null" or opts.get("BatchMode") != "yes":
     print("fake ssh: not called as the hub calls it", file=sys.stderr)
     sys.exit(254)
 port = int(flags.get("-p", "22"))
@@ -94,9 +96,10 @@ if not let_in or flags.get("-l") != srv["user"]:
 if let_in[0][:2] != pub and "no-pty" in let_in[0][0].split(",") and "-T" not in args:      # the key may never get a terminal
     print("PTY allocation request failed on channel 0", file=sys.stderr)
     sys.exit(1)
-env = {"PATH": srv["bin"] + ":" + os.environ["PATH"], "HOME": srv["home"], "USER": srv["user"], "LOGNAME": srv["user"],
-       "FAKE_DOCKER_LOG": cfg["docker_log"], **srv.get("env", {})}
-sys.exit(subprocess.run(["bash", "-s"], env=env, cwd=srv["home"]).returncode)
+env = {"PATH": "/usr/bin:/bin", "HOME": srv["home"], "USER": srv["user"], "LOGNAME": srv["user"]}
+plumbing = {"FAKE_DOCKER_LOG": cfg["docker_log"], **srv.get("env", {})}       # the stand-ins' own settings, through env -i
+line = cmd[0].replace("env -i ", "env -i " + " ".join(f"{k}={shlex.quote(v)}" for k, v in plumbing.items()) + " ", 1)
+sys.exit(subprocess.run(["bash", "-c", line], env=env, cwd=srv["home"]).returncode)
 '''
 DOCKER = '''#!/bin/sh
 if [ "$1" = info ] && [ -n "$FAKE_DOCKER_DENY" ]; then
@@ -189,6 +192,7 @@ def own(board, monkeypatch, tmp_path):
     monkeypatch.setattr(sshbox, "SSH_BIN", fake.ssh)
     monkeypatch.setattr(sshbox, "getaddrinfo", fake.getaddrinfo)
     monkeypatch.setattr(sshbox, "WAIT_EVERY", 0.2)
+    monkeypatch.setattr(sshbox, "SERVER_PATH", fake.bin + ":/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
     monkeypatch.setattr(lambdacloud, "POLL", 0.2)
     tokens = []
     real_open = lambdacloud.HANDOFF.open
@@ -307,7 +311,8 @@ def test_the_address_user_and_port_cant_smuggle_an_ssh_option(own):
         assert c.put("/cloud/ssh", headers=H(kobby), json={"user": "ubuntu", "host": host, "port": "2222"}).status_code == 200, host
     # however it was stored, the address goes after "--" and the user after -l: never where ssh reads options
     argv = sshbox.argv_of({"user": "ubuntu", "host": HOST, "port": 22}, "/k", "/kh", False, "54.0.0.7")
-    assert argv[argv.index("--") + 1] == "54.0.0.7" and argv[-1] == "bash -s" and argv[argv.index("-l") + 1] == "ubuntu"
+    assert argv[argv.index("--") + 1] == "54.0.0.7" and argv[-1].endswith("bash --noprofile --norc -s") and argv[argv.index("-l") + 1] == "ubuntu"
+    assert argv[-1].startswith("env -i PATH=")                                       # no rc file, no inherited environment
     assert f"HostKeyAlias={HOST}" in argv
     assert "StrictHostKeyChecking=yes" in argv and "IdentitiesOnly=yes" in argv and "-F" in argv
     with pytest.raises(sshbox.SSHError):
@@ -362,7 +367,7 @@ def test_an_approved_run_starts_there_by_itself_comes_back_and_is_ended_there(ow
     argv = " ".join(" ".join(a) for a in fake.calls())
     assert fake.tokens and not any(t in argv for t in fake.tokens) and "BM_RUN" not in argv
     for call in fake.calls():                                                       # to the address it resolved to, pinned by name
-        assert call[call.index("--") + 1] == fake.dns[HOST][0] and f"HostKeyAlias={HOST}" in call and call[-1] == "bash -s"
+        assert call[call.index("--") + 1] == fake.dns[HOST][0] and f"HostKeyAlias={HOST}" in call and call[-1] == sshbox.remote_command()
         key_file = call[call.index("-i") + 1]
         assert key_file.startswith(app.state.cloud.ssh.tmp + os.sep) and not os.path.exists(key_file)     # the hub's folder, gone after
     assert os.listdir(app.state.cloud.ssh.tmp) == [] and stat.S_IMODE(os.stat(app.state.cloud.ssh.tmp).st_mode) == 0o700
@@ -802,7 +807,8 @@ def test_a_run_without_docker_goes_straight_on_the_server_says_so_and_comes_back
     direct_on(c, kobby)
     lab = c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"runs_on": ["cloud"], "cloud_spec": {"provider": "ssh"}})
     assert lab.status_code == 200, lab.text
-    words = "This run goes straight on your server, outside Docker: it can read ubuntu's files and reach the internet."
+    words = ("This run goes straight on your server, outside Docker: it can read ubuntu's files, reach the internet, and change later "
+             "runs on this server.")
     cloud_m = next(m for m in c.get(f"/labs/{labx['id']}", headers=H(kobby)).json()["runs_on"] if m.get("cloud"))
     assert cloud_m["outside"] == words and cloud_m["direct"]                          # said on the run's line before its OK
     code = ("import os, sys\nos.makedirs('out', exist_ok=True)\nopen('out/result.txt', 'w').write('no docker')\n"
@@ -815,6 +821,8 @@ def test_a_run_without_docker_goes_straight_on_the_server_says_so_and_comes_back
     assert e["status"] == "done", (e["error"], e["log"])
     assert f"Your server: NVIDIA A10. {words}" in e["log"] and "venv True no token" in e["log"]
     assert "outside Docker: it can read ubuntu's files" in e["log"].split("venv True")[0]     # the boot says it too
+    assert e["ran_outside"] and e["notice"] == "Ran outside Docker on the head's server: its numbers can't be held to a sealed machine."
+    assert e["machine"]["outside"]
     assert any(f["name"] == "result.txt" for f in c.get(f"/labs/{labx['id']}/files", headers=H(kobby)).json()["files"])
     assert not [a for a in fake.docker() if a[0] not in ("info", "kill")]              # Docker never ran anything
     assert not fake.runs() and all(r["ended"] for r in rows(app))
@@ -862,7 +870,7 @@ def test_the_time_limit_without_docker_ends_the_whole_group(tmp_path):
     with pytest.raises(OSError):
         os.killpg(pgid, 0)                                                           # nothing of it is left
     assert any("up" in s for s in said)
-    assert directboot.group_kb(os.getpgrp()) >= 0
+    assert directboot.pss_kb({os.getpid()}) >= 0
 
 
 def test_lambda_runs_are_untouched_by_the_switch():
@@ -872,7 +880,7 @@ def test_lambda_runs_are_untouched_by_the_switch():
     assert "directboot" not in s and 'exec python3 "$BM_HOME/boot.py"' in s
     d = sshbox.start_script("ab12cd34-7", {"BM_HUB": "h", "BM_RUN": "t", "BM_IMAGE": "img", "BM_DIRECT": "1"})
     assert 'directboot.py" > "$BM_HOME/boot.log"' in d and "BM_NO_INSTALL=1" in d
-    assert 'bm_kill "$(cat "$d/code.pid"' in sshbox.END_FN
+    assert 'bm_kill $(bm_tagged "$1") "$(cat "$d/code.pid"' in sshbox.END_FN and "^[1-9][0-9]+$" in sshbox.END_FN
 
 
 def test_the_user_box_forgives_user_at_host_and_capitals_and_says_what_it_got():
@@ -907,3 +915,123 @@ def test_the_switch_and_its_offer_are_in_the_head_panel_only():
     assert "ssh-direct" not in member and '"data-k": "ssh-direct"' in part and "Run without Docker" in part
     assert "Runs go straight on the server as ${who}. Use it when Docker isn't open to you. A run can read ${who}'s files and reach the internet." in part
     assert 'r.offer === "direct" && !direct' in part
+
+
+# ---------------------------------------------------------------- what the review of Run without Docker found
+def direct_lab(c, kobby, fake, labx, monkeypatch):
+    from relay import sandbox
+    monkeypatch.setattr(sandbox, "PACKAGES", ())
+    ready(c, kobby, fake)
+    direct_on(c, kobby)
+    c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"runs_on": ["cloud"], "cloud_spec": {"provider": "ssh"}})
+
+
+def test_outside_docker_needs_a_persons_ok_in_the_mode_the_server_is_in(own, monkeypatch):
+    c, app, kobby, labx, fake = own
+    ready(c, kobby, fake, labx)                                      # Docker, switch off
+    hub, cloud = app.state.experiments.hub, app.state.cloud
+    hub.on_cloud_run = lambda eid: None                              # approved now, started below
+    x = propose(c, kobby, labx, "print('approved in Docker')")
+    with app.state.store.ro() as cx:
+        assert cx.execute("SELECT direct FROM experiments WHERE id=?", (x["id"],)).fetchone()[0] == 0
+    direct_on(c, kobby)                                              # the mode changes before it starts
+    cloud._experiment(x["id"])
+    back = c.get(f"/experiments/{x['id']}", headers=H(kobby)).json()
+    words = "Your server's mode changed since you approved this run: approve it again."
+    assert back["status"] == "proposed" and words in back["log"] and not fake.runs()
+    with app.state.store.ro() as cx:
+        assert any(words in r[0] for r in cx.execute("SELECT text FROM lab_events WHERE ref=?", (x["id"],)))
+    assert "outside Docker" in back["outside_words"]                 # what the next OK says first
+    ok = c.post(f"/experiments/{x['id']}/approve", headers=H(kobby), json={})
+    with app.state.store.ro() as cx:
+        assert cx.execute("SELECT direct FROM experiments WHERE id=?", (x["id"],)).fetchone()[0] == 1    # recorded with the OK
+    assert "outside Docker" in ok.json()["said"]
+    # approved with no person (autopilot, overnight): never outside Docker; with no Modal key, said and not run
+    y = propose(c, kobby, labx, "print('autopilot')")
+    with app.state.store.tx() as cx:
+        cx.execute("UPDATE experiments SET auto='{}', direct=0 WHERE id=?", (y["id"],))
+    cloud._experiment(y["id"])
+    e = c.get(f"/experiments/{y['id']}", headers=H(kobby)).json()
+    assert e["status"] == "failed" and "approved without a person, and your server runs outside Docker" in e["error"], e
+    z = propose(c, kobby, labx, "print('sealed')")
+    with app.state.store.tx() as cx:
+        cx.execute("UPDATE experiments SET sealed_only=1, direct=1 WHERE id=?", (z["id"],))
+    cloud._experiment(z["id"])
+    assert c.get(f"/experiments/{z['id']}", headers=H(kobby)).json()["status"] == "failed"
+    assert not fake.runs()
+
+
+def test_a_run_that_double_forks_and_rewrites_its_pid_file_is_still_ended(own, monkeypatch):
+    c, app, kobby, labx, fake = own
+    direct_lab(c, kobby, fake, labx, monkeypatch)
+    code = ("import os, sys, time\n"
+            "if os.fork() == 0:\n    os.setsid()\n    if os.fork() == 0:\n        time.sleep(120)\n        os._exit(0)\n    os._exit(0)\n"
+            "time.sleep(0.5)\nopen('../code.pid', 'w').write('999999')\n"
+            "print('escaped', flush=True)\ntime.sleep(120)\n")
+    x = propose(c, kobby, labx, code)
+    until(lambda: "escaped" in c.get(f"/experiments/{x['id']}", headers=H(kobby)).json()["log"], 60)
+    tag = rows(app)[-1]["instance"]
+    from relay import directboot
+    before = directboot.tagged(tag)
+    assert len(before) >= 3                                          # the boot, the code, the double-forked one
+    c.post(f"/experiments/{x['id']}/stop", headers=H(kobby))
+    assert ended(c, kobby, x["id"], 40)["status"] == "stopped"
+    until(lambda: not directboot.tagged(tag), 20)
+    assert not fake.runs()
+
+
+def test_shared_venv_is_made_once_a_package_set_and_the_token_is_in_no_environment(tmp_path, monkeypatch):
+    from relay import directboot
+    monkeypatch.setenv("HOME", str(tmp_path))
+    said = []
+    ship = type("Ship", (), {"say": lambda self, t: said.append(t)})()
+    calls = []
+    real = directboot.make_venv
+    monkeypatch.setattr(directboot, "make_venv", lambda v, s: calls.append(v) or real(v, s))
+    a = directboot.venv_for(["pip"], ship)                           # already there: nothing to install
+    b = directboot.venv_for(["pip"], ship)
+    assert a == b and len(calls) == 1 and a.startswith(str(tmp_path / ".bm" / "venvs"))
+    assert "its packages are ready on this server" in said[-1] and not any("installed" in s for s in said)
+    assert directboot.missing(a, ["pip", "surely-not-a-real-package-xyz", "pip>=1"]) == ["surely-not-a-real-package-xyz", "pip>=1"]
+    home = tmp_path / "run"
+    home.mkdir()
+    (home / ".run").write_text("tok-secret")
+    e = directboot.token_of({"BM_HOME": str(home)})
+    assert e["BM_RUN"] == "tok-secret" and not (home / ".run").exists()
+    d = sshbox.direct_data({"BM_HUB": "h", "BM_RUN": "tok-secret", "BM_IMAGE": "img", "BM_DIRECT": "1"})
+    assert "export BM_RUN" not in d and "printf %s 'tok-secret' > \"$BM_HOME/.run\"" in d
+
+
+def test_runs_outside_docker_are_marked_in_the_gates_never_blocked(lab):        # noqa: F811
+    from relay.tests.test_locked_test_covers_run import lock as lock_, propose as propose_
+    from relay.tests.test_run_counts_prospective import GOOD, code_gate, run_end
+    c, app, kob, bob, x, task = lab
+    hid = lock_(c, bob, x, "qwen", "own")
+    run = propose_(c, bob, x, task)
+    run_end(app, run["id"], GOOD)
+    g, _ = code_gate(app, hid)
+    assert "notice" not in g
+    with app.state.store.tx() as db:
+        db.execute("UPDATE experiments SET outside=1 WHERE id=?", (run["id"],))
+    g2, _ = code_gate(app, hid)
+    assert g2["state"] == g["state"] and g2["outside"]               # the same verdict: it informs
+    assert g2["notice"] == "Ran outside Docker on the head's server: its numbers can't be held to a sealed machine."
+    seen = c.get(f"/experiments/{run['id']}", headers=H(bob)).json()  # what a rival check opens
+    assert seen["ran_outside"] and seen["notice"] == g2["notice"]
+
+
+def test_every_way_to_say_yes_says_outside_docker_first(own, monkeypatch):
+    c, app, kobby, labx, fake = own
+    direct_lab(c, kobby, fake, labx, monkeypatch)
+    hub = app.state.experiments.hub
+    hub.on_cloud_run = lambda eid: None
+    x = c.post("/experiments", headers=H(kobby), json={"thread": labx["thread"], "title": "Asked by voice", "minutes": 2, "code": "print(1)"}).json()
+    from relay import person_mcp
+    src = open(person_mcp.__file__).read()
+    assert 'x.get("outside_words")' in src.split("def ask_approve_run")[1].split("def ask_decline_run")[0]
+    assert c.get(f"/experiments/{x['id']}", headers=H(kobby)).json()["outside_words"].startswith("This run goes straight on your server")
+    talk = app.state.talk if hasattr(app.state, "talk") else None
+    from relay import talk as talk_mod
+    t = talk_mod.Talk(hub) if talk is None else talk
+    said = t._decide_run("kobby", (x["id"], "approve", None))
+    assert said.startswith(f"Approved “Asked by voice”: it runs now. This run goes straight on your server, outside Docker"), said

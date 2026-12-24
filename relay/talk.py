@@ -575,7 +575,8 @@ class Talk:
         except Exception as e:                       # the answer still reached the agent; the run waits, and why is said
             return f"The run still waits for your OK: {str(e).rstrip('.')}."
         title = r.get("title") or "the run"
-        return f"Approved “{title}”: it runs now." if how == "approve" else f"Declined “{title}”."
+        return (f"Approved “{title}”: it runs now." + (f" {r['outside_words']}" if r.get("outside_words") else "")
+                if how == "approve" else f"Declined “{title}”.")
 
     def _reply(self, me: str, n: int, text: str, to: Optional[str], ask: Optional[int], ok: Optional[list]) -> dict:
         hub, tasks = self.hub, self.hub.tasks
@@ -803,13 +804,14 @@ class Talk:
         if not x:
             return None
         try:
-            ex.approve({"handle": me, "role": "human"}, x["id"], None)
+            got = ex.approve({"handle": me, "role": "human"}, x["id"], None)
         except Exception:
             return None                               # not theirs to approve: the reply goes on as a note
+        outside = got.get("outside_words") if isinstance(got, dict) else None      # outside Docker on the head's server: said
         with hub.store.tx() as c:
             self._note(c, n, lab["id"], me, text, effect=f"approved “{x['title']}”")
             hub.lab_changed(c, lab["thread"])
-        return {"task": n, "did": "approved", "run": x["id"], "said": f"Approved “{x['title']}”: it runs now."}
+        return {"task": n, "did": "approved", "run": x["id"], "said": f"Approved “{x['title']}”: it runs now." + (f" {outside}" if outside else "")}
 
     def _settled(self, n: int, lab, me: str, text: str, said: str) -> dict:
         """An Approve with nothing left to approve still answers the ask: kept on the task, so the app stops asking

@@ -5453,7 +5453,8 @@ function lamNow() {
   return LAMQ.lab === id ? LAMQ.q : null;
 }
 // the head's own server, run without Docker: what the run can do, said before its OK (sandbox.Cloud.outside)
-const directRun = (c) => { const m = (NB.lab.runs_on || []).find((x) => x.cloud);
+const directRun = (c) => { if (c.outside_words) return c.outside_words;
+  const m = (NB.lab.runs_on || []).find((x) => x.cloud);
   return !c.models && m && m.outside && !(c.runner && c.runner !== "cloud") ? m.outside : null; };
 const lamRun = (c) => { const lab = NB.lab;
   return !c.models && lab.cloud_spec && lab.cloud_spec.provider === "lambda" && (lab.runs_on || []).some((m) => m.cloud) && !(c.runner && c.runner !== "cloud"); };
@@ -5473,11 +5474,13 @@ function lamLines(c, going) {
   const mins = (s) => `${Math.max(1, Math.round((s || 0) / 60))} min`, k = { "data-k": "lam-run-" + c.id };
   if (m.provider === "ssh") {                  // the head's own server: no price, one run at a time
     const name = m.label && m.label !== "your server" ? m.label : null;
+    // ran outside Docker: a soft mark, its words on hover (the checks say it too), never a block
+    const out = c.ran_outside || m.outside ? h("span", { class: "warn", "data-k": "run-outside-mark-" + c.id, title: c.notice || null, text: "outside Docker" }) : null;
     if (going && !m.ready) return { live: "Starting on your server", line: h("div", { class: "checks", ...k }, h("span", { text: name ? `${name} on your server` : "On your server" })) };
     if (going) return { line: h("div", { class: "checks", ...k }, h("span", { class: "wk", text: "● Running on your server" }),
-      h("span", { text: [name, `on for ${mins(c.seconds)}`].filter(Boolean).join(" · ") })) };
+      h("span", { text: [name, `on for ${mins(c.seconds)}`].filter(Boolean).join(" · ") }), out) };
     return { line: h("div", { class: "checks", ...k }, c.status === "done" ? h("span", { class: "ok", text: "✓ Done on your server" }) : h("span", { text: "On your server" }),
-      h("span", { text: [name, `on for ${mins(m.machine_seconds != null ? m.machine_seconds : c.seconds)}`, m.ended ? "ended there" : null].filter(Boolean).join(" · ") })) };
+      h("span", { text: [name, `on for ${mins(m.machine_seconds != null ? m.machine_seconds : c.seconds)}`, m.ended ? "ended there" : null].filter(Boolean).join(" · ") }), out) };
   }
   if (m.provider === "lambda") {
     const name = gpuName(m), why = m.why === "no_modal" ? h("span", { text: "No GPU needed, no Modal key: the cheapest GPU" }) : null;
