@@ -1105,7 +1105,7 @@ def test_the_hubs_shell_finds_the_servers_own_python_and_keeps_docker_host():
         assert out.startswith(want + "|/home/k/.local/bin:/home/k/miniconda3/bin:"), out
 
 
-def test_a_scope_is_used_only_when_the_users_systemd_answers_and_makes_one_quickly(monkeypatch):
+def test_a_scope_is_used_only_when_the_users_systemd_answers_and_makes_one_quickly(monkeypatch, tmp_path):
     from relay import directboot
     monkeypatch.setattr(directboot.shutil, "which", lambda n: "/usr/bin/" + n)
     calls = []
@@ -1123,7 +1123,30 @@ def test_a_scope_is_used_only_when_the_users_systemd_answers_and_makes_one_quick
     assert unit == "bm-run-t1-1" and pre[-1] == "--" and "MemoryMax=900M" in pre and how == "a systemd scope with MemoryMax"
     hung = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     try:
-        assert directboot.started(hung, 0.3)          # not Linux here, or not systemd-run: taken as started
+        assert not directboot.started(hung, str(tmp_path / ".began"), 0.3)     # still waiting, no mark: not started
+        (tmp_path / ".began").touch()
+        assert directboot.started(hung, str(tmp_path / ".began"), 0.3)
     finally:
         hung.kill()
         hung.wait()
+
+
+def test_a_scope_that_cant_start_falls_back_and_the_code_runs_once(tmp_path, monkeypatch):
+    from relay import directboot
+    said = []
+    ship = type("Ship", (), {"say": lambda self, t: said.append(t)})()
+    broken = tmp_path / "systemd-run"
+    broken.write_text("#!/bin/sh\necho 'Failed to connect to user scope bus via local transport' >&2\nexit 1\n")
+    broken.chmod(0o755)
+    for pre, want in (([str(broken)], "systemd's scope didn't start: Failed to connect to user scope bus"),
+                      (["/usr/bin/env"], "a systemd scope with MemoryMax")):
+        home = tmp_path / ("h" + str(len(said)))
+        work = home / "work"
+        work.mkdir(parents=True)
+        (work / "cell.py").write_text("open('ran', 'a').write('x')\nprint('hello', flush=True)\n")
+        monkeypatch.setattr(directboot, "scope_of", lambda tag, mb, pre=pre: (pre, "bm-run-t1-1", "a systemd scope with MemoryMax"))
+        x = {"code_env": {}, "tag": "t1-1", "home": str(home), "seconds": 30, "memory_mb": None}
+        assert directboot.run(x, str(work), sys.executable, ship) == 0
+        assert (work / "ran").read_text() == "x"                     # once, never twice
+        assert any(want in t for t in said if t.startswith("[bm] ending it")), said
+        assert "hello\n" in said

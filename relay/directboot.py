@@ -260,21 +260,17 @@ def scope_of(tag: str, memory_mb) -> tuple:
     return ["systemd-run", "--user", "--scope", "--quiet", f"--unit={unit}", *props, "--"], unit, "a systemd scope with MemoryMax"
 
 
-def started(p, seconds: float = 10) -> bool:
-    """A scope's systemd-run becomes the code (it execs it): False if it is still systemd-run after seconds."""
-    if not os.path.isdir("/proc/self"):
-        return True
+def started(p, began: str, seconds: float = 10) -> bool:
+    """A scope's systemd-run becomes the code, which first leaves a mark (began): False if systemd-run ended, or is still
+    waiting after seconds, with no mark, so the code never ran and can start without the scope (never twice)."""
     t0 = time.time()
     while time.time() - t0 < seconds:
-        try:
-            if b"systemd-run" not in open(f"/proc/{p.pid}/cmdline", "rb").read().split(b"\0")[0]:
-                return True
-        except OSError:
-            return True                         # gone already: its exit says the rest
-        if p.poll() is not None:
+        if os.path.exists(began):
             return True
+        if p.poll() is not None:
+            return os.path.exists(began)
         time.sleep(0.1)
-    return False
+    return os.path.exists(began)
 
 
 NOW = {}                                            # the code's pid, tag and scope while it runs: for a Stop
@@ -290,19 +286,25 @@ def stopped(signum=None, frame=None) -> None:
 
 
 def run(x: dict, work: str, py: str, ship) -> int:
+    pre, unit, how = scope_of(x.get("tag") or "", x.get("memory_mb"))      # first: it may set XDG_RUNTIME_DIR
     env = {**os.environ, "PYTHONUNBUFFERED": "1", "MPLBACKEND": "Agg", "VIRTUAL_ENV": os.path.dirname(os.path.dirname(py)),
            "PATH": os.path.dirname(py) + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"),
            **{k: str(v) for k, v in x["code_env"].items()}, "BM_TAG": x.get("tag") or ""}
     for k in ("BM_RUN", "BM_HUB"):
         env.pop(k, None)
-    pre, unit, how = scope_of(x.get("tag") or "", x.get("memory_mb"))
-    start = lambda pre: subprocess.Popen(pre + [py, "-u", "cell.py"], cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    began = os.path.join(x["home"], ".began")
+    mark = ["/bin/sh", "-c", ': > "$0"; shift; exec "$@"', began, "--"]        # in the scope: the code is about to run
+    start = lambda pre: subprocess.Popen((pre + mark if pre else []) + [py, "-u", "cell.py"], cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                          stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True)
     p = start(pre)
-    if pre and not started(p):
+    if pre and not started(p, began):
         end_all(p.pid, "", None)
         p.wait()
-        pre, unit, how = [], None, "systemd's scope didn't start in 10 s"
+        if os.path.exists(began):               # it began just as it was ended: never run the code twice
+            ship.say("[bm] systemd started the run's scope too late, so it was ended there. Run it again.")
+            return 1
+        said = (p.stdout.read() or "").strip().splitlines()
+        pre, unit, how = [], None, "systemd's scope didn't start" + (f": {said[-1][:200]}" if said else "")
         p = start(pre)
     ship.say(f"[bm] ending it: {NOW.get('reaper', 'no subreaper here')}, its processes from "
              f"{'/proc' if os.path.isdir('/proc/self') else 'ps'}, memory by "
