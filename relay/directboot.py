@@ -103,6 +103,7 @@ def venv_for(packages: list, ship) -> str:
         todo = missing(py, packages)
         ok = True
         if todo:
+            ship.say(f"[bm] installing {', '.join(todo)[:300]} on this server (once for this set of packages)")
             t0 = time.time()
             p = subprocess.run([py, "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--no-input", *todo], stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=1800)

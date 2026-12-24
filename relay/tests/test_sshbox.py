@@ -819,7 +819,7 @@ def test_a_run_without_docker_goes_straight_on_the_server_says_so_and_comes_back
     c, app, kobby, labx, fake = own
     from relay import sandbox
     monkeypatch.setattr(sandbox, "PACKAGES", ())                                         # nothing to pip-install here
-    fake.set(env={"FAKE_DOCKER_DENY": "1"})
+    fake.set(env={"FAKE_DOCKER_DENY": "1", "PIP_NO_INDEX": "1"})        # torch where the host has it, else pip fails at once
     ready(c, kobby, fake)
     direct_on(c, kobby)
     lab = c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"runs_on": ["cloud"], "cloud_spec": {"provider": "ssh"}})
