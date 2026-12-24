@@ -99,5 +99,11 @@ def test_the_review_sheet_says_it_runs_with_what_is_left_and_the_row_starts_it_i
             break
         time.sleep(0.1)
     assert tuple(got) == ("approved", 58, 60)
-    pg.wait_for_function("() => !document.querySelector('#c-next [data-need=\"cloud_limit\"]:not(.ndone)')")
+    # Polled from Python: a string wait_for_function needs eval, which the page's CSP refuses.
+    for _ in range(100):
+        if not pg.evaluate("() => !!document.querySelector('#c-next [data-need=\"cloud_limit\"]:not(.ndone)')"):
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError("the cloud-limit row stayed open after Run with 58 min")
     assert errors == []

@@ -404,62 +404,15 @@ console.log(JSON.stringify({ ...results, edited: err.hidden }));
     assert got["edited"]
 
 
-def test_joining_an_existing_agent_only_closes_the_dialog_that_started_it():
+def test_joining_an_existing_agent_keeps_the_notebook_sheet():
+    # one list adds an agent (the hub's first, one press each, then a new one by its logo); from the notebook's sheet the
+    # sheet stays and the new row's ⋯ (its role) takes the keyboard: it closed and opened the hub-wide list in rename.
+    # The browser half is test_pickers_browser.
     js, _ = app_files()
     agents_sheet = js[js.index("function agentsSheet("):js.index("// Every agent on the hub, yours first")]
-    got = _node(agents_sheet + r"""
-const NB = { people: {}, cells: [] };
-const usable = () => [{ handle: "agent" }];
-const nm = (handle) => handle;
-const who = () => ({ kind: "Codex" });
-const isHead = () => true, isPerson = () => true, mayEdit = () => true;
-const IC = { plus: () => null };
-const h = (tag, props, ...children) => ({ props, children });
-const fill = (node, ...children) => { node.children = children; };
-const newAgentItems = () => [];
-const refresh = async () => {};
-const done = () => {};
-const toast = (message) => { throw new Error(message); };
-let dialogs, joinItem, finishJoin, editor;
-const joinNotebook = () => new Promise((resolve) => { finishJoin = resolve; });
-const document = { querySelector: () => dialogs.find((dialog) => dialog.open) };
-const allAgentsSheet = (handle) => { editor = handle; };
-const openAgentSettings = (handle) => { dialogs.forEach((dialog) => dialog.close()); allAgentsSheet(handle); };
-const menu = (_, items) => { joinItem = items[0]; };
-function makeDialog() {
-  const dialog = { open: true, close() { this.open = false; } };
-  dialogs.push(dialog);
-  return dialog;
-}
-function sheet({ body }) {
-  const dialog = makeDialog();
-  body.closest = (selector) => selector === "dialog" || (selector === "dialog[open]" && dialog.open) ? dialog : null;
-  body.children.at(-1).children[0].props.onclick({ currentTarget: null });
-  return dialog;
-}
-async function join({ openSecond = false, closeFirst = false } = {}) {
-  dialogs = [];
-  editor = null;
-  const first = agentsSheet();
-  const pending = joinItem.run();
-  if (closeFirst) first.close();
-  const second = openSecond ? makeDialog() : null;
-  finishJoin();
-  await pending;
-  return { first: first.open, second: second?.open ?? null, editor };
-}
-(async () => {
-  console.log(JSON.stringify({
-    alone: await join(),
-    stacked: await join({ openSecond: true }),
-    replaced: await join({ openSecond: true, closeFirst: true }),
-  }));
-})();
-""")
-    assert got["alone"] == {"first": False, "second": None, "editor": "agent"}
-    assert got["stacked"] == {"first": False, "second": True, "editor": None}
-    assert got["replaced"] == {"first": False, "second": True, "editor": None}
-
+    assert "addAgentItems((handle) =>" in agents_sheet and "allAgentsSheet(a.handle)" not in agents_sheet and "dialog.close()" not in agents_sheet
+    assert '"One already on this hub…"' not in js and "{ head: \"Add an agent\" }, ...addAgentItems()" not in js
+    assert 'cmd: `Add ${nm(a.handle)} to this notebook`' in js           # in ⌘K it says what it does
 
 def test_the_saved_copy_of_the_app_names_files_that_exist(hub):
     import re
@@ -844,7 +797,7 @@ def test_nothing_pops_up_unasked():
                  'toast("Deleted")', 'toast(`Made ', 'toast(`Asked ', '"This run waits for your OK."'):
         assert gone not in js, gone
     # toasts left: errors, Undo, and why nothing happened (96 before, every success among them)
-    assert js.count("toast(") <= 62, js.count("toast(")      # +1: your private notes not loaded yet (editing then would hide what is saved); +1: an idea field that failed to save (it saves quietly now); +1: a copy the browser refused; +1: a pin the hub refused (it was shown at once, and is put back)
+    assert js.count("toast(") <= 63, js.count("toast(")      # +1: an agent the hub wouldn't bring into the notebook (from any Add agent list now, not only the sheet's); +1: your private notes not loaded yet (editing then would hide what is saved); +1: an idea field that failed to save (it saves quietly now); +1: a copy the browser refused; +1: a pin the hub refused (it was shown at once, and is put back)
     assert "const PUSH_EVERY = 7 * 86400000" in js.replace("askedKey = \"relay-push-asked\", ", "const ")
     assert "if (ui.pushAsk !== true || !NEEDS.count) return null;" in js and "needsSeen !== null && NEEDS.count > needsSeen" in js
     assert "if (document.activeElement === document.body) ta.focus();" not in js
