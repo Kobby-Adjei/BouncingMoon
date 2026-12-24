@@ -10010,8 +10010,8 @@ async function hostedSheet(provider) {
   const firms = new Set(agentsIn().map((p) => who(p.handle).company));
   const first = provider || (provs.find((p) => p.has_key && !firms.has(COMPANY_OF[p.id])) || provs.find((p) => p.has_key) || provs.find((p) => !firms.has(COMPANY_OF[p.id])) || provs[0]).id;
   const LOGO_OF = { claude: "claude", openai: "openai", gemini: "gemini", grok: "grok", openrouter: "openrouter" };
-  const pick = tiles(provs.map((p) => [p.id, p.id === "own" ? "Your server" : p.company, LOGO_OF[p.id] || IC.computer,
-    p.id === "own" ? "Open models you host" : p.id === "openrouter" ? "Models from many makers" : p.label, p.has_key]), first, "Company");
+  const pick = tiles(provs.map((p) => [p.id, p.id === "own" ? "Server" : p.company, LOGO_OF[p.id] || IC.computer,
+    p.id === "own" ? "Your own model server: open models you host" : p.id === "openrouter" ? "Models from many makers" : p.label, p.has_key]), first, "Company");
   const rest = h("div", { class: "stack" });
   let state = null, server = null;
   async function paint() {
