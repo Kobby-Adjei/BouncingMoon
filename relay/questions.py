@@ -67,7 +67,8 @@ class Questions:
         t = " ".join((text or "").split())
         if not t or go_ahead(t) or RETRY_ONLY.match(t) or t.lower().rstrip(".!") in BUTTON_WORDS:
             return False
-        return not (effect and NOT_ASKING.match(effect))
+        from .tasks import file_note
+        return not (effect and (NOT_ASKING.match(effect) or file_note(effect)))
 
     def items(self, me: str, lab_ref) -> dict:
         hub = self.hub

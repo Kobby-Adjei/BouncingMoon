@@ -962,7 +962,8 @@ def relock(c, lab) -> dict:
         if not has("task_notes"):
             return False
         for n in c.execute("SELECT n.* FROM task_notes n JOIN agents a ON a.handle=n.by WHERE n.task=? AND n.at>? AND a.role='human'"
-                           " AND n.kind IN ('note','answer')", (t["id"], after)):
+                           " AND n.kind IN ('note','answer') AND NOT (COALESCE(n.effect,'') LIKE 'file:%' OR"
+                           " COALESCE(n.effect,'') LIKE 'import:%')", (t["id"], after)):
             if n["kind"] == "answer" and shows and c.execute(        # the press that locked the idea isn't a change to the plan
                     "SELECT 1 FROM task_shows WHERE ask=? AND blocks LIKE '%lock_idea%'", (n["answers"],)).fetchone():
                 continue

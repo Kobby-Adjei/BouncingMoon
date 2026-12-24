@@ -1440,6 +1440,10 @@ class Imports:
             lab = self.hub.labs.row(c, lab_id)
             self.hub.labs.attach(c, lab_id, who, list(mids.values()))
             src = reading["source"]
+            if c.execute("SELECT 1 FROM agents WHERE handle=? AND role='human'", (who,)).fetchone() and hasattr(
+                    self.hub.labs, "file_news"):                 # agents at work there hear of it once, not once per file
+                self.hub.labs.file_news(c, lab_id, who, f"Imported {' '.join(str(src['label']).split())[:80]}: {len(files)} "
+                                        "files, now in lab_files. Read the ones that bear on this task.", f"import:{iid}")
             self.hub.labs.event(c, lab, "import", f"{who} imported {src['label']}" + (f" at {src['commit'][:7]}" if src.get("commit") else "")
                                 + f": {len(r_tree['scripts'])} script{'s' if len(r_tree['scripts']) != 1 else ''}, {len(files)} files. "
                                 "Its numbers count toward nothing until they run again here.", by=who, ref=iid)
