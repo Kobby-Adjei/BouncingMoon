@@ -218,8 +218,9 @@ def files_added_text(ctx: dict) -> Optional[str]:
     if not x.get("items"):
         return None
     more = f"; and {x['more']} more (lab_files lists them all)" if x.get("more") else ""
-    return ("People in this lab added these since your last task here. Read the ones that bear on this task with read_file: "
-            + "; ".join(x["items"]) + more + ".")
+    when = "" if x.get("first") else " since your last task here"
+    return (f"People in this lab brought these in{when}. Read the ones that bear on this task with read_file: "
+            + "; ".join(i.rstrip(". ") for i in x["items"]) + more + ".")
 
 
 def prior_text(ctx: dict) -> Optional[str]:
@@ -1142,10 +1143,10 @@ class Tasks:
             ctx["brief"] = brief_of(lab)
             added = self.hub.labs.files_added(c, lab["id"], r["owner"], r)
             if added["items"]:                            # what people brought in since its last task here (labs.file_news)
-                ctx["files_added"] = added
+                ctx["files_added"] = {k: added[k] for k in ("items", "more", "first")}
             talk = getattr(self.hub, "talk", None)
             ctx["thread"] = talk.lines(c, n, me) if talk else []
-            heard = talk.ids(c, n) if talk else []
+            heard = (talk.ids(c, n) if talk else []) + added["deliver"]   # and a note its earlier task ended without reading
             if r["checks"]:
                 t = self.out(c, self.row(c, r["checks"]))
                 prov = getattr(self.hub, "provenance", None)
@@ -1817,7 +1818,8 @@ class Tasks:
                      c.execute("SELECT id, exit_code FROM code_runs WHERE task=? ORDER BY id", (r["id"],))]
             if cells:
                 lines.append(f"Its code cells: {len(cells)}, the last: " + ", ".join(cells[-4:]))
-        said = c.execute("SELECT by, text FROM task_notes WHERE task=? AND kind IN ('note','ask','answer') ORDER BY id DESC LIMIT 4",
+        said = c.execute("SELECT by, text FROM task_notes WHERE task=? AND kind IN ('note','ask','answer') AND NOT (COALESCE(effect,'') LIKE 'file:%' OR COALESCE(effect,'') LIKE 'import:%')"
+                         " ORDER BY id DESC LIMIT 4",
                          (r["id"],)).fetchall()
         if said:
             lines.append("Said on the task: " + " | ".join(f"{x['by']}: {clip(x['text'], 200)}" for x in reversed(said)))

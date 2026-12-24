@@ -480,7 +480,7 @@ class Quick:
                 out += [f"Run {x['id']} ({gist(x['title'], 80)}): {x['status']}"
                         + (f", exit {x['exit_code']}" if x["exit_code"] is not None else "")
                         + (f", error: {gist(x['error'], 100)}" if x["error"] else "") for x in runs[:5]]
-        said = [x for x in c.execute("SELECT task, by, kind, text FROM task_notes WHERE lab=? AND kind IN ('note','ask','answer')"
+        said = [x for x in c.execute("SELECT task, by, kind, text FROM task_notes WHERE lab=? AND kind IN ('note','ask','answer') AND NOT (COALESCE(effect,'') LIKE 'file:%' OR COALESCE(effect,'') LIKE 'import:%')"
                                      " ORDER BY id DESC LIMIT 12", (lab["id"],)) if x["task"] not in hide_t]
         if said:
             out += [f"{x['by']} {'asked' if x['kind'] == 'ask' else 'answered' if x['kind'] == 'answer' else 'said'}"
