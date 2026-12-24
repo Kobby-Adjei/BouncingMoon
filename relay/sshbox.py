@@ -62,7 +62,7 @@ KEY_NAME, KEY_HOST = "cloud-ssh", "ssh"
 CONNECT_SECONDS = 15
 CALL_SECONDS = 90                     # one ssh call (a check, a start, an end), all in
 RUNS = ".bm/runs"                     # under the login user's home: each run's own folder, named by its tag
-SERVER_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/cuda/bin"   # a test adds its stand-ins
+SERVER_PATH = "$HOME/.local/bin:$HOME/miniconda3/bin:$HOME/anaconda3/bin:$HOME/mambaforge/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/cuda/bin"   # a test adds its stand-ins
 WAIT_EVERY = 2.0                      # a run waiting for the server looks again this often
 WAIT_MAX = 12 * 3600                  # and gives up after this: said, and it ends without starting
 USER_RE = re.compile(r"^[a-z_][a-z0-9_.-]{0,31}$")
@@ -240,8 +240,8 @@ def remote_command() -> str:
     """What sshd runs: a bash that reads no profile or rc file, in an environment of only these, so nothing a run left
     in the login user's shell files (a .bashrc hook) or environment runs in the hub's later calls. The login shell
     that sshd starts first may still read its own files: the server is the person's, and that is theirs to keep clean."""
-    return (f"env -i PATH={SERVER_PATH} HOME=\"$HOME\" USER=\"$USER\" LOGNAME=\"$LOGNAME\" LANG=C.UTF-8 "
-            "bash --noprofile --norc -s")
+    return (f"env -i PATH=\"{SERVER_PATH}\" HOME=\"$HOME\" USER=\"$USER\" LOGNAME=\"$LOGNAME\" LANG=C.UTF-8 "
+            "${DOCKER_HOST:+DOCKER_HOST=\"$DOCKER_HOST\"} bash --noprofile --norc -s")
 
 
 def said(server: dict, rc: int, err: str, hide: list) -> SSHError:
@@ -328,10 +328,21 @@ END_FN = r'''bm_tagged() {
 bm_kill() {
   ps_=$(for x in "$@"; do [ "$x" != "$$" ] && echo "$x"; done | grep -E '^[1-9][0-9]+$' | sort -u)     # never -1 (every process)
   [ -n "$ps_" ] || return 0
+  if [ -z "$BM_HARD" ]; then
   for p in $ps_; do kill -TERM -- "-$p" 2>/dev/null; kill -TERM "$p" 2>/dev/null; done
   n=0
   while [ $n -lt 25 ]; do a=; for p in $ps_; do kill -0 "$p" 2>/dev/null && a=1; done; [ -n "$a" ] || break; sleep 0.2; n=$((n+1)); done
+  fi
   for p in $ps_; do kill -KILL -- "-$p" 2>/dev/null; kill -KILL "$p" 2>/dev/null; done
+  return 0
+}
+bm_boot() {
+  b=$(cat "$1" 2>/dev/null)
+  case "$b" in ''|*[!0-9]*|0|1) return 0 ;; esac
+  [ "$b" != "$$" ] || return 0
+  kill -TERM "$b" 2>/dev/null || return 0
+  n=0
+  while [ $n -lt BOOT_WAIT ] && kill -0 "$b" 2>/dev/null; do sleep 0.2; n=$((n+1)); done
   return 0
 }
 bm_end() {
@@ -341,8 +352,9 @@ bm_end() {
   docker kill "bm-run-$1" "bm-pkgs-$1" >/dev/null 2>&1
   [ -d "/run/user/$(id -u)" ] && export XDG_RUNTIME_DIR="/run/user/$(id -u)"
   systemctl --user kill --signal=KILL "bm-run-$1.scope" >/dev/null 2>&1
-  bm_kill $(bm_tagged "$1") "$(cat "$d/code.pid" 2>/dev/null)" "$(cat "$d/pid" 2>/dev/null)"
-  bm_kill $(bm_tagged "$1")
+  bm_boot "$d/pid"                       # the boot alone first: it ends the run, orphans included, and exits
+  BM_HARD=1 bm_kill $(bm_tagged "$1") "$(cat "$d/code.pid" 2>/dev/null)" "$(cat "$d/pid" 2>/dev/null)"
+  BM_HARD=1 bm_kill $(bm_tagged "$1")
   docker kill "bm-run-$1" "bm-pkgs-$1" >/dev/null 2>&1
   rm -rf "$d" 2>/dev/null
   if [ -d "$d" ] && [ -n "$i" ]; then
@@ -350,7 +362,7 @@ bm_end() {
     rm -rf "$d" 2>/dev/null
   fi
 }
-'''.replace("RUNS", RUNS)
+'''.replace("RUNS", RUNS).replace("BOOT_WAIT", str((5 + 3) * 5))   # directboot.KILL_GRACE and a margin, in 0.2 s steps
 PROBE = r'''echo "python3=$(python3 -c 'import sys; print(sys.version.split()[0])' 2>/dev/null)"
 if ! command -v docker >/dev/null 2>&1; then echo docker=missing
 elif docker info >/dev/null 2>&1; then echo docker=yes; else echo docker=no; fi

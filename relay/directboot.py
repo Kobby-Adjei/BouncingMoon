@@ -19,7 +19,8 @@ that). The GPU is the server's, as it is (CUDA_VISIBLE_DEVICES left alone).
   limit, a Stop or the memory cap every process of the run is ended: the code's descendants (walked by parent pid),
   every process of this user's with the run's BM_TAG, and their groups; SIGTERM, then SIGKILL after KILL_GRACE. The
   exit is then 124 (as `timeout` gives). The hub's end (sshbox.END_FN) finds them the same way; the pid files are only
-  a hint, as the code can write them. Code that both clears its environment and leaves its process tree (a cron job,
+  a hint, as the code can write them. The hub's Stop sends SIGTERM to this process alone first: it ends the run as
+  above (its orphans included, which only it can find) and exits, and the hub then kills whatever is left. Code that both clears its environment and leaves its process tree (a cron job,
   say) isn't found: no more than a person's own login could be held.
 - Memory: where `systemd-run --user --scope` works, the code runs in its own scope with MemoryMax at BM_MEMORY_MB
   (90% of the server's), and the scope is what ends. Always, too, its processes' proportional memory (PSS, from
@@ -247,6 +248,18 @@ def scope_of(tag: str, memory_mb) -> tuple:
             *(["-p", f"MemoryMax={memory_mb}M"] if memory_mb else []), "--"], unit
 
 
+NOW = {}                                            # the code's pid, tag and scope while it runs: for a Stop
+
+
+def stopped(signum=None, frame=None) -> None:
+    """The hub's Stop (SIGTERM to this process alone): the whole run first, orphans that came back here included, then
+    out. Before the code starts, what this process started (pip, say) is walked from here."""
+    try:
+        end_all(NOW.get("root") or os.getpid(), NOW.get("tag") or os.environ.get("BM_TAG") or "", NOW.get("unit"))
+    finally:
+        os._exit(143)
+
+
 def run(x: dict, work: str, py: str, ship) -> int:
     env = {**os.environ, "PYTHONUNBUFFERED": "1", "MPLBACKEND": "Agg", "VIRTUAL_ENV": os.path.dirname(os.path.dirname(py)),
            "PATH": os.path.dirname(py) + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"),
@@ -256,6 +269,7 @@ def run(x: dict, work: str, py: str, ship) -> int:
     pre, unit = scope_of(x.get("tag") or "", x.get("memory_mb"))
     p = subprocess.Popen(pre + [py, "-u", "cell.py"], cwd=work, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                          errors="replace", start_new_session=True)
+    NOW.update(root=p.pid, tag=x.get("tag") or "", unit=unit)
     with open(os.path.join(x["home"], "code.pid"), "w") as f:   # a hint for the hub's end: the code can write it too
         f.write(str(p.pid))
     why = []
@@ -301,6 +315,7 @@ def token_of(environ) -> dict:
 
 def main(environ=None) -> int:
     subreaper()
+    signal.signal(signal.SIGTERM, stopped)
     x = boot.env_of(token_of(environ if environ is not None else os.environ))
     os.environ.pop("BM_RUN", None)
     hub = boot.Hub(x["hub"], x["run"])

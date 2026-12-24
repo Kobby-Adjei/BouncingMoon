@@ -9,6 +9,7 @@ import base64
 import hashlib
 import json
 import os
+import secrets
 import signal
 import socket
 import stat
@@ -1035,3 +1036,52 @@ def test_every_way_to_say_yes_says_outside_docker_first(own, monkeypatch):
     t = talk_mod.Talk(hub) if talk is None else talk
     said = t._decide_run("kobby", (x["id"], "approve", None))
     assert said.startswith(f"Approved “Asked by voice”: it runs now. This run goes straight on your server, outside Docker"), said
+
+
+BOOT = r'''import os, signal, subprocess, sys, time
+sys.path.insert(0, sys.argv[4])
+from relay import directboot
+sib, rec = int(sys.argv[1]), sys.argv[2]
+def stop(*a):
+    time.sleep(0.3)
+    open(rec, "w").write("alive" if directboot.alive(sib) else "dead")    # the hub's kill waits for this process
+    directboot.stopped()
+signal.signal(signal.SIGTERM, stop)
+env = {k: v for k, v in os.environ.items() if k != "BM_TAG"}               # the code cleared its tag, in its own session
+code = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], env=env, start_new_session=True)
+directboot.NOW.update(root=code.pid, tag=os.environ["BM_TAG"])
+open(sys.argv[3], "w").write(str(code.pid))
+time.sleep(60)
+'''
+
+
+def test_a_stop_ends_the_boot_first_so_it_can_end_code_that_left_its_tag(tmp_path):
+    from relay import directboot
+    tag = f"t{secrets.token_hex(4)}-1"
+    d = tmp_path / sshbox.RUNS / tag
+    d.mkdir(parents=True)
+    sib = int(subprocess.run(["sh", "-c", f"BM_TAG={tag} '{sys.executable}' -c 'import time; time.sleep(60)' >/dev/null 2>&1 & echo $!"],
+                             capture_output=True, text=True).stdout)    # a tagged process the hub finds itself (macOS hides /bin's environments)
+    rec, cpid = tmp_path / "rec", tmp_path / "code"
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(sshbox.__file__))))
+    boot = subprocess.Popen([sys.executable, "-c", BOOT, str(sib), str(rec), str(cpid), root], env={**os.environ, "BM_TAG": tag})
+    until(lambda: cpid.exists() and cpid.read_text(), 20)
+    code = int(cpid.read_text())
+    (d / "pid").write_text(str(boot.pid))
+    end = subprocess.Popen(["bash", "-c", sshbox.END_FN + f"bm_end {tag}\n"], env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"})
+    assert boot.wait(timeout=30) == 143                              # its SIGTERM ran end_all, then out
+    end.wait(timeout=30)
+    assert rec.read_text() == "alive"                                # the boot was signalled alone, before the rest
+    until(lambda: not directboot.alive(code) and not directboot.alive(sib), 20)
+    assert not d.exists()
+
+
+def test_the_hubs_shell_finds_the_servers_own_python_and_keeps_docker_host():
+    c = sshbox.remote_command()
+    for p in ("$HOME/.local/bin", "$HOME/miniconda3/bin", "$HOME/anaconda3/bin", "$HOME/mambaforge/bin"):
+        assert p in sshbox.SERVER_PATH and sshbox.SERVER_PATH.index(p) < sshbox.SERVER_PATH.index("/usr/bin")
+    for there, want in (({"DOCKER_HOST": "unix:///run/user/1000/docker.sock"}, "unix:///run/user/1000/docker.sock"), ({}, "unset")):
+        cmd = c.replace("bash --noprofile --norc -s", 'sh -c \'echo "${DOCKER_HOST-unset}|$PATH"\'')
+        out = subprocess.run(["sh", "-c", cmd], env={"HOME": "/home/k", "USER": "k", "LOGNAME": "k", "PATH": "/usr/bin:/bin", **there},
+                             capture_output=True, text=True).stdout.strip()
+        assert out.startswith(want + "|/home/k/.local/bin:/home/k/miniconda3/bin:"), out
