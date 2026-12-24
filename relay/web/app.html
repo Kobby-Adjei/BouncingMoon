@@ -961,7 +961,7 @@ label.srow { cursor: pointer; }
 .tile .tready svg { width: 13px; height: 13px; }
 /* a pinned sheet keeps its title and its last row in place; a long list scrolls between them */
 dialog.sheet.pinned[open] { overflow: hidden; }
-dialog.sheet.pinned > div:not(.menu, .mband) { display: flex; flex-direction: column; max-height: calc(100svh - 26px); overflow: hidden; }
+dialog.sheet.pinned > .sbox { display: flex; flex-direction: column; max-height: calc(100svh - 26px); overflow: hidden; }
 dialog.sheet.pinned .shead { padding-bottom: 10px; border-bottom: 1px solid var(--line2); }
 dialog.sheet.pinned .sbody { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 dialog.sheet.pinned .mrows > .slinks { position: sticky; bottom: -18px; z-index: 1; background: var(--bg); margin-top: 0; padding: 10px 0 18px; border-top: 1px solid var(--line2); }

@@ -143,6 +143,7 @@ def test_company_and_app_are_picked_by_logo_with_the_keyboard_too(served):
     which = pg.get_by_role("radiogroup", name="Which one")
     which.wait_for()
     assert which.get_by_role("radio", name="Codex").get_attribute("aria-checked") == "true"     # the one asked for
+    assert pg.evaluate("document.activeElement.dataset.v") == "codex"                         # and the keyboard starts on it
     assert pg.input_value("dialog[open] .agent-handle input").startswith("codex-")
     assert not errors, errors
     ctx.close()

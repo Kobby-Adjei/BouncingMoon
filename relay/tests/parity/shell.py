@@ -74,6 +74,10 @@ class Shell:
         self.open_menu(pg, m)
         self.item(pg, label).click()
 
+    def add_agent(self, pg, label):          # Agents › Add an agent › one of its one list
+        self.menu(pg, "Agents", "Add an agent")
+        self.item(pg, label).click()
+
     def cmdk(self, pg, text):
         pg.keyboard.press("Control+k")
         pg.wait_for_selector("#cmdq")
@@ -208,7 +212,7 @@ def checks(x, only):
     @on("H7 no agents: Agents has the two ways to add one")
     def _():
         x.fresh(pg, L3); assert count(pg, ".faces") == 0 and count(pg, '[data-k="agents"]') == 0
-        x.open_menu(pg, "Agents"); assert x.item(pg, "Claude Code or Codex…").is_enabled() and x.item(pg, "On your keys…").is_enabled()
+        x.menu(pg, "Agents", "Add an agent"); assert all(x.item(pg, w).is_enabled() for w in ("Claude Code on a computer…", "Codex on a computer…", "On your keys…"))
 
     @on("H8 Share from File and from ⌘K")
     def _():
@@ -620,22 +624,23 @@ def checks(x, only):
 
     @on("A4 AM1 Claude Code or Codex")
     def _():
-        x.fresh(pg); x.menu(pg, "Agents", "Claude Code or Codex…"); assert x.title(pg) == "Claude Code or Codex on a computer"
+        x.fresh(pg); x.add_agent(pg, "Codex on a computer…"); assert x.title(pg) == "Claude Code or Codex on a computer"
+        assert pg.get_attribute('dialog[open] [role=radio][data-v="codex"]', "aria-checked") == "true"
 
     @on("A5 AM2 On your keys")
     def _():
-        x.fresh(pg); x.menu(pg, "Agents", "On your keys…"); assert x.title(pg) == "Add an agent on your keys"
+        x.fresh(pg); x.add_agent(pg, "On your keys…"); assert x.title(pg) == "Add an agent on your keys"
 
-    @on("AM3 One already on this hub, with how many")
+    @on("AM3 One already on this hub, in the same list, one press")
     def _():
-        x.fresh(pg); x.open_menu(pg, "Agents"); assert x.item(pg, "One already on this hub…").locator(".about").inner_text() == "1"
-        x.item(pg, "One already on this hub…").click(); x.title(pg); pg.click('[data-k="agents-add"]'); assert x.item(pg, "deep-reader").count() == 1
-        x.fresh(am); x.open_menu(am, "Agents"); assert x.item(am, "One already on this hub…").count() == 0
+        x.fresh(pg); x.menu(pg, "Agents", "Add an agent"); assert x.item(pg, "deep-reader").count() == 1
+        x.fresh(pg); x.menu(pg, "Agents", "Agents in this notebook…"); x.title(pg); pg.click('[data-k="agents-add"]'); assert x.item(pg, "deep-reader").count() == 1
+        x.fresh(am); x.menu(am, "Agents", "Add an agent"); assert x.item(am, "deep-reader").count() == 0
 
     @on("S11 AB10 no agents: the Agents sheet and the Ask box offer to add one")
     def _():
         x.fresh(pg, L3); x.menu(pg, "Agents", "Agents in this notebook…"); x.title(pg); pg.click('[data-k="agents-add"]')
-        assert x.item(pg, "Claude Code or Codex…").count() == 1 and x.item(pg, "On your keys…").count() == 1
+        assert x.item(pg, "Claude Code on a computer…").count() == 1 and x.item(pg, "On your keys…").count() == 1
 
     @on("N10 Catch me up")
     def _():

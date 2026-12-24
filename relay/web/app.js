@@ -540,7 +540,7 @@ function sheet({ title, body, yes, run, validate, no = "Cancel", wide = false, f
     const titleId = `sheet-title-${++uid}`;
     const d = h("dialog", { class: "sheet" + (full ? " full" : wide ? " wide" : "") + (pinned ? " pinned" : ""), "aria-labelledby": titleId });
     let result = null, sending = false;        // sending: Escape, ✕ and Cancel wait (closing then would look like a cancel, and isn't)
-    const content = h(go ? "form" : "div", go ? { method: "dialog", onsubmit: async (e) => {
+    const content = h(go ? "form" : "div", go ? { class: "sbox", method: "dialog", onsubmit: async (e) => {
       e.preventDefault();
       if (go.disabled) return;
       err.textContent = "";
@@ -551,7 +551,7 @@ function sheet({ title, body, yes, run, validate, no = "Cancel", wide = false, f
         if (saves && !stillMotion()) { go.classList.replace("saving", "saved"); fill(go, IC.check(), "Saved"); await sleep(450); }     // a Save answers: a tick, then the sheet goes
         sending = false; clearTimeout(free); if (run && LAB) await refresh(true); d.close(); }      // what it did is in the notebook when the sheet closes: its caller reads nothing again
       catch (x) { sending = false; clearTimeout(free); err.textContent = x.message || "That didn't work."; err.classList.toggle("ok", !!x.keep); go.disabled = false; go.classList.remove("saving"); go.textContent = x.keep ? "Confirm" : yes; }
-    } } : null,
+    } } : { class: "sbox" },
       h("div", { class: "shead" }, h("h2", { id: titleId, text: title }),
         h("button", { class: "x", type: "button", "aria-label": "Close", title: "Close", onclick: () => { if (!sending) d.close(); } }, IC.x())),
       h("div", { class: "sbody" }, body, err),
@@ -566,7 +566,7 @@ function sheet({ title, body, yes, run, validate, no = "Cancel", wide = false, f
     document.body.append(d);
     d.showModal();                                   // modal: the rest of the page is inert, so Tab stays in the sheet
     d.shut = () => d.close();
-    const first = d.querySelector(".sbody input, .sbody textarea, .sbody .pick, .sbody button");
+    const first = d.querySelector('.sbody input, .sbody textarea, .sbody .pick, .sbody button:not([tabindex="-1"])');
     if (first) first.focus();
   });
 }
@@ -608,6 +608,9 @@ function tiles(options, value, label) {
     if (to == null) return;
     e.preventDefault(); choose(btns[(to + n) % n].dataset.v, true);
   });
+  box.ready = (v, on) => { const i = options.findIndex((o) => String(o[0]) === String(v)), b = btns[i]; if (!b) return;
+    const t = b.querySelector(".tready"); if (on && !t) b.append(h("span", { class: "tready", "aria-hidden": "true" }, IC.check())); else if (!on && t) t.remove();
+    b.setAttribute("aria-label", on ? `${options[i][1]}, key saved` : options[i][1]); };
   Object.defineProperty(box, "value", { configurable: true, get: () => cur, set: (v) => { if (btns.some((b) => b.dataset.v === String(v))) { cur = String(v); mark(); } } });
   box.append(...btns); mark();
   return box;
@@ -7354,7 +7357,7 @@ const keyProbOf = (c) => { const a = AGENTS[c.by]; return a && a.hosted && ["no_
 function chooseChecker(c, instruction, tool) {
   const lab = LAB, others = agentsIn().filter((p) => p.handle !== c.by && !p.person && p.role !== "head" && !(tool && who(p.handle).type === "helper"));
   const who_ = c.kind === "check" ? "checker" : "agent";
-  if (!others.length) return sheet({ title: `No other ${who_}`, yes: null, body: h("p", { text: tool ? `No other ${who_} here can use ${tool}: the Claude Code and Codex helpers can't. Add an agent on your keys (Agents › On your keys…), then hand this task to it.`
+  if (!others.length) return sheet({ title: `No other ${who_}`, yes: null, body: h("p", { text: tool ? `No other ${who_} here can use ${tool}: the Claude Code and Codex helpers can't. Add an agent on your keys (Agents › Add an agent › On your keys…), then hand this task to it.`
     : `Add another ${who_} to this notebook, then hand this task to them.` }) });
   // agents that run in the cloud first: they have every tool (a helper on someone's computer has fewer)
   others.sort((a, b) => !!(AGENTS[b.handle] && AGENTS[b.handle].hosted) - !!(AGENTS[a.handle] && AGENTS[a.handle].hosted));
@@ -9933,8 +9936,10 @@ const newAgentItems = () => [{ label: "Claude Code on a computer…", logo: "cla
   { label: "On your keys…", icon: "key", off: !isPerson(), title: "Claude, GPT, Gemini, Grok or a model server of yours, on your own key", run: () => hostedSheet() }];
 const bringable = () => !LAB || !NB ? [] : usable().filter((a) => !NB.people[a.handle] && (isHead() || (NB.me.member && a.person === ME.handle)));
 function addAgentItems(after) {
-  const hub = bringable().map((a) => ({ face: a.handle, label: nm(a.handle), title: who(a.handle).title, run: async () => {
-    try { await joinNotebook(a.handle); await refresh(true); done(null, `${nm(a.handle)} is in`); if (after) after(a.handle); } catch (x) { toast(x.message); } } }));
+  const hub = bringable().map((a) => ({ face: a.handle, label: nm(a.handle), cmd: `Add ${nm(a.handle)} to this notebook`, key: `add-agent:${a.handle}`, title: who(a.handle).title, run: async () => {
+    try { await joinNotebook(a.handle); } catch (x) { return toast(x.message); }
+    await refresh(true).catch(() => {});          // it's in either way: the next refresh shows it if this one failed
+    done(null, `${nm(a.handle)} is in`); if (after) after(a.handle); } }));
   return [hub.length ? { head: "On this hub", quiet: true } : null, ...hub, hub.length ? "-" : null, ...newAgentItems()];
 }
 const addAgentMenu = (btn) => menu(btn, addAgentItems(), { label: "Add an agent" });
@@ -10011,6 +10016,7 @@ async function hostedSheet(provider) {
   let state = null, server = null;
   async function paint() {
     const p = provs.find((x) => x.id === pick.value), k = keyOf(p.id);
+    pick.ready(p.id, p.has_key);
     // several model servers: which one it runs on, each listing its own models
     const servers = p.id === "own" ? p.servers || [] : [];
     if (servers.length && !servers.some((x) => x.id === (server && server.value)))

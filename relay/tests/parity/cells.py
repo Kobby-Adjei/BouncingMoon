@@ -697,8 +697,8 @@ def checks(x, only):
         x.menu(pg, "File", "Open…"); assert x.title(pg) == "Notebooks" and count(pg, "dialog[open] .sacts") == 0; pg.keyboard.press("Escape")
         x.menu(pg, "File", "Make a copy…"); assert x.title(pg) == "Make a copy"; pg.keyboard.press("Escape")
         x.menu(pg, "Agents", "All agents…"); assert x.title(pg) == "Agents" and count(pg, "dialog[open] .sacts") == 0; pg.keyboard.press("Escape")
-        x.menu(pg, "Agents", "On your keys…"); assert x.title(pg) == "Add an agent on your keys"; pg.keyboard.press("Escape")
-        x.menu(pg, "Agents", "Claude Code or Codex…"); assert "Claude Code or Codex" in x.title(pg); pg.keyboard.press("Escape")
+        x.add_agent(pg, "On your keys…"); assert x.title(pg) == "Add an agent on your keys"; pg.keyboard.press("Escape")
+        x.add_agent(pg, "Claude Code on a computer…"); assert "Claude Code or Codex" in x.title(pg); pg.keyboard.press("Escape")
         pg.click('[data-k="me"]'); x.item(pg, "Notifications…").click(); assert x.title(pg) == "Notifications"; pg.keyboard.press("Escape")
 
     @on("CS1 CS2 CS3 CS4 CS5 CS6 Costs sheet: total, split, limits, filters, ledger, CSV via saveFile")
