@@ -62,6 +62,7 @@ KEY_NAME, KEY_HOST = "cloud-ssh", "ssh"
 CONNECT_SECONDS = 15
 CALL_SECONDS = 90                     # one ssh call (a check, a start, an end), all in
 RUNS = ".bm/runs"                     # under the login user's home: each run's own folder, named by its tag
+SERVER_PATH = "$HOME/.local/bin:$HOME/miniconda3/bin:$HOME/anaconda3/bin:$HOME/mambaforge/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/cuda/bin"   # a test adds its stand-ins
 WAIT_EVERY = 2.0                      # a run waiting for the server looks again this often
 WAIT_MAX = 12 * 3600                  # and gives up after this: said, and it ends without starting
 USER_RE = re.compile(r"^[a-z_][a-z0-9_.-]{0,31}$")
@@ -138,14 +139,22 @@ def resolve(host: str, port: int) -> str:
 
 
 def server_in(user, host, port) -> dict:
-    """A server's login name, address and port, or SSHError saying which is wrong."""
+    """A server's login name, address and port, or SSHError saying which is wrong. Forgiving where it's safe: the
+    user box may hold all of `kobby@150.136.165.164` (split, when the address box is empty or says the same), and a
+    login name typed with capitals is lowercased."""
     user = (user if isinstance(user, str) else "").strip()
     host = (host if isinstance(host, str) else "").strip()
+    if "@" in user:
+        u, _, h = user.rpartition("@")
+        if h and (not host or host.lower() == h.lower()):
+            user, host = u.strip(), host or h.strip()
     if host.startswith("[") and host.endswith("]"):
         host = host[1:-1]
+    raw, user = user, user.lower()
     if not USER_RE.match(user):
-        raise SSHError("The user is the login name on the server: lowercase letters, numbers, _ . or -, starting with a "
-                       "letter or _ (for example ubuntu).", "bad")
+        shown = "".join(ch for ch in raw if ch.isprintable())[:40]
+        raise SSHError((f"“{shown}” isn't a login name: " if shown else "") + "the user is the login name on the server: "
+                       "lowercase letters, numbers, _ . or -, starting with a letter or _ (for example ubuntu).", "bad")
     if not host_ok(host):
         raise SSHError("The address is the server's name or IP address, such as gpu.example.org or 203.0.113.7.", "bad")
     try:
@@ -224,7 +233,15 @@ def argv_of(server: dict, key_file: str, known_file: str, trust_new: bool, ip: s
             "-o", f"StrictHostKeyChecking={'accept-new' if trust_new else 'yes'}", "-o", f"UserKnownHostsFile={known_file}",
             "-o", "GlobalKnownHostsFile=/dev/null", "-o", "HashKnownHosts=no", "-o", "CheckHostIP=no", "-o", "UpdateHostKeys=no",
             "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes", "-o", "PermitLocalCommand=no",
-            "-o", "LogLevel=ERROR", "--", ip, "bash -s"]
+            "-o", "LogLevel=ERROR", "--", ip, remote_command()]
+
+
+def remote_command() -> str:
+    """What sshd runs: a bash that reads no profile or rc file, in an environment of only these, so nothing a run left
+    in the login user's shell files (a .bashrc hook) or environment runs in the hub's later calls. The login shell
+    that sshd starts first may still read its own files: the server is the person's, and that is theirs to keep clean."""
+    return (f"env -i PATH=\"{SERVER_PATH}\" HOME=\"$HOME\" USER=\"$USER\" LOGNAME=\"$LOGNAME\" LANG=C.UTF-8 "
+            "${DOCKER_HOST:+DOCKER_HOST=\"$DOCKER_HOST\"} bash --noprofile --norc -s")
 
 
 def said(server: dict, rc: int, err: str, hide: list) -> SSHError:
@@ -301,14 +318,43 @@ def call(server: dict, key: str, script: str, timeout: float = CALL_SECONDS, tru
 
 
 # ---------------------------------------------------------------- what runs on the server
-END_FN = r'''bm_end() {
+END_FN = r'''bm_tagged() {
+  if [ -d /proc/self ]; then
+    grep -lzxF "BM_TAG=$1" /proc/[0-9]*/environ 2>/dev/null | sed 's#^/proc/##; s#/environ$##'
+  else
+    ps -E -ww -A -o pid=,command= 2>/dev/null | awk -v t="BM_TAG=$1" '{for (i = 2; i <= NF; i++) if ($i == t) { print $1; break }}'
+  fi
+}
+bm_kill() {
+  ps_=$(for x in "$@"; do [ "$x" != "$$" ] && echo "$x"; done | grep -E '^[1-9][0-9]+$' | sort -u)     # never -1 (every process)
+  [ -n "$ps_" ] || return 0
+  if [ -z "$BM_HARD" ]; then
+  for p in $ps_; do kill -TERM -- "-$p" 2>/dev/null; kill -TERM "$p" 2>/dev/null; done
+  n=0
+  while [ $n -lt 25 ]; do a=; for p in $ps_; do kill -0 "$p" 2>/dev/null && a=1; done; [ -n "$a" ] || break; sleep 0.2; n=$((n+1)); done
+  fi
+  for p in $ps_; do kill -KILL -- "-$p" 2>/dev/null; kill -KILL "$p" 2>/dev/null; done
+  return 0
+}
+bm_boot() {
+  b=$(cat "$1" 2>/dev/null)
+  case "$b" in ''|*[!0-9]*|0|1) return 0 ;; esac
+  [ "$b" != "$$" ] || return 0
+  kill -TERM "$b" 2>/dev/null || return 0
+  n=0
+  while [ $n -lt BOOT_WAIT ] && kill -0 "$b" 2>/dev/null; do sleep 0.2; n=$((n+1)); done
+  return 0
+}
+bm_end() {
   d="$HOME/RUNS/$1"
   i=$(cat "$d/image" 2>/dev/null)
   case "$i" in ''|*[!A-Za-z0-9._/:@-]*) i= ;; esac
   docker kill "bm-run-$1" "bm-pkgs-$1" >/dev/null 2>&1
-  p=$(cat "$d/pid" 2>/dev/null)
-  case "$p" in ''|*[!0-9]*) p= ;; esac
-  if [ -n "$p" ]; then kill -TERM -- "-$p" 2>/dev/null; kill -TERM "$p" 2>/dev/null; sleep 1; kill -KILL -- "-$p" 2>/dev/null; kill -KILL "$p" 2>/dev/null; fi
+  [ -d "/run/user/$(id -u)" ] && export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+  systemctl --user kill --signal=KILL "bm-run-$1.scope" >/dev/null 2>&1
+  bm_boot "$d/pid"                       # the boot alone first: it ends the run, orphans included, and exits
+  BM_HARD=1 bm_kill $(bm_tagged "$1") "$(cat "$d/code.pid" 2>/dev/null)" "$(cat "$d/pid" 2>/dev/null)"
+  BM_HARD=1 bm_kill $(bm_tagged "$1")
   docker kill "bm-run-$1" "bm-pkgs-$1" >/dev/null 2>&1
   rm -rf "$d" 2>/dev/null
   if [ -d "$d" ] && [ -n "$i" ]; then
@@ -316,7 +362,7 @@ END_FN = r'''bm_end() {
     rm -rf "$d" 2>/dev/null
   fi
 }
-'''.replace("RUNS", RUNS)
+'''.replace("RUNS", RUNS).replace("BOOT_WAIT", str((5 + 3) * 5))   # directboot.KILL_GRACE and a margin, in 0.2 s steps
 PROBE = r'''echo "python3=$(python3 -c 'import sys; print(sys.version.split()[0])' 2>/dev/null)"
 if ! command -v docker >/dev/null 2>&1; then echo docker=missing
 elif docker info >/dev/null 2>&1; then echo docker=yes; else echo docker=no; fi
@@ -325,14 +371,37 @@ echo "gpus=$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | tr 
 echo "disk_kb=$(df -Pk "$HOME" 2>/dev/null | awk 'NR==2{print $4}')"
 echo "user=$(id -un)"
 echo "mem_kb=$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null)"
+t=$(mktemp -d 2>/dev/null) && {
+  if python3 -m pip --version >/dev/null 2>&1 && python3 -m venv --system-site-packages --without-pip "$t/v" >/dev/null 2>&1; then echo venv=yes
+  elif python3 -m venv --system-site-packages "$t/v" >/dev/null 2>&1; then echo venv=yes
+  else echo venv=no; fi
+  rm -rf "$t"; }
+echo "torch=$(python3 -c 'import torch; print("cuda" if torch.cuda.is_available() else "cpu")' 2>/dev/null | tail -1)"
 '''
+
+
+def direct_data(env: dict) -> str:
+    """lambdacloud.user_data's shape for a run without Docker: the settings, then lambdaboot.py and directboot.py
+    beside each other in the run's folder, and directboot runs it (as the login user, in the run's own venv)."""
+    import gzip
+    here = os.path.dirname(os.path.abspath(__file__))
+    q = lambda v: "'" + str(v).replace("'", "'\"'\"'") + "'"
+    lines = ["#!/bin/bash", "# BouncingMoon: one approved run on this server, outside Docker. The hub ends it when it ends.",
+             ': "${BM_HOME:?}"'] + [f"export {k}={q(v)}" for k, v in env.items() if k != "BM_RUN"]
+    lines.append(f'( umask 077; printf %s {q(env.get("BM_RUN", ""))} > "$BM_HOME/.run" )')     # in no environment: a file, deleted on read
+    for name in ("lambdaboot.py", "directboot.py"):
+        src = gzip.compress(open(os.path.join(here, name), "rb").read(), mtime=0)
+        lines.append(f'echo {base64.b64encode(src).decode()} | base64 -d | gunzip > "$BM_HOME/{name}"')
+    lines.append('exec python3 "$BM_HOME/directboot.py" > "$BM_HOME/boot.log" 2>&1')
+    return "\n".join(lines) + "\n"
 
 
 def start_script(tag: str, env: dict) -> str:
     """Writes the run's user_data to its folder and starts it in its own session, in the background, so ssh returns at
     once. The run token is in this text only (stdin), never in an argument; the file deletes itself as it starts."""
     assert TAG_RE.match(tag) and IMAGE_RE.match(env.get("BM_IMAGE", ""))
-    ud = lambdacloud.user_data(env).replace("#!/bin/bash\n", '#!/bin/bash\nrm -f "$0"\n', 1)
+    ud = (direct_data(env) if env.get("BM_DIRECT") == "1" else lambdacloud.user_data(env)).replace(
+        "#!/bin/bash\n", '#!/bin/bash\nrm -f "$0"\n', 1)
     eof = "BM_EOF_" + secrets.token_hex(8)
     return (f'''set -e
 umask 077
@@ -386,7 +455,7 @@ class Remote:
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ssh_servers(
   owner TEXT PRIMARY KEY, user TEXT, host TEXT, port INTEGER, public_key TEXT, known_hosts TEXT, fingerprint TEXT,
-  changed_to TEXT, changed INTEGER NOT NULL DEFAULT 0, facts TEXT, checked REAL, updated REAL);
+  changed_to TEXT, changed INTEGER NOT NULL DEFAULT 0, facts TEXT, checked REAL, updated REAL, direct INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS ssh_runs(
   id INTEGER PRIMARY KEY AUTOINCREMENT, experiment TEXT, owner TEXT NOT NULL, key TEXT, server TEXT, skey TEXT, instance TEXT,
   type TEXT, label TEXT, region TEXT, per_hour REAL, created REAL NOT NULL, launched REAL, deadline REAL NOT NULL, ended REAL, why TEXT);
@@ -414,28 +483,55 @@ def facts_of(out: str) -> dict:
          "docker": kv.get("docker", "").strip() if kv.get("docker", "").strip() in ("yes", "no", "missing") else "missing",
          "gpu_docker": kv.get("gpu_docker", "").strip() == "yes", "gpus": gpus,
          "disk_gb": round(disk / 2**20) if disk is not None else None, "user": user if USER_RE.match(user) else None,
-         "mem_mb": int(mem) // 1024 if mem.isdigit() and int(mem) >= 1024 else None}
+         "mem_mb": int(mem) // 1024 if mem.isdigit() and int(mem) >= 1024 else None,
+         "venv": kv.get("venv", "").strip() == "yes",
+         "torch": kv.get("torch", "").strip() if kv.get("torch", "").strip() in ("cuda", "cpu") else None}
     f["ok"] = bool(f["python"] and f["docker"] == "yes")
     return f
 
 
-def rows_of(f: Optional[dict], user: str) -> list:
-    """What a Check found, one row each, in words: its state (ok, bad, warn) always comes with words that say it."""
+def usable(f: Optional[dict], direct: bool) -> bool:
+    """Runs can go there: python3 and Docker this user can use; or, run without Docker, python3 and a venv."""
+    f = f or {}
+    return bool(f.get("python") and (f.get("docker") == "yes" or direct and f.get("venv")))
+
+
+def outside_words(user: str) -> str:
+    return (f"This run goes straight on your server, outside Docker: it can read {user}'s files, reach the internet, and change "
+            "later runs on this server.")
+
+
+def rows_of(f: Optional[dict], user: str, direct: bool = False) -> list:
+    """What a Check found, one row each, in words: its state (ok, bad, warn) always comes with words that say it. A row
+    with `offer: direct` says the switch is the way out (Docker isn't open to this user)."""
     if not f:
         return []
     who = f.get("user") or user
     gpus = f.get("gpus") or []
-    return [
-        {"name": "Python", "value": f"Python {f['python']}" if f.get("python") else "Not found. Runs need python3 on the server.",
-         "state": "ok" if f.get("python") else "bad"},
-        {"name": "Docker", "value": f"Usable by {who} without sudo" if f.get("docker") == "yes"
-         else f"Not usable by {who}. Ask its admin to add you to the docker group." if f.get("docker") == "no"
-         else "Not installed. Ask its admin to install it.", "state": "ok" if f.get("docker") == "yes" else "bad"},
-        {"name": "GPUs", "value": (", ".join(gpus) + ("" if f.get("gpu_docker") else ". Docker can't reach them yet: ask its admin to "
-                                                       "install NVIDIA's container toolkit.")) if gpus else "None found. Runs use the CPU.",
-         "state": ("ok" if f.get("gpu_docker") else "warn") if gpus else None},
-        {"name": "Free space", "value": f"{f['disk_gb']} GB in {who}'s home folder" if f.get("disk_gb") is not None else "Unknown",
-         "state": "warn" if f.get("disk_gb") is not None and f["disk_gb"] < 20 else None}]
+    if direct:
+        docker = {"name": "Docker", "value": f"Not used: runs go straight on the server as {who}.", "state": None}
+    elif f.get("docker") == "yes":
+        docker = {"name": "Docker", "value": f"Usable by {who} without sudo", "state": "ok"}
+    else:
+        docker = {"name": "Docker", "value": (f"Docker isn't open to {who}. Ask the server's admin to add you to the docker group, or "
+                                              "run without Docker.") if f.get("docker") == "no" else
+                  "Not installed. Ask the server's admin to install it, or run without Docker.", "state": "bad", "offer": "direct"}
+    out = [{"name": "Python", "value": f"Python {f['python']}" if f.get("python") else "Not found. Runs need python3 on the server.",
+            "state": "ok" if f.get("python") else "bad"}, docker]
+    if direct:
+        out.append({"name": "Python venv", "value": "Works: each run gets its own, with the server's packages" if f.get("venv")
+                    else "Can't make one. Ask the server's admin to install python3-venv.", "state": "ok" if f.get("venv") else "bad"})
+        t = f.get("torch")
+        out.append({"name": "PyTorch", "value": "Installed, and it sees the GPU" if t == "cuda" else "Installed, but it can't see a GPU"
+                    if t == "cpu" else "Not installed. A run that needs it installs it.", "state": "ok" if t == "cuda" else "warn" if t == "cpu" and gpus else None})
+        out.append({"name": "GPUs", "value": ", ".join(gpus) if gpus else "None found. Runs use the CPU.", "state": "ok" if gpus else None})
+    else:
+        out.append({"name": "GPUs", "value": (", ".join(gpus) + ("" if f.get("gpu_docker") else ". Docker can't reach them yet: ask its admin to "
+                                                                  "install NVIDIA's container toolkit.")) if gpus else "None found. Runs use the CPU.",
+                    "state": ("ok" if f.get("gpu_docker") else "warn") if gpus else None})
+    out.append({"name": "Free space", "value": f"{f['disk_gb']} GB in {who}'s home folder" if f.get("disk_gb") is not None else "Unknown",
+                "state": "warn" if f.get("disk_gb") is not None and f["disk_gb"] < 20 else None})
+    return out
 
 
 class Servers:
@@ -448,6 +544,8 @@ class Servers:
             for stmt in SCHEMA.split(";"):
                 if stmt.strip():
                     c.execute(stmt)
+            if "direct" not in [x[1] for x in c.execute("PRAGMA table_info(ssh_servers)")]:     # added Dec 23: Run without Docker
+                c.execute("ALTER TABLE ssh_servers ADD COLUMN direct INTEGER NOT NULL DEFAULT 0")
 
     def key(self, owner: str) -> Optional[str]:
         return self.vault.ai_key(owner, KEY_NAME)
@@ -476,19 +574,20 @@ class Servers:
         if not r or not r["host"] or not r["known_hosts"]:
             return None
         return {"user": r["user"], "host": r["host"], "port": r["port"], "known_hosts": r["known_hosts"],
-                "fingerprint": r["fingerprint"], "facts": json.loads(r["facts"] or "{}")}
+                "fingerprint": r["fingerprint"], "facts": json.loads(r["facts"] or "{}"), "direct": bool(r["direct"])}
 
     def ready(self, owner: str) -> bool:
         r = self.row(owner)
         if not r or not r["known_hosts"] or r["changed"] or not self.key(owner):
             return False
-        return bool(json.loads(r["facts"] or "{}").get("ok"))
+        return usable(json.loads(r["facts"] or "{}"), bool(r["direct"]))
 
     def gpu(self, owner: str) -> Optional[str]:
-        """The GPU a run can use there: the server's first, when Docker can reach it (the last Check said so)."""
+        """The GPU a run can use there: the server's first, when Docker can reach it (the last Check said so); run
+        without Docker, the server's own GPU as nvidia-smi showed it."""
         s = self.server(owner)
         f = (s or {}).get("facts") or {}
-        return (f.get("gpus") or [None])[0] if f.get("gpu_docker") else None
+        return (f.get("gpus") or [None])[0] if f.get("gpu_docker") or (s or {}).get("direct") else None
 
     def state(self, owner: str) -> dict:
         pub = self.public_key(owner)
@@ -498,11 +597,13 @@ class Servers:
                 "paste": f"mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '{entry_of(pub)}' >> ~/.ssh/authorized_keys",
                 "server": {"user": r["user"], "host": r["host"], "port": r["port"]} if r["host"] else None,
                 "fingerprint": r["fingerprint"], "changed": bool(r["changed"]), "changed_to": r["changed_to"],
-                "checked": r["checked"], "facts": facts, "rows": rows_of(facts, r["user"] or ""), "ready": self.ready(owner)}
+                "checked": r["checked"], "facts": facts, "rows": rows_of(facts, r["user"] or "", bool(r["direct"])),
+                "direct": bool(r["direct"]), "ready": self.ready(owner)}
 
-    def save(self, owner: str, user, host, port, busy=lambda key: False) -> dict:
-        """Where the server is. A change is refused while a run is going on the one there now (`busy(skey)`): its end
-        goes to where it started."""
+    def save(self, owner: str, user, host, port, busy=lambda key: False, direct=None) -> dict:
+        """Where the server is, and whether runs go there without Docker (`direct`: None leaves it as it is). A change of
+        server is refused while a run is going on the one there now (`busy(skey)`): its end goes to where it started.
+        The switch counts from the next run."""
         s = server_in(user, host, port)
         self.public_key(owner)
         with self.store.tx() as c:
@@ -513,6 +614,8 @@ class Servers:
             if not same:                          # another server: nothing known about it yet
                 c.execute("UPDATE ssh_servers SET user=?, host=?, port=?, known_hosts=NULL, fingerprint=NULL, changed_to=NULL, "
                           "changed=0, facts=NULL, checked=NULL, updated=? WHERE owner=?", (s["user"], s["host"], s["port"], self.now(), owner))
+            if isinstance(direct, bool):
+                c.execute("UPDATE ssh_servers SET direct=?, updated=? WHERE owner=?", (int(direct), self.now(), owner))
         return self.state(owner)
 
     def remove(self, owner: str, busy, overdue=lambda key: False) -> dict:
@@ -531,7 +634,7 @@ class Servers:
                       "for up to an hour; if it can't, end it on the server.")
         with self.store.tx() as c:
             c.execute("UPDATE ssh_servers SET user=NULL, host=NULL, port=NULL, known_hosts=NULL, fingerprint=NULL, changed_to=NULL, "
-                      "changed=0, facts=NULL, checked=NULL, updated=? WHERE owner=?", (self.now(), owner))
+                      "changed=0, facts=NULL, checked=NULL, direct=0, updated=? WHERE owner=?", (self.now(), owner))
         return {**self.state(owner), "removed": {"host": r["host"], "user": r["user"], "entry": entry_of(r["public_key"]),
                                                  "notice": notice}}
 
@@ -657,7 +760,8 @@ class Box(lambdacloud.LambdaBox):
         if watch is None:
             raise SandboxError("This hub can't keep track of runs on your server.")
         self.token, self.network, self.seconds, self.gpu = key, network, int(seconds), bool(gpu)
-        self.packages = tuple(p for p in PACKAGES + tuple(packages) if not (self.gpu and p.lower() == "torch"))   # the GPU image has torch
+        self.direct = bool(server.get("direct"))          # straight on the server (directboot.py): its own torch, else pip's
+        self.packages = tuple(p for p in PACKAGES + tuple(packages) if self.direct or not (self.gpu and p.lower() == "torch"))   # the GPU image has torch
         self.env, self.hub_url, self.watch, self.handoff = dict(env or {}), hub_url.rstrip("/"), watch, handoff
         self.server, self.api = server, Remote(server, key, watch.tmp)
         if workdir:
@@ -685,7 +789,7 @@ class Box(lambdacloud.LambdaBox):
         image = hfjobs.GPU_IMAGE if self.gpu else hfjobs.IMAGE
         env = {"BM_HUB": self.hub_url, "BM_RUN": self.tok, "BM_SECONDS": str(self.seconds), "BM_GPU": "1" if self.gpu else "0",
                "BM_NETWORK": "1" if self.network else "0", "BM_IMAGE": image, "BM_PACKAGES": "\n".join(self.packages),
-               "BM_ENV": json.dumps(self.env)}
+               "BM_ENV": json.dumps(self.env), **({"BM_DIRECT": "1"} if self.direct else {})}
         mem = (self.server.get("facts") or {}).get("mem_mb")
         if isinstance(mem, int) and mem > 0:          # its containers may take 90% of the server's memory, no more
             env["BM_MEMORY_MB"] = str(max(256, mem * 9 // 10))
@@ -789,7 +893,8 @@ def mount(app, hub, servers: Servers, busy=lambda key: False, overdue=lambda key
     @app.put("/cloud/ssh")
     def ssh_save(body: dict = Body(...), me: dict = Depends(auth)):
         b = body if isinstance(body, dict) else {}
-        return guard(servers.save, person(me), b.get("user"), b.get("host"), b.get("port"), busy)
+        return guard(servers.save, person(me), b.get("user"), b.get("host"), b.get("port"), busy,
+                     b.get("direct") if isinstance(b.get("direct"), bool) else None)
 
     @app.post("/cloud/ssh/check")
     def ssh_check(me: dict = Depends(auth)):

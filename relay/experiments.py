@@ -542,6 +542,7 @@ STAGE_MAX, STAGE_FILE_MAX, STAGE_FILES = 200 * 2**20, 50 * 2**20, 40     # a lab
 
 
 
+OUTSIDE_NOTICE = "Ran outside Docker on the head's server: its numbers can't be held to a sealed machine."
 NO_SERVER_GPU = ("This server has no GPU Docker can use. Its admin can install NVIDIA's container toolkit; then press Check "
                  "in Where code runs.")
 
@@ -553,7 +554,7 @@ def own_server(lab) -> bool:
     return spec_of(lab)["provider"] == "ssh" and "cloud" in machines_of(lab)
 
 
-MACHINE_KEYS = ("provider", "label", "gpu", "per_hour", "ready", "ended", "machine_seconds", "cost", "fallback", "tried", "why")
+MACHINE_KEYS = ("provider", "label", "gpu", "per_hour", "ready", "ended", "machine_seconds", "cost", "fallback", "tried", "why", "outside")
 
 
 def machine_of(r, seconds) -> Optional[dict]:
@@ -985,6 +986,10 @@ class Experiments:
                 c.execute("ALTER TABLE experiments ADD COLUMN again_of TEXT")
             if "sealed_only" not in cols:             # approved on the promise of no internet: only a runner that keeps it
                 c.execute("ALTER TABLE experiments ADD COLUMN sealed_only INTEGER NOT NULL DEFAULT 0")
+            if "direct" not in cols:                  # a person approved it to run outside Docker on the head's server, seeing so
+                c.execute("ALTER TABLE experiments ADD COLUMN direct INTEGER NOT NULL DEFAULT 0")
+            if "outside" not in cols:                 # it ran outside Docker there: its numbers can't be held to a sealed machine
+                c.execute("ALTER TABLE experiments ADD COLUMN outside INTEGER NOT NULL DEFAULT 0")
             if "spec" not in cols:                    # the cloud machine it ran on: cores, memory, GPU (sandbox.spec_of)
                 c.execute("ALTER TABLE experiments ADD COLUMN spec TEXT")
             if "staged" not in cols:                  # the files it was given, by content: what a run again must match
@@ -1107,6 +1112,12 @@ class Experiments:
              "rules": answers_of(r), "off_goal": off_goal(r),
              # a running run: seconds since its last output (or its start), so a run that went silent can say so
              "quiet": round(self.hub.now() - r["last_beat"]) if r["status"] == "running" and r["last_beat"] else None}
+        if "outside" in r.keys() and r["outside"]:   # informs, never blocks: said on its cell, in the gates and to a rival check
+            d["ran_outside"], d["notice"] = True, OUTSIDE_NOTICE
+        if r["status"] == "proposed":
+            w = self.outside_words_of(r)
+            if w:
+                d["outside_words"] = w                 # said before its OK, wherever the OK is given
         if files:
             d["lab_files"] = self.in_lab(r["thread"], r["runner"], d["cloud_by"])
         m = machine_of(r, d["seconds"])
@@ -1120,6 +1131,16 @@ class Experiments:
             d["code"] = r["code"]
             d["log"] = r["log"]
         return d
+
+    def outside_words_of(self, r) -> Optional[str]:
+        """What a run waiting for its OK would do on the head's own server run without Docker, or None (it goes elsewhere,
+        or calls models: those run on Modal)."""
+        cloud = getattr(self.hub, "cloud", None)
+        if not cloud or (r["runner"] and r["runner"] != CLOUD_RUNNER) or ("models" in r.keys() and json.loads(r["models"] or "[]")):
+            return None
+        with self.hub.store.ro() as c:
+            lab = c.execute("SELECT * FROM labs WHERE thread=?", (r["thread"],)).fetchone()
+        return cloud.outside(lab).get("outside") if lab and own_server(lab) else None
 
     def may_see(self, c, me: dict, r) -> bool:
         return r["runner"] == me["handle"] or (self.hub.can_see(c, me["handle"], r["thread"]) and not self.blind(c, me, r))
@@ -2065,18 +2086,21 @@ class Experiments:
                 short = self.cloud_short(c, head, {**dict(r), "runner": CLOUD_RUNNER})
                 if short is not None:                  # approved, it would only fail at its start: it waits for the raise
                     raise ExperimentError(short_words(short, asked_of(r), head["head"]))
+                outside = (hub.cloud.outside(head).get("outside") if own_server(head) and not models and getattr(hub, "cloud", None)
+                           else None)                  # the head's own server, without Docker: said with the OK, and recorded
                 now = hub.now()
-                c.execute("UPDATE experiments SET status='approved', runner=?, approved_by=?, decided=?, updated=? WHERE id=?",
-                          (CLOUD_RUNNER, me["handle"], now, now, eid))
+                c.execute("UPDATE experiments SET status='approved', runner=?, approved_by=?, decided=?, updated=?, direct=? WHERE id=?",
+                          (CLOUD_RUNNER, me["handle"], now, now, 1 if outside else 0, eid))
                 ids_ = json.loads(r["model_ids"]) if "model_ids" in r.keys() and r["model_ids"] else None
                 said = f": it runs in the cloud and {models_words(models, r['model_cap'], 'their', ids_)}" if models else ": it runs in the cloud"
-                hub.labs.event_in(c, r["thread"], "run", f"{me['handle']} {ok} “{r['title']}”{said}.", by=me["handle"], ref=eid)
+                hub.labs.event_in(c, r["thread"], "run", f"{me['handle']} {ok} “{r['title']}”{said}." + (f" {outside}" if outside else ""),
+                                  by=me["handle"], ref=eid)
                 hub.lab_changed(c, r["thread"])
                 self.asks_answered(c, me, eid, answering)
                 hook = getattr(hub, "on_cloud_run", None)
                 if hook:                              # after the commit: the run reads its approver from the row
                     hub.store.after_commit(lambda: hook(eid))
-                return self.out(self.row(c, eid))
+                return {**self.out(self.row(c, eid)), **({"said": f"Approved. {outside}", "outside_words": outside} if outside else {})}
             if not runner:
                 lab_machine = self.lab_runtime(c, r["thread"])
                 if lab_machine and self.is_runner(c, lab_machine) and hub.person_of(c, lab_machine) == me["handle"]:

@@ -829,7 +829,15 @@ class Cloud:
                 else self.ssh.gpu(lab["head"]) if own else s["gpu"], "spec": s,
                 "docker": True, "release": None, "reported": True, "last_seen": None,
                 "rule": runs_code(lab),
-                "ready": self.can_run(lab["head"], s["provider"])}
+                "ready": self.can_run(lab["head"], s["provider"]), **self.outside(lab)}
+
+    def outside(self, lab) -> dict:
+        """The head's own server, run without Docker: what every run there can do, said before its OK (the app's run
+        line, the approval) and in its log. {} anywhere else."""
+        if spec_of(lab)["provider"] != "ssh":
+            return {}
+        srv = self.ssh.server(lab["head"])
+        return {"direct": True, "outside": sshbox.outside_words(srv["user"])} if srv and srv.get("direct") else {}
 
     # ------------------------------------------------------------ the lab's files, in every run
     def stage(self, box, lab, extra: tuple = (), code: str = "", state: Optional[dict] = None, who: Optional[str] = None) -> list:
@@ -1580,6 +1588,20 @@ class Cloud:
             with self.ssh_cv:
                 self.ssh_cv.wait(sshbox.WAIT_EVERY)
 
+    def approve_again(self, eid: str, why: str) -> None:
+        """Back to waiting for the person's OK, with why: what it was approved for isn't what would run now."""
+        from .autopilot import forget
+        hub = self.hub
+        with hub.store.tx() as c:
+            x = c.execute("SELECT thread, title FROM experiments WHERE id=?", (eid,)).fetchone()
+            forget(c, "id=? AND status='approved'", (eid,))
+            n = c.execute("UPDATE experiments SET status='proposed', runner=NULL, cloud_by=NULL, sealed_only=0, approved_by=NULL, "
+                          "decided=NULL, direct=0, updated=? WHERE id=? AND status='approved'", (hub.now(), eid)).rowcount
+            if n and x:
+                hub.labs.event_in(c, x["thread"], "run", f"“{x['title']}” waits for your OK again. {why}", ref=eid)
+                hub.lab_changed(c, x["thread"])
+        self.hub.experiments.cloud_log(eid, why + "\n")
+
     def _ssh_release(self, eid: str) -> None:
         with self.ssh_cv:
             for k in [k for k, v in self.ssh_holder.items() if v == eid]:
@@ -1644,6 +1666,20 @@ class Cloud:
                 return ex.cloud_finish(eid, None, f"{lab['head']}'s server changed while this run waited, so it didn't start. "
                                                   "Run it again.", [])
             server = now_
+            # outside Docker only with a person's OK that said so, given in the mode the server is in now
+            person = not sealed and not ("auto" in x.keys() and x["auto"])
+            asked = bool("direct" in x.keys() and x["direct"])
+            if server.get("direct") and not person:      # autopilot, overnight, sealed: never outside Docker
+                modal = self.token(lab["head"], lab)
+                if not modal:
+                    return ex.cloud_finish(eid, None, "It was approved without a person, and your server runs outside Docker, so it "
+                                                      "didn't start there. Approve it yourself, or add a Modal key to run such runs "
+                                                      "sealed on Modal.", [])
+                ex.cloud_log(eid, "Approved without a person, and your server runs outside Docker: ran sealed on Modal instead.\n")
+                self._ssh_release(eid)
+                ssh, token, server = False, modal, None
+            elif bool(server.get("direct")) != asked:
+                return self.approve_again(eid, "Your server's mode changed since you approved this run: approve it again.")
         with hub.store.ro() as c:
             lab_left = self.lab_left(c, lab)
         if lab_left < x["minutes"] * 60:
@@ -1720,12 +1756,19 @@ class Cloud:
                 except (ValueError, AttributeError, TypeError):
                     carry = {"restarts": 0, "spent": 0.0}
                 ssh_spec = {"provider": "ssh", "label": t["label"], "gpu": t["gpu"] or None, "gpus": t["gpus"], "per_hour": 0.0,
-                            "ready": False, **carry, **box.record()}
+                            "ready": False, **carry, **box.record(), **({"outside": True} if box.direct else {})}
+                if box.direct:                        # informs, never blocks: on its cell, in the gates, to a rival check
+                    with hub.store.tx() as c:
+                        c.execute("UPDATE experiments SET outside=1 WHERE id=?", (eid,))
                 ex.set_spec(eid, {**ssh_spec, "setup": True})    # until its files are packed, a restart starts it afresh
                 box.on_packed = lambda: ex.set_spec(eid, ssh_spec)
                 box.on_ready = lambda: ex.set_spec(eid, {**ssh_spec, "ready": True})
-                ex.cloud_log(eid, f"Your server: {t['label']}, " + ("with internet" if network else "no internet")
-                             + (f". Installs: {', '.join(extra)}" if extra else "") + ".\n")
+                if box.direct:                        # outside Docker: nothing seals it, and the log says so first
+                    ex.cloud_log(eid, f"Your server: {t['label']}. {sshbox.outside_words(server['user'])}"
+                                 + (f" Installs: {', '.join(extra)}." if extra else "") + "\n")
+                else:
+                    ex.cloud_log(eid, f"Your server: {t['label']}, " + ("with internet" if network else "no internet")
+                                 + (f". Installs: {', '.join(extra)}" if extra else "") + ".\n")
             elif lam:
                 t = box.t
                 try:                                  # restarts in setup so far, and the cloud time they took: kept

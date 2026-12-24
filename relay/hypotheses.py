@@ -1605,6 +1605,12 @@ class Hypotheses:
                                                                            "against which baseline, and which way is better. Propose it again with its test."})
         else:
             g["code"] = {"state": "n/a", "says": "A source-only hypothesis: no test was declared, so runs don't decide it."}
+        # a run it rests on ran outside Docker (the head's own server, run without Docker): said, never blocking
+        if g["code"].get("state") != "n/a" and "outside" in {x[1] for x in c.execute("PRAGMA table_info(experiments)")}:
+            mine = sorted(set(run_refs) | {x["run"] for x in c.execute("SELECT run FROM hypothesis_runs WHERE hypothesis=?", (r["id"],))})
+            if mine and c.execute(f"SELECT 1 FROM experiments WHERE outside=1 AND id IN ({','.join('?' * len(mine))}) LIMIT 1", mine).fetchone():
+                from .experiments import OUTSIDE_NOTICE
+                g["code"] = {**g["code"], "notice": OUTSIDE_NOTICE, "outside": True}
         # rival
         if not sup:
             g["rival"] = {"state": "waiting", "says": "Nothing to check yet."}

@@ -1195,7 +1195,8 @@ def mount(app, hub) -> None:
         m = mins_ if mins_ is not None else x.get("minutes")
         cut = f" (it asked for {x['minutes']})" if mins_ is not None and mins_ != x.get("minutes") else ""
         return (f"Approve {'the off-goal run' if args.get('anyway') else 'the run'} “{x['title']}” from {x['proposed_by']}: "
-                f"it runs for up to {mins(m)}{cut}{where_words(x)}{cost_words({**x, 'minutes': m}, lab)}.")
+                f"it runs for up to {mins(m)}{cut}{where_words(x)}{cost_words({**x, 'minutes': m}, lab)}."
+                + (f" {x['outside_words']}" if x.get("outside_words") else ""))      # said before the yes, not after
 
     def ask_decline_run(me, args):
         eid, x, r, lab, who = run_of(me, args)
