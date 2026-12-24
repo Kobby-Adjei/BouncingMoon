@@ -1612,7 +1612,10 @@ class Labs:
                     sets.append("cloud_spec=?"); args.append(json.dumps(now_))
                     an = lambda g: f"{'an' if g[0] in 'AEHLR' else 'a'} {g}"
                     if provider == "ssh":
-                        said = ("Approved runs now go to the head's own server, one at a time, sealed in Docker; no internet unless a "
+                        srv = cloud.ssh.server(me["handle"]) if cloud else None
+                        said = ("Approved runs now go to the head's own server, one at a time, straight on it outside Docker: a run "
+                                "can read the login user's files and reach the internet." if srv and srv.get("direct") else
+                                "Approved runs now go to the head's own server, one at a time, sealed in Docker; no internet unless a "
                                 "run is approved with it.")
                     elif provider == "lambda":
                         said = (f"Approved runs now go to Lambda Labs: {label_of(lg[0])}"
@@ -2245,10 +2248,13 @@ class Labs:
                 if ready:
                     gpus.append(f"{'an' if g['gpu'][0] in 'AEHLR' else 'a'} {g['gpu']} on Hugging Face, for an approved run_experiment")
             elif size["provider"] == "ssh":
-                gpu_ = cloud.ssh.gpu(r["head"]) if cloud else None      # one Docker can reach
+                gpu_ = cloud.ssh.gpu(r["head"]) if cloud else None      # one Docker can reach (or the server's own, without Docker)
                 modal = bool(cloud and cloud.can_run(r["head"], "modal"))
+                direct = bool(cloud and cloud.outside(r))
                 lines.append("- Compute: the head's own server, over SSH" + (f" ({gpu_})" if gpu_ else "") + ". An approved run_experiment "
-                             "runs there sealed in Docker, with no internet unless approved with it. One run at a time: another waits "
+                             + ("runs there straight on the server, outside Docker, as the head's login user, in its own venv with the "
+                                "server's packages (its torch); it has the internet. " if direct else
+                                "runs there sealed in Docker, with no internet unless approved with it. ") + "One run at a time: another waits "
                              "until it ends, so batch work into fewer, longer runs. " + ("Use preset pytorch-gpu for the GPU. " if gpu_ else "")
                              + (f"run_code cells run on Modal: {size['cpus']} cores, {size['memory_gb']:g} GB, no internet, "
                                 f"up to {CALL_SECONDS // 60} minutes a call." if modal else "run_code isn't available here: propose runs with run_experiment.")

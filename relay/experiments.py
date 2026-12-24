@@ -2070,13 +2070,16 @@ class Experiments:
                           (CLOUD_RUNNER, me["handle"], now, now, eid))
                 ids_ = json.loads(r["model_ids"]) if "model_ids" in r.keys() and r["model_ids"] else None
                 said = f": it runs in the cloud and {models_words(models, r['model_cap'], 'their', ids_)}" if models else ": it runs in the cloud"
-                hub.labs.event_in(c, r["thread"], "run", f"{me['handle']} {ok} “{r['title']}”{said}.", by=me["handle"], ref=eid)
+                outside = (hub.cloud.outside(head).get("outside") if own_server(head) and not models and getattr(hub, "cloud", None)
+                           else None)                  # the head's own server, without Docker: said with the OK
+                hub.labs.event_in(c, r["thread"], "run", f"{me['handle']} {ok} “{r['title']}”{said}." + (f" {outside}" if outside else ""),
+                                  by=me["handle"], ref=eid)
                 hub.lab_changed(c, r["thread"])
                 self.asks_answered(c, me, eid, answering)
                 hook = getattr(hub, "on_cloud_run", None)
                 if hook:                              # after the commit: the run reads its approver from the row
                     hub.store.after_commit(lambda: hook(eid))
-                return self.out(self.row(c, eid))
+                return {**self.out(self.row(c, eid)), **({"said": f"Approved. {outside}"} if outside else {})}
             if not runner:
                 lab_machine = self.lab_runtime(c, r["thread"])
                 if lab_machine and self.is_runner(c, lab_machine) and hub.person_of(c, lab_machine) == me["handle"]:

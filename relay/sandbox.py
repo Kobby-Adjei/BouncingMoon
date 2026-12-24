@@ -829,7 +829,15 @@ class Cloud:
                 else self.ssh.gpu(lab["head"]) if own else s["gpu"], "spec": s,
                 "docker": True, "release": None, "reported": True, "last_seen": None,
                 "rule": runs_code(lab),
-                "ready": self.can_run(lab["head"], s["provider"])}
+                "ready": self.can_run(lab["head"], s["provider"]), **self.outside(lab)}
+
+    def outside(self, lab) -> dict:
+        """The head's own server, run without Docker: what every run there can do, said before its OK (the app's run
+        line, the approval) and in its log. {} anywhere else."""
+        if spec_of(lab)["provider"] != "ssh":
+            return {}
+        srv = self.ssh.server(lab["head"])
+        return {"direct": True, "outside": sshbox.outside_words(srv["user"])} if srv and srv.get("direct") else {}
 
     # ------------------------------------------------------------ the lab's files, in every run
     def stage(self, box, lab, extra: tuple = (), code: str = "", state: Optional[dict] = None, who: Optional[str] = None) -> list:
@@ -1724,8 +1732,12 @@ class Cloud:
                 ex.set_spec(eid, {**ssh_spec, "setup": True})    # until its files are packed, a restart starts it afresh
                 box.on_packed = lambda: ex.set_spec(eid, ssh_spec)
                 box.on_ready = lambda: ex.set_spec(eid, {**ssh_spec, "ready": True})
-                ex.cloud_log(eid, f"Your server: {t['label']}, " + ("with internet" if network else "no internet")
-                             + (f". Installs: {', '.join(extra)}" if extra else "") + ".\n")
+                if box.direct:                        # outside Docker: nothing seals it, and the log says so first
+                    ex.cloud_log(eid, f"Your server: {t['label']}. {sshbox.outside_words(server['user'])}"
+                                 + (f" Installs: {', '.join(extra)}." if extra else "") + "\n")
+                else:
+                    ex.cloud_log(eid, f"Your server: {t['label']}, " + ("with internet" if network else "no internet")
+                                 + (f". Installs: {', '.join(extra)}" if extra else "") + ".\n")
             elif lam:
                 t = box.t
                 try:                                  # restarts in setup so far, and the cloud time they took: kept

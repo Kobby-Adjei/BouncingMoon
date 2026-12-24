@@ -5452,6 +5452,9 @@ function lamNow() {
   }
   return LAMQ.lab === id ? LAMQ.q : null;
 }
+// the head's own server, run without Docker: what the run can do, said before its OK (sandbox.Cloud.outside)
+const directRun = (c) => { const m = (NB.lab.runs_on || []).find((x) => x.cloud);
+  return !c.models && m && m.outside && !(c.runner && c.runner !== "cloud") ? m.outside : null; };
 const lamRun = (c) => { const lab = NB.lab;
   return !c.models && lab.cloud_spec && lab.cloud_spec.provider === "lambda" && (lab.runs_on || []).some((m) => m.cloud) && !(c.runner && c.runner !== "cloud"); };
 function lamAsk(c) {
@@ -5542,7 +5545,8 @@ function experimentCell(c, n) {
     h("span", { text: mine ? "Waits for your OK" : `Waits for ${c.runner && AGENTS[c.runner] ? AGENTS[c.runner].person : lab.head}'s OK` }),
     c.held ? h("span", { class: "need", "data-k": "held-" + c.id, text: `Autopilot left this for you: ${c.held}` }) : null,
     ...(c.warnings || []).map((w, i) => h("span", { class: "warn", "data-k": `run-warn-${i}-${c.id}`, text: w })),     // it will miss a package or a model
-    h("span", { text: `up to ${c.minutes} min` }), h("span", { class: c.network || hfRun(c) ? "warn" : "", text: c.network ? "needs the internet" : c.models ? "reaches only the hub" : hfRun(c) ? hfRun(c) : "no internet" }), lamRun(c) ? lamAsk(c) : c.gpu ? h("span", { text: "needs a GPU" }) : null,
+    h("span", { text: `up to ${c.minutes} min` }), directRun(c) ? h("span", { class: "warn", "data-k": "run-outside-" + c.id, text: directRun(c) })
+      : h("span", { class: c.network || hfRun(c) ? "warn" : "", text: c.network ? "needs the internet" : c.models ? "reaches only the hub" : hfRun(c) ? hfRun(c) : "no internet" }), lamRun(c) ? lamAsk(c) : c.gpu ? h("span", { text: "needs a GPU" }) : null,
     mine && c.off_goal ? h("button", { class: "btn small primary", type: "button", "data-k": "approve-" + c.id, onclick: review }, "Review") : null,
     mine && !c.off_goal ? h("button", { class: "btn small primary", type: "button", "data-k": "approve-" + c.id, onclick: press(async () => { const x = await api("POST", `/experiments/${enc(c.id)}/approve`, {}); return x.said || "Approved"; }) }, approveWords(c, "Approve and run")) : null,
     mine && isHead() && taken().length && !c.off_goal ? h("button", { class: "link", type: "button", "data-k": "approve-on-" + c.id, "aria-haspopup": "menu", "aria-expanded": "false",
@@ -10396,7 +10400,7 @@ async function runtimeSheet() {
   const loadLam = async () => { if (!head || !cloud.has_lambda_key) return; try { lamq = await api("GET", `/cloud/lambda?lab=${enc(lab.id)}`); lamErr = ""; } catch (x) { lamq = null; lamErr = x.message || "Couldn't read Lambda's GPUs."; } };
   await loadLam();
   // your own server: where it is, the line that lets the hub in, and what its last Check found (never the private key)
-  let sshq = null, sshErr = "", sshRemoved = null;      // sshRemoved: the server just removed, and the line to delete on it
+  let sshq = null, sshErr = "", sshRemoved = null, sshDraft = null, sshDirectWant = false;      // sshRemoved: the server just removed, and the line to delete on it
   if (head) { try { sshq = await api("GET", "/cloud/ssh"); } catch {} }
   const body = h("div", { class: "stack" });
   const set = async (patch, said) => { await api("PUT", `/labs/${enc(lab.id)}`, patch); if (LAB !== lab.id) return; await refresh(true); paint(); if (said) done(null, said); };
@@ -10622,33 +10626,56 @@ async function runtimeSheet() {
         if (!on_("ssh")) return null;
         const g = now.runtime && now.runtime.cloud ? now.runtime.gpu : null;
         return h("div", { class: "rtdetail stack", "data-k": "ssh-detail" }, h("h3", { class: "rtname" }, IC.computer(), "Your own server"),
-          h("p", { class: "hint", "data-k": "ssh-member", text: `Runs go to ${nm(now.head)}'s server${g ? `: ${g}` : ""}.` }));
+          h("p", { class: "hint", "data-k": "ssh-member", text: `Runs go to ${nm(now.head)}'s server${g ? `: ${g}` : ""}.`
+            + (now.runtime && now.runtime.direct ? " Straight on it, outside Docker." : "") }));
       }
-      const q = sshq || {}, s = q.server || {};
+      const q = sshq || {}, s = sshDraft || q.server || {};
       const user = input({ value: s.user || "", placeholder: "ubuntu", maxlength: "32", "data-k": "ssh-user", disabled: !head, autocapitalize: "off" });
       const host = input({ value: s.host || "", placeholder: "gpu.example.org", maxlength: "253", "data-k": "ssh-host", disabled: !head, autocapitalize: "off" });
       const port = input({ value: String(s.port || 22), inputmode: "numeric", maxlength: "5", "data-k": "ssh-port", disabled: !head });
       const status = h("span", { class: "hint", role: "status", "data-k": "ssh-status" });
+      // kobby@150.136.165.164 typed in the user box: split, as the hub does, when the address box is empty or the same
+      const split = () => { const v = user.value.trim(), at = v.lastIndexOf("@"), hh = at > 0 ? v.slice(at + 1).trim() : "";
+        if (hh && (!host.value.trim() || host.value.trim().toLowerCase() === hh.toLowerCase())) { user.value = v.slice(0, at).trim(); host.value = hh; } };
+      user.addEventListener("blur", split);
+      const direct = q.direct != null ? !!q.direct : !!sshDirectWant;
       const check = async (e) => {
-        const b = e.currentTarget; b.disabled = true; sshErr = ""; status.textContent = "Checking…";
+        const b = e.currentTarget; b.disabled = true; sshErr = ""; status.textContent = "Checking…"; split();
+        const typed = { user: user.value.trim(), host: host.value.trim(), port: port.value.trim() || "22" };
         try {
-          await api("PUT", "/cloud/ssh", { user: user.value.trim(), host: host.value.trim(), port: port.value.trim() || "22" });
-          sshq = await api("POST", "/cloud/ssh/check");
-        } catch (x) { sshErr = x.message || "That didn't work."; try { sshq = await api("GET", "/cloud/ssh"); } catch {} }
+          await api("PUT", "/cloud/ssh", { ...typed, direct });
+          sshq = await api("POST", "/cloud/ssh/check"); sshDraft = null;
+        } catch (x) { sshErr = x.message || "That didn't work."; sshDraft = typed;      // what was typed stays in the boxes
+          try { sshq = await api("GET", "/cloud/ssh"); } catch {} }
         cloud.has_ssh_server = !!(sshq && sshq.ready);
         if (LAB === lab.id && body.isConnected) paint();
       };
+      // Run without Docker: saved with the server at once when there is one, else with the next Check
+      const setDirect = async (on) => {
+        sshErr = ""; sshDirectWant = on;
+        if (q.server) { try { sshq = await api("PUT", "/cloud/ssh", { ...q.server, direct: on }); } catch (x) { sshErr = x.message || "That didn't work."; } }
+        else sshq = { ...q, direct: on };
+        cloud.has_ssh_server = !!(sshq && sshq.ready);
+        if (LAB === lab.id && body.isConnected) paint();
+      };
+      const who = s.user || "the login user";
+      const sw = h("input", { type: "checkbox", id: `f${++uid}`, checked: direct, "data-k": "ssh-direct" });
+      sw.addEventListener("change", () => setDirect(sw.checked));
+      const switchRow = h("label", { class: "srow", for: sw.id, "data-k": "ssh-direct-row" }, sw, h("span", { class: "grow" }, h("b", { text: "Run without Docker" }),
+        h("span", { class: "sline", text: `Runs go straight on the server as ${who}. Use it when Docker isn't open to you. A run can read ${who}'s files and reach the internet.` })));
       for (const el of [user, host, port]) el.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); body.querySelector('[data-k="ssh-check"]')?.click(); } });
       const mark = { ok: "✓", bad: "✗", warn: "!" }, tone = { ok: "ok", bad: "err", warn: "warn" };
       const found = [...(q.fingerprint ? [{ name: "Identity", value: `${q.fingerprint}${q.changed ? ", changed since you added it" : ""}`, state: q.changed ? "bad" : null, mono: true }] : []), ...(q.rows || [])];
       return h("div", { class: "rtdetail stack", "data-k": "ssh-detail" },
         h("h3", { class: "rtname" }, IC.computer(), "Your own server"),
-        h("p", { class: "hint", text: "A computer you reach over SSH. Approved runs start there by themselves, one at a time, in Docker with no internet unless a run is approved with it." }),
+        h("p", { class: "hint", text: direct ? `A computer you reach over SSH. Approved runs start there by themselves, one at a time, straight on it as ${who}.`
+          : "A computer you reach over SSH. Approved runs start there by themselves, one at a time, in Docker with no internet unless a run is approved with it." }),
         sshRemoved ? h("div", { class: "stack tight", "data-k": "ssh-removed" },
           h("p", { class: "hint", text: `Removed ${sshRemoved.user}@${sshRemoved.host}. To lock BouncingMoon's key out of it too, delete this line from ~/.ssh/authorized_keys there:` }),
           copyBlock(sshRemoved.entry, "Copy line"),
           sshRemoved.notice ? h("p", { class: "warn", "data-k": "ssh-removed-notice", text: sshRemoved.notice }) : null) : null,
         h("div", { class: "sshaddr" }, field("User", user), field("Address", host), field("Port", port)),
+        switchRow,
         ...(() => { const let_ = [h("p", { class: "hint", text: "Sign in to the server as that user and paste this line once." }),
           q.paste ? h("div", { "data-k": "ssh-paste" }, copyBlock(q.paste, "Copy line")) : null];
           return q.ready ? [h("details", { "data-k": "ssh-let-in" }, h("summary", { text: "The line that lets BouncingMoon in" }), ...let_)]      // done once: folded
@@ -10657,7 +10684,8 @@ async function runtimeSheet() {
         sshErr ? h("p", { class: "err", role: "alert", "data-k": "ssh-err", text: sshErr }) : null,
         found.length ? h("table", { class: "gpus sshfound", "data-k": "ssh-found", "aria-label": "What Check found" }, h("tbody", null,
           ...found.map((r) => h("tr", null, h("th", { scope: "row", text: r.name }),
-            h("td", { class: r.mono ? "mono" : null }, r.state ? h("span", { class: tone[r.state], text: `${mark[r.state]} ${r.value}` }) : r.value))))) : null,
+            h("td", { class: r.mono ? "mono" : null }, r.state ? h("span", { class: tone[r.state], text: `${mark[r.state]} ${r.value}` }) : r.value,
+              r.offer === "direct" && !direct ? h("button", { class: "link", type: "button", "data-k": "ssh-offer-direct", onclick: () => setDirect(true) }, "Run without Docker") : null))))) : null,
         q.checked ? h("p", { class: "hint", text: `Checked ${ago(q.checked)}.` + (q.ready && !on_("ssh") ? " Tick Your own server to send runs there." : "") }) : null);
     };
     const limit = (label, value, key, hint) => { const el = input({ value: String(value), inputmode: "decimal", style: "width:8em", disabled: !head });
@@ -10677,7 +10705,7 @@ async function runtimeSheet() {
           opt(val("lambda"), "Lambda Labs", cloud.has_lambda_key || on_("lambda") ? `${(lamq && lamq.picks ? lamq.picks : lamOrder).slice(0, 2).map(gpuName).join(", then ")} · a machine for each run · no internet`
             : "Add a Lambda key to get started. GPU machines on your account.",
             async () => { if (cloud.has_lambda_key || on_("lambda")) { await pickCloud("lambda", "Lambda Labs"); await loadLam(); paint(); } else { adding = adding === "lambda" ? null : "lambda"; paint(); } }, IC.cloud, on_("lambda")),
-          opt(val("ssh"), "Your own server", cloud.has_ssh_server && sshq && sshq.facts ? `${(sshq.facts.gpus || []).join(", ") || "No GPU"} · one run at a time · no internet`
+          opt(val("ssh"), "Your own server", cloud.has_ssh_server && sshq && sshq.facts ? `${(sshq.facts.gpus || []).join(", ") || "No GPU"} · one run at a time · ${sshq.direct ? "outside Docker, with internet" : "no internet"}`
             : "A computer you reach over SSH. Runs start there by themselves.",
             async () => { if (cloud.has_ssh_server || on_("ssh")) { adding = null; await pickCloud("ssh", "your own server"); } else { adding = adding === "ssh" ? null : "ssh"; paint(); } }, IC.computer, on_("ssh"), sshMore()),
           tokenForm),
