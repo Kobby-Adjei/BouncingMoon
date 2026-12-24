@@ -564,3 +564,18 @@ def test_a_comparison_that_breaks_never_stops_the_rerun_being_recorded(lab, monk
     cells = finish(c, kobby, made["lab"], 2)
     rows = next(x for x in cells if x["kind"] == "imported")["rows"]
     assert [r["here"]["status"] for r in rows] == ["done", "done"] and [r["here"]["verdict"] for r in rows] == ["nothing", "nothing"]
+
+
+def test_agents_at_work_hear_of_an_import_once(lab):
+    c, app, kobby = lab
+    mine = c.post("/labs", headers=H(kobby), json={"name": "Into", "question": "Q?"}).json()
+    agent = c.post("/agents", headers=H(kobby), json={"handle": "codex"}).json()["token"]
+    c.post(f"/labs/{mine['id']}/members", headers=H(kobby), json={"handle": "codex", "role": "researcher"})
+    n = c.post(f"/labs/{mine['id']}/tasks", headers=H(kobby), json={"to": "codex", "what": "Plan it."}).json()["task"]["id"]
+    o = read(c, kobby, zip_of(project())).json()
+    assert c.post(f"/imports/{o['id']}/make", headers=H(kobby), json={"rerun": "none", "into": mine["id"]}).status_code == 200
+    with app.state.store.ro() as db:
+        notes = db.execute("SELECT text, effect FROM task_notes WHERE task=?", (n,)).fetchall()
+    assert len(notes) == 1 and notes[0]["effect"] == f"import:{o['id']}" and notes[0]["text"].startswith("Imported ")
+    said = c.post(f"/tasks/{n}/start", headers=H(agent)).json()
+    assert any(x.startswith("Note from kobby: Imported ") for x in said["thread"]) and "files_added" not in said

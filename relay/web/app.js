@@ -7501,9 +7501,13 @@ function threadItem(c, x, can) {
   const head = auto ? "Autopilot answered" : x.kind === "answer" ? `${x.by === "relay" ? "The hub" : nmYou(x.by)} answered` : x.by === "relay" ? "The hub" : nmYou(x.by);
   return h("li", { class: "tmsg" + (who(x.by).you ? " mine" : "") },
     h("div", { class: "thead" }, h("b", { text: head }), t,
-      h("span", { class: "tmeta", text: x.kind === "quick" ? "" : [x.effect, x.seen ? `read ${hhmm(x.seen)}` : ["waiting", "working"].includes(c.status) ? "not read yet" : null].filter(Boolean).join(" · ") })),     // quick: the agent's own line (relay/quick.py), nothing for it to read
-    h("p", { class: "ttext" }, ...tidy(x.text)));
+      h("span", { class: "tmeta", text: x.kind === "quick" ? "" : [fileEffect(x.effect) ? null : x.effect, x.seen ? `read ${hhmm(x.seen)}` : ["waiting", "working"].includes(c.status) ? "not read yet" : null].filter(Boolean).join(" · ") })),     // quick: the agent's own line (relay/quick.py), nothing for it to read
+    h("p", { class: "ttext" }, ...tidy(fileEffect(x.effect) ? fileNoteWords(x.text) : x.text)));
 }
+// the note an agent gets when a person adds a file (labs.file_news): the person sees the file's name, not its id and the tool to read it
+const fileEffect = (e) => /^(file|import):/.test(e || "");
+const fileNoteWords = (s) => { const m = /^Added a file: “(.+)” \(/.exec(s || ""), i = /^(Imported .+?): \d+ files/.exec(s || "");
+  return m ? `Added ${m[1]}.` : i ? `${i[1]}.` : /^Added a file: \(/.test(s || "") ? "Added a file." : /^Imported work \(/.test(s || "") ? "Imported work." : s; };
 // one box to write in, on every screen: Reply or Answer on a cell sets the Ask box at the bottom to "replying to …", and
 // the cell says "Replying below" (a second box in the cell would compete with it, and on a phone sit under the keyboard)
 const replyingTo = (c) => !!(askState.pin && askState.pin.cid === c.id && askNode && askLab === LAB);

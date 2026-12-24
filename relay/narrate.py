@@ -360,7 +360,8 @@ def approved_card(x: dict, card: Optional[dict]) -> Optional[dict]:
     if (not q or q.get("proposal") or a.get("by") in (None, "relay") or (a.get("at") or 0) > done
             or not (re.match(r"approve", said, re.I) or (go_ahead(said) and re.match(r"\s*approve", q.get("text") or "", re.I)))):
         return card
-    if any(y.get("kind") == "note" and (y.get("id") or 0) > (a.get("id") or 0) for y in th):
+    if any(y.get("kind") == "note" and (y.get("id") or 0) > (a.get("id") or 0)
+           and not re.match(r"(file|import):", y.get("effect") or "") for y in th):
         return card                                   # something said since: that comes first
     return {**card, "todo": "You approved its plan. It hasn't done it yet.", "action": "ahead", "alt": "reply",
             "approved": " ".join((q.get("text") or "").split())[:600], "answer": said[:300], "approver": a.get("by")}

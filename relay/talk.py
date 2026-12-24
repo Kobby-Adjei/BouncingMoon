@@ -484,7 +484,18 @@ class Talk:
 
     def words(self, rows) -> str:
         out = []
+        from .tasks import file_note
+        same: dict = {}                              # a file noted on several of its tasks: said once, with every task
         for r in rows:
+            if r["kind"] == "note" and file_note(r["effect"]):
+                same.setdefault(r["effect"], []).append(r)
+        for r in rows:
+            if r["kind"] == "note" and file_note(r["effect"]):
+                group = same.pop(r["effect"], None)
+                if group:
+                    ns = [str(g["task"]) for g in group]
+                    out.append(f"Note from {r['by']} on task{'s' if len(ns) > 1 else ''} {', '.join(ns)}: {r['text']}")
+                continue
             if r["kind"] == "answer":
                 q = None
                 with self.hub.store.ro() as c:

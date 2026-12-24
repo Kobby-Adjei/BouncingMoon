@@ -76,6 +76,28 @@ CREATE INDEX IF NOT EXISTS lab_files_by_file ON lab_files(file);
 CREATE INDEX IF NOT EXISTS lab_files_by_task ON lab_files(lab, task);
 """
 
+def news_words(what: Optional[str], key: str) -> str:
+    """The note an agent gets when a person brings something in (Labs.file_news). `what`: the person's own name for it,
+    or None for another member's agent, which gets the id alone."""
+    kind, ref = key.split(":", 1)
+    if kind == "file":
+        return f"Added a file: {what or f'({ref})'}. Read it with read_file if it bears on this task."
+    return f"Imported {what or f'work (import {ref})'}, now in lab_files. Read the files that bear on this task."
+
+
+FILES_ADDED_CAP = 10        # what people brought in, listed at a task's start; past it, a count and where to see the rest
+
+
+def file_pointer(m: dict) -> str:
+    """A lab file as an agent is told of it: its name, id and size, never its contents."""
+    size = m.get("size")
+    big = (None if size is None else "empty" if size == 0 else f"{size / 2**20:.1f} MB" if size >= 2**20
+           else f"{max(1, round(size / 1024))} KB")
+    name = " ".join(str(m.get("name") or "a file").split())
+    name = name if len(name) <= 80 else name[:79] + "…"
+    return f"“{name}” ({m['id']}" + (f", {big})" if big else ")")
+
+
 # What each role is for: told to the agent when it reads its lab, so the role shapes how it works.
 ROLES = {
     "head": "Runs the lab: sets the question and the method, signs off the steps that need it.",
@@ -1080,6 +1102,70 @@ class Labs:
             version, prev = (before["v"] + 1, before["id"]) if before else (1, None)
             c.execute("UPDATE media SET version=?, prev=? WHERE id=?", (version, prev, mid))
 
+    def file_news(self, c, lab_id: str, by: str, what: str, key: str) -> int:
+        """A person brought something into the lab (a file, an import): every agent with open work there hears of it with
+        its next tool result (talk.take), or with the task when it starts. A pointer, never the file. `key` ("file:<id>",
+        "import:<id>") is the note's effect: files_added leaves out what was heard, and the person's views (questions,
+        team talk, digests, the plan-change check) leave these notes out. `what` names it in the person's words, so only
+        their own agents read it; another member's agent gets the id alone (never_named), and no task is locked down."""
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_notes'").fetchone():
+            return 0
+        n = 0
+        for t in c.execute("SELECT t.id, t.owner FROM lab_tasks t JOIN agents a ON a.handle=t.owner WHERE t.lab=? AND t.owner!=?"
+                           " AND t.status IN ('waiting','working') AND a.role!='human'", (lab_id, by)).fetchall():
+            c.execute("INSERT INTO task_notes(task,lab,by,kind,text,at,effect) VALUES (?,?,?,?,?,?,?)",
+                      (t["id"], lab_id, by, "note", news_words(what if self._ours(c, by, t["owner"]) else None, key),
+                       self.hub.now(), key))
+            n += 1
+        return n
+
+    def _ours(self, c, by: str, owner: str) -> bool:
+        """Is `by` the person `owner` works for, or one of their agents? Then their words reach it as they are."""
+        tasks = getattr(self.hub, "tasks", None)
+        person = self.hub.person_of(c, owner) if hasattr(self.hub, "person_of") else None
+        return bool(person and tasks and hasattr(tasks, "owners_side") and tasks.owners_side(c, by, person))
+
+    def files_added(self, c, lab_id: str, owner: str, task, cap: int = FILES_ADDED_CAP) -> dict:
+        """What people brought into the lab (files they added, work they imported) that `owner` hasn't heard of: since
+        its last task here that ended before this one was made (everything, if none did), and any note of it a task of
+        its own here ended without reading. Less what it heard on any of its tasks here, and what this task's thread
+        already says. {"items": [pointer, …], "more": how many past the cap, "first": no earlier task here, "deliver":
+        the unread notes this list now stands for}."""
+        last = c.execute("SELECT MAX(finished) AS f FROM lab_tasks WHERE lab=? AND owner=? AND id!=? AND finished IS NOT NULL"
+                         " AND finished<=?", (lab_id, owner, task["id"], task["created"])).fetchone()
+        since = (last["f"] if last else None) or 0
+        mine = ("SELECT n.id, n.effect, n.delivered, n.task FROM task_notes n JOIN lab_tasks t ON t.id=n.task WHERE n.lab=? AND"
+                " t.owner=? AND (n.effect LIKE 'file:%' OR n.effect LIKE 'import:%')")
+        notes = c.execute(mine, (lab_id, owner)).fetchall()
+        heard = {x["effect"] for x in notes if x["delivered"] or x["task"] == task["id"]}
+        unread = {}                                   # closed before it was read: it still has to hear of it
+        for x in notes:
+            if not x["delivered"] and x["task"] != task["id"] and x["effect"] not in heard:
+                unread.setdefault(x["effect"], []).append(x["id"])
+        out, seen, more = [], set(), 0
+        for e in c.execute("SELECT e.kind, e.text, e.ref, e.by, e.at FROM lab_events e JOIN agents a ON a.handle=e.by WHERE"
+                           " e.lab=? AND e.kind IN ('file','import') AND e.ref IS NOT NULL AND a.role='human'"
+                           " ORDER BY e.at DESC, e.id DESC LIMIT 2000", (lab_id,)):
+            key = f"{e['kind']}:{e['ref']}"
+            if key in heard or key in seen or not (e["at"] > since or key in unread):
+                continue
+            seen.add(key)
+            if len(out) >= cap:
+                more += 1
+                continue
+            ours = self._ours(c, e["by"], owner)
+            if e["kind"] == "file":
+                m = c.execute("SELECT id, name, size FROM media WHERE id=? AND revoked IS NULL", (e["ref"],)).fetchone()
+                if not m:
+                    continue
+                out.append(file_pointer(dict(m)) if ours else f"a file from {e['by']} ({m['id']})")
+            else:
+                head = re.match(r".+? imported (.+?): .*?(\d+) files?\b", e["text"] or "")
+                out.append(f"work {e['by']} imported" + (f", “{head.group(1)[:80]}”, {head.group(2)} files" if head and ours else "")
+                           + f" (import {e['ref']})")
+        return {"items": out, "more": more, "first": not last or last["f"] is None,
+                "deliver": [i for k in seen if k in unread for i in unread[k]]}
+
     def add_file(self, me: dict, ref, body: "FileIn") -> dict:
         """A member adds a file to the lab: something they uploaded, or a document as its name and text."""
         hub = self.hub
@@ -1113,6 +1199,8 @@ class Labs:
                     raise LabError("from_lab: that notebook has no file with the same content.")
             self.attach(c, r["id"], me["handle"], [m["id"]], from_lab=body.from_lab)
             self.event(c, r, "file", f"{me['handle']} added {m['name'] or 'a file'}.", by=me["handle"], ref=m["id"])
+            if hub.person_of(c, me["handle"]) == me["handle"]:
+                self.file_news(c, r["id"], me["handle"], file_pointer(m), f"file:{m['id']}")
             hub.lab_changed(c, r["thread"])
         return self.files(me["handle"], r["id"], {m["id"]})["files"][0]
 

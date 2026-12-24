@@ -2482,6 +2482,9 @@ class Hosted:
         from .tasks import prior_text
         if prior_text(ctx):
             lines.append(prior_text(ctx))
+        from .tasks import files_added_text
+        if files_added_text(ctx):
+            lines.append(files_added_text(ctx))
         if ctx.get("thread"):                          # what was said on it before: notes, its questions and the answers
             lines.append("Said on this task so far (carry on from there):\n" + "\n".join(ctx["thread"]))
         if ctx.get("checking"):

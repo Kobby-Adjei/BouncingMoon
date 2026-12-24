@@ -207,6 +207,22 @@ def runs_text(ctx: dict) -> Optional[str]:
     return "\n".join(out) or None
 
 
+def file_note(effect) -> bool:
+    """A note that only says a person brought a file or an import into the lab (labs.file_news)."""
+    return bool(effect) and str(effect).startswith(("file:", "import:"))
+
+
+def files_added_text(ctx: dict) -> Optional[str]:
+    """For start_task: what people brought into the lab since the agent's last task there (labs.files_added)."""
+    x = ctx.get("files_added") or {}
+    if not x.get("items"):
+        return None
+    more = f"; and {x['more']} more (lab_files lists them all)" if x.get("more") else ""
+    when = "" if x.get("first") else " since your last task here"
+    return (f"People in this lab brought these in{when}. Read the ones that bear on this task with read_file: "
+            + "; ".join(i.rstrip(". ") for i in x["items"]) + more + ".")
+
+
 def prior_text(ctx: dict) -> Optional[str]:
     """For start_task: the papers a prior-work answer found for this task's idea, so the work builds on them and says
     what it adds."""
@@ -1125,9 +1141,12 @@ class Tasks:
                                                         "AND verdict IN ('shown','close') ORDER BY created, rowid LIMIT 5", (r["hypothesis"],))]
             from .labs import brief_of
             ctx["brief"] = brief_of(lab)
+            added = self.hub.labs.files_added(c, lab["id"], r["owner"], r)
+            if added["items"]:                            # what people brought in since its last task here (labs.file_news)
+                ctx["files_added"] = {k: added[k] for k in ("items", "more", "first")}
             talk = getattr(self.hub, "talk", None)
             ctx["thread"] = talk.lines(c, n, me) if talk else []
-            heard = talk.ids(c, n) if talk else []
+            heard = (talk.ids(c, n) if talk else []) + added["deliver"]   # and a note its earlier task ended without reading
             if r["checks"]:
                 t = self.out(c, self.row(c, r["checks"]))
                 prov = getattr(self.hub, "provenance", None)
@@ -1188,7 +1207,7 @@ class Tasks:
         talk = getattr(self.hub, "talk", None)
         if not talk or not c.execute("SELECT 1 FROM agents WHERE handle=? AND role!='human'", (me,)).fetchone():
             return []
-        return talk.pending(c, me, n)
+        return [x for x in talk.pending(c, me, n) if not file_note(x["effect"])]   # a file it may not need: no second finish
 
     def _say_late(self, rows) -> None:
         """They come before finishing: given to the agent now, and the finish waits for them."""
@@ -1799,7 +1818,8 @@ class Tasks:
                      c.execute("SELECT id, exit_code FROM code_runs WHERE task=? ORDER BY id", (r["id"],))]
             if cells:
                 lines.append(f"Its code cells: {len(cells)}, the last: " + ", ".join(cells[-4:]))
-        said = c.execute("SELECT by, text FROM task_notes WHERE task=? AND kind IN ('note','ask','answer') ORDER BY id DESC LIMIT 4",
+        said = c.execute("SELECT by, text FROM task_notes WHERE task=? AND kind IN ('note','ask','answer') AND NOT (COALESCE(effect,'') LIKE 'file:%' OR COALESCE(effect,'') LIKE 'import:%')"
+                         " ORDER BY id DESC LIMIT 4",
                          (r["id"],)).fetchall()
         if said:
             lines.append("Said on the task: " + " | ".join(f"{x['by']}: {clip(x['text'], 200)}" for x in reversed(said)))
