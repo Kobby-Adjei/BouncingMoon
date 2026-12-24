@@ -385,7 +385,7 @@ addEventListener("pointerdown", (e) => { lastHit = { el: hitOf(e.target), at: Da
 addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") lastHit = { el: hitOf(e.target), at: Date.now() }; }, true);
 addEventListener("keydown", (e) => {          // Escape shuts a phone panel, as it shuts a sheet (a sheet or a menu first)
   if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("dialog[open]") || openMenu) return;
-  const scrim = document.querySelector(".phscrim"); if (scrim) { e.preventDefault(); scrim.click(); }
+  const scrim = document.querySelector(".phscrim"); if (scrim && scrim.getClientRects().length) { e.preventDefault(); scrim.click(); }     // shown only on a phone: on a wide screen the contents stay
 });
 const seen = (r) => r.width + r.height > 0 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
 function done(where, text, whole) {          // whole: the hub's own sentence, said in full (where a reply went, and why)
@@ -445,7 +445,7 @@ function menu(btn, items, opts) {
   if (openMenu) { const same = openMenu.btn === btn; openMenu.close(); if (same) return; }
   items = items.filter(Boolean).filter((it, i, all) => it !== "-" || (i > 0 && all[i - 1] !== "-"));   // no rule first or doubled,
   while (items[items.length - 1] === "-") items.pop();                                                // nor last
-  const slot = items.some((it) => it.icon || it.face || it.check != null);
+  const slot = items.some((it) => it.icon || it.face || it.logo || it.check != null);
   const host = btn.closest("dialog") || document.body;
   const row = opts && opts.moon && host !== document.body ? opts.moon : null;
   const box = h("div", { class: "menu" + (slot ? " slot" : ""), role: "menu", "aria-label": opts && opts.label || null });
@@ -453,7 +453,7 @@ function menu(btn, items, opts) {
     if (it === "-") { box.append(h("hr")); continue; }
     if (it.head) { box.append(h("div", { class: "mhead" + (it.quiet ? " quiet" : ""), text: it.head })); continue; }
     const both = it.icon && it.check != null && !row;         // a mark and a tick: the mark on the left, the chosen one ticked on the right
-    const lead = !slot ? null : h("span", { class: "ic", "aria-hidden": "true" }, it.face ? avatar(it.face, "sm") : both ? IC[it.icon]() : it.check != null && row ? MOON(it.check) : it.check ? IC.check() : it.icon ? IC[it.icon]() : null);
+    const lead = !slot ? null : h("span", { class: "ic", "aria-hidden": "true" }, it.face ? avatar(it.face, "sm") : it.logo ? logoMark(it.logo) : both ? IC[it.icon]() : it.check != null && row ? MOON(it.check) : it.check ? IC.check() : it.icon ? IC[it.icon]() : null);
     box.append(h("button", { class: it.danger ? "dangeritem" : null, type: "button", role: it.check != null ? "menuitemradio" : "menuitem", "aria-checked": it.check != null ? String(!!it.check) : null,
       "aria-haspopup": it.sub ? "menu" : null, disabled: !!it.off, title: it.title || null, onclick: () => { close(); if (it.sub) return menu(btn, it.sub(), opts); lastHit = { el: btn, at: Date.now() }; pressFrom = btn; try { it.run(); } finally { pressFrom = null; } } },
       h("span", { class: "ml" }, lead, h("span", { text: it.label })),
@@ -500,6 +500,9 @@ function menu(btn, items, opts) {
       bottom: Math.min(innerHeight - 8, (hr ? hr.bottom : innerHeight) - 8)
     };
     if (r.bottom < bounds.top || r.top > bounds.bottom || r.right < bounds.left || r.left > bounds.right) { close(); return; }
+    // a short sheet: a list longer than the room inside it may reach past the sheet's top or bottom (never its sides),
+    // so the mouse reaches every item, not a sliver of them that only the arrow keys go past
+    if (hr && !(opts && opts.within) && box.scrollHeight > Math.max(bounds.bottom - r.bottom, r.top - bounds.top) - 4) { bounds.top = 8; bounds.bottom = innerHeight - 8; }
     const width = Math.max(0, bounds.right - bounds.left);
     box.style.minWidth = `${Math.min(220, width)}px`;
     box.style.maxWidth = `${width}px`;
@@ -581,6 +584,34 @@ const area = (props) => h("textarea", { class: "field", id: `f${++uid}`, rows: "
 // OpenRouter's hundreds of models) the open list has a box on top: typing there keeps the options whose words match.
 // The focus stays on the button and the list follows it with aria-activedescendant (the ARIA select-only combobox):
 // arrows, Home and End move, Enter or Space picks, Escape closes, Tab picks and leaves, typing a name jumps to it.
+// A choice of a few things known by their mark (a company, an app): a row of tiles, each its logo and one word, the chosen
+// one outlined in the ink. A radio group to the keyboard (arrows move and choose, one Tab stop) and a <select> to the
+// code (.value and a "change" event). Options are [value, word, logo or icon, a quiet title, ready]: ready ticks the
+// tile (its key is in Keys), said in its name too.
+function tiles(options, value, label) {
+  const box = h("div", { class: "tiles", role: "radiogroup", "aria-label": label });
+  let cur = String(value != null ? value : options[0][0]);
+  const btns = options.map(([v, word, mark, title, ready]) => h("button", { type: "button", class: "tile", role: "radio", "data-v": String(v), title: title || null,
+    "aria-label": ready ? `${word}, key saved` : word, onclick: () => choose(String(v), true) },
+    typeof mark === "string" ? logoMark(mark) : h("span", { class: "av sm tic", "aria-hidden": "true" }, mark()),
+    h("span", { text: word }), ready ? h("span", { class: "tready", "aria-hidden": "true" }, IC.check()) : null));
+  const mark = () => btns.forEach((b) => { const on = b.dataset.v === cur; b.setAttribute("aria-checked", String(on)); b.tabIndex = on ? 0 : -1; });
+  function choose(v, focus) {
+    const b = btns.find((x) => x.dataset.v === v); if (!b) return;
+    if (focus) b.focus();
+    if (v === cur) return;
+    cur = v; mark(); box.dispatchEvent(new Event("change"));
+  }
+  box.addEventListener("keydown", (e) => {
+    const i = btns.findIndex((b) => b.dataset.v === cur), n = btns.length;
+    const to = { ArrowRight: i + 1, ArrowDown: i + 1, ArrowLeft: i - 1, ArrowUp: i - 1, Home: 0, End: n - 1 }[e.key];
+    if (to == null) return;
+    e.preventDefault(); choose(btns[(to + n) % n].dataset.v, true);
+  });
+  Object.defineProperty(box, "value", { configurable: true, get: () => cur, set: (v) => { if (btns.some((b) => b.dataset.v === String(v))) { cur = String(v); mark(); } } });
+  box.append(...btns); mark();
+  return box;
+}
 const PHONE_LIST = matchMedia("(max-width: 600px)");
 const select = (options, value, allProps = {}) => {
   const { filter: filterable, preferAbove, ...props } = allProps;
@@ -803,6 +834,8 @@ const nowWord = (w) => { const a = AGENTS[w.handle];
 const optLines = (handle, ...extra) => { const w = who(handle); return [w.name, [...extra, w.kind || null, nowWord(w)].filter(Boolean).join(" · ")]; };
 const nm = (handle) => handle === "relay" && !AGENTS.relay ? "the hub" : who(handle).name;     // its name, else its handle; the hub itself is "the hub"
 const nmYou = (handle) => who(handle).you ? "You" : nm(handle);
+// a company's or an app's logo, the size of a small face: what a picker shows instead of a word
+const logoMark = (logo) => h("span", { class: "av logo sm", "aria-hidden": "true" }, h("i", { style: `--logo:url("/logos/${logo}.svg")` }));
 function avatar(handle, cls = "") {
   if (handle == null) return h("span", { class: "av hub " + cls, title: "Worked out by the hub from the record. No model is involved.", "aria-hidden": "true" }, h("i", { text: "H" }));
   const w = who(handle);
@@ -9190,7 +9223,7 @@ function openAgentPulse(btn) {
     h("div", { class: "pulse-head" }, h("b", { text: "Agents" }), h("span", { class: "dim pulse-sum" })),
     list,
     h("div", { class: "pulse-foot" },
-      h("span"),
+      can || isPerson() ? h("button", { class: "link", type: "button", "data-k": "pulse-add", onclick: () => { close(); addAgentMenu(btn); } }, IC.plus(), "Add agent") : h("span"),
       h("button", { class: "link", type: "button", "data-k": "pulse-manage", onclick: () => { close(); agentsSheet(); } }, "Manage team…")));
   function paint() {
     const cur = agentsIn(), states = cur.map((p) => [p, nowOf(p)]);
@@ -9758,20 +9791,13 @@ function agentsSheet() {
         items.length ? h("button", { class: "x amore", type: "button", "data-k": "member-" + p.handle, "aria-haspopup": "menu", "aria-expanded": "false", title: "Actions",
           "aria-label": `Actions for ${w.name}`, onclick: (e) => menu(e.currentTarget, items, { moon: e.currentTarget.closest(".mrow"), label: `${w.name}: role and actions` }) }, IC.more()) : h("span"));
     };
-    const others = usable().filter((a) => !NB.people[a.handle] && (head || (NB.me.member && a.person === ME.handle)));
-    const addItems = () => [...others.map((a) => ({ face: a.handle, label: nm(a.handle), about: who(a.handle).kind, run: async () => {
-      const dialog = body.closest("dialog");
-      const joined = await act(() => joinNotebook(a.handle), `${nm(a.handle)} is in`);
-      if (!joined || !dialog?.open) return;
-      dialog.close();
-      if (!document.querySelector("dialog[open]") && mayEdit(a)) allAgentsSheet(a.handle);
-    } })),
-      others.length ? "-" : null, ...newAgentItems()];
+    // the new one's row says it's in, and its ⋯ (its role) is where the keyboard goes
+    const addItems = () => addAgentItems((handle) => { paint(); const m = body.querySelector(`[data-k="member-${CSS.escape(handle)}"]`); if (m) { m.focus(); flashEl(m.closest(".mrow")); } });
     const rank = (q) => q.role === "head" ? 0 : q.role === "lead" ? 1 : 2;
     fill(body, ...Object.values(NB.people).map((q, i) => [q, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(([q]) => row(q)),
       h("div", { class: "row slinks" },
         isPerson() ? h("button", { class: "btn small ibtn", type: "button", "data-k": "agents-add", "aria-haspopup": "menu", "aria-expanded": "false", title: "Add an agent to this notebook", "aria-label": "Add an agent to this notebook",
-          onclick: (e) => menu(e.currentTarget, addItems()) }, IC.plus()) : null,
+          onclick: (e) => menu(e.currentTarget, addItems(), { label: "Add an agent" }) }, IC.plus(), h("span", { text: "Add" })) : null,
         h("button", { class: "link", type: "button", "data-k": "agents-all", title: "Every agent on this hub: rename, model, remove", onclick: () => { closeSheets(); allAgentsSheet(); } }, "All agents")));
     if (fk) { const el = body.querySelector(`[data-k="${CSS.escape(fk)}"]`); if (el) el.focus({ preventScroll: true }); }
   }
@@ -9900,13 +9926,18 @@ function allAgentsSheet(edit) {
   if (open) body.querySelector('[data-k="agent-name"]').focus();
   return shown;
 }
-// adding an agent: a new one (Claude Code or Codex on a computer, or one on your keys), or, for the head, one already on the hub
-const newAgentItems = () => [{ label: "Claude Code or Codex…", icon: "plus", off: !isPerson(), run: () => helperSheet() }, { label: "On your keys…", icon: "plus", off: !isPerson(), run: () => hostedSheet() }];
-function addAgentItems() {
-  const others = LAB && NB && isHead() ? usable().filter((a) => !NB.people[a.handle]) : [];
-  return [...newAgentItems(), others.length ? { label: "One already on this hub…", icon: "plus", about: String(others.length), run: agentsSheet } : null];
+// Adding an agent is one list: the agents already on this hub first, each in with one press (the head brings any; a
+// member brings their own), then a new one, each by its logo. Never a sheet to open first and a + to find in it.
+const newAgentItems = () => [{ label: "Claude Code on a computer…", logo: "claude", off: !isPerson(), run: () => helperSheet("claude-code") },
+  { label: "Codex on a computer…", logo: "codex", off: !isPerson(), run: () => helperSheet("codex") },
+  { label: "On your keys…", icon: "key", off: !isPerson(), title: "Claude, GPT, Gemini, Grok or a model server of yours, on your own key", run: () => hostedSheet() }];
+const bringable = () => !LAB || !NB ? [] : usable().filter((a) => !NB.people[a.handle] && (isHead() || (NB.me.member && a.person === ME.handle)));
+function addAgentItems(after) {
+  const hub = bringable().map((a) => ({ face: a.handle, label: nm(a.handle), title: who(a.handle).title, run: async () => {
+    try { await joinNotebook(a.handle); await refresh(true); done(null, `${nm(a.handle)} is in`); if (after) after(a.handle); } catch (x) { toast(x.message); } } }));
+  return [hub.length ? { head: "On this hub", quiet: true } : null, ...hub, hub.length ? "-" : null, ...newAgentItems()];
 }
-const addAgentMenu = (btn) => menu(btn, addAgentItems());
+const addAgentMenu = (btn) => menu(btn, addAgentItems(), { label: "Add an agent" });
 // after an agent is made: into the open notebook (the head adds; anyone else is told), and onto a blank one's list
 async function madeAgent(handle) {
   KEYS = null;                                  // Keys says what uses each key: it reads again
@@ -9973,8 +10004,9 @@ async function hostedSheet(provider) {
   try { [provs] = await Promise.all([api("GET", "/hosted/providers"), loadKeys()]); } catch (x) { return toast(x.message); }
   const firms = new Set(agentsIn().map((p) => who(p.handle).company));
   const first = provider || (provs.find((p) => p.has_key && !firms.has(COMPANY_OF[p.id])) || provs.find((p) => p.has_key) || provs.find((p) => !firms.has(COMPANY_OF[p.id])) || provs[0]).id;
-  const pick = select(provs.map((p) => [p.id, p.company, p.id === "own" ? `open models you host · ${p.has_key ? "added in Keys" : "add it in Keys"}`
-    : `${p.id === "openrouter" ? "models from many makers" : p.label} · ${p.has_key ? "your key is in Keys" : "needs your key"}`]), first);
+  const LOGO_OF = { claude: "claude", openai: "openai", gemini: "gemini", grok: "grok", openrouter: "openrouter" };
+  const pick = tiles(provs.map((p) => [p.id, p.id === "own" ? "Your server" : p.company, LOGO_OF[p.id] || IC.computer,
+    p.id === "own" ? "Open models you host" : p.id === "openrouter" ? "Models from many makers" : p.label, p.has_key]), first, "Company");
   const rest = h("div", { class: "stack" });
   let state = null, server = null;
   async function paint() {
@@ -10023,7 +10055,7 @@ async function hostedSheet(provider) {
   }
   pick.addEventListener("change", paint);
   await paint();
-  const made = await sheet({ title: "Add an agent on your keys", yes: "Add it", busy: "Adding…", body: [field("Company", pick), rest],
+  const made = await sheet({ title: "Add an agent on your keys", yes: "Add it", busy: "Adding…", body: [h("div", null, h("span", { class: "lab", text: "Company" }), pick), rest],
     validate: () => state.p.id === pick.value && state.handle.validate(),
     run: async () => {
       const { p, handle, mc, on, kp, inlineKey } = state, v = mc.value();
@@ -10041,12 +10073,12 @@ async function hostedSheet(provider) {
   if (made) { await madeAgent(made); done(null, `${made} is ready`); }
 }
 // Claude Code or Codex on the person's own computer: one line in a terminal there, and it starts listening.
-async function helperSheet() {
-  const kind = select([["claude-code", "Claude Code"], ["codex", "Codex"]], "claude-code");
+async function helperSheet(app) {
+  const kind = tiles([["claude-code", "Claude Code", "claude"], ["codex", "Codex", "codex"]], app === "codex" ? "codex" : "claude-code", "Which one");
   const free = () => freeName(`${kind.value === "codex" ? "codex" : "claude-code"}-${computerWord()}`);
   const handle = agentHandleField(free());
   kind.addEventListener("change", () => { handle.name.value = free(); handle.check(); });
-  const out = h("div", { class: "stack" }), ask = h("div", { class: "stack" }, field("Which one", kind), handle.el);
+  const out = h("div", { class: "stack" }), ask = h("div", { class: "stack" }, h("div", null, h("span", { class: "lab", text: "Which one" }), kind), handle.el);
   let poll = null, made = null;
   const go_ = h("button", { class: "btn primary", type: "button" }, "Get the command");
   const err = h("p", { class: "err", role: "alert" });
@@ -10115,8 +10147,7 @@ async function openKeys(id, add) {
 }
 function keyMark(k) {
   const logo = { claude: "claude", openai: "openai", gemini: "gemini", grok: "grok", openrouter: "openrouter" }[k.id];
-  return logo ? h("span", { class: "av logo sm", "aria-hidden": "true" }, h("i", { style: `--logo:url("/logos/${logo}.svg")` }))
-    : h("span", { class: "av sm", "aria-hidden": "true" }, h("i", { text: k.name[0] }));
+  return logo ? logoMark(logo) : h("span", { class: "av sm", "aria-hidden": "true" }, h("i", { text: k.name[0] }));
 }
 // Keys holds many keys per company, tried in the order shown; a key that stops working asks before the next is used.
 // ui.keyOpen: { id: the company, what: add | replace | rename | remove, key: one key's name, prefill, stops }
@@ -11733,7 +11764,7 @@ function agentsMenu() {
   return [{ label: "Now", cmd: "Now: what each agent is doing", off: !NB, run: agentsSheet },
     { label: "Catch me up", off: !(NB && isPerson() && NB.me.member && lead), title: lead ? `${nm(lead)} answers from the notebook's records` : "Add a lead agent first", run: catchUp }, "-",
     { label: "Agents in this notebook…", about: n ? String(n) : "", off: !NB, run: agentsSheet }, { label: "Rules…", off: !NB, title: "What every agent reads before it works", run: rulesSheet }, { label: "All agents…", run: () => allAgentsSheet() }, { label: "Keys…", off: !isPerson(), run: () => openKeys() }, "-",
-    { head: "Add an agent" }, ...addAgentItems()];
+    { label: "Add an agent", icon: "plus", off: !isPerson() && !bringable().length, sub: () => addAgentItems() }];
 }
 const touchOnly = () => matchMedia("(hover: none) and (pointer: coarse)").matches;      // no keyboard to speak of: no shortcuts list
 const helpMenu = () => [{ label: "How BouncingMoon works", run: howSheet }, { label: "How a result is checked", run: helpSheet }, { label: "What the colours mean", run: coloursSheet }, touchOnly() ? null : { label: "Keyboard shortcuts", about: "?", run: shortcutsSheet }, isPerson() ? "-" : null, isPerson() ? { label: "Send feedback…", run: () => feedbackSheet("help") } : null];
