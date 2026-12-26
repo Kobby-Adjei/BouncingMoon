@@ -251,7 +251,7 @@ def test_only_what_the_hub_can_do_has_a_button():
     left in the app. Notifications are back only as "needs you" (test_needs.py)."""
     import re
     js, html = app_files()
-    for call in ('api("POST", "/experiments", { thread: lab.thread', "`/experiments/${enc(c.id)}/approve`", "`/labs/${enc(lab)}/tasks`, { to, what: m.what", "`/labs/${enc(d.lab)}/idea-drafts`", "`/idea-drafts/${enc(id)}/lock`",
+    for call in ('api("POST", "/experiments", { thread: lab.thread', "`/experiments/${enc(c.id)}/approve`", "`/labs/${enc(lab)}/tasks`, { to, what, ", "`/labs/${enc(d.lab)}/idea-drafts`", "`/idea-drafts/${enc(id)}/lock`",
                  "`/idea-drafts/${enc(id)}/change`", "`/idea-drafts/${enc(id)}/hub`", "`/idea-drafts/${enc(id)}`",
                  "`/hypotheses/${enc(x.id)}/test`", "`/hypotheses/${enc(x.id)}/prior-work/ask`", "`/hypotheses/${enc(x.id)}/decide`", "`/labs/${enc(d.lab)}/papers`",
                  "`/papers/${enc(c.id)}/dig`", "`/labs/${enc(d.lab)}/nights`", "`/nights/${enc(c.id)}/stop`", "`/code-runs/${c.run}/rerun${gone ? \"?rebuild=true\" : \"\"}`", "`/hypotheses/${enc(v.id)}/receipt`",
@@ -1164,8 +1164,8 @@ def test_the_ask_box_is_plain_and_says_where_it_goes_in_one_line():
     for gone in ("(Enter sends)", "A yes goes ahead", "as a new task instead", "Send as a new ask instead", "(@ to choose)", "Enter sends · Shift+Enter, a new line\" }"):
         assert gone not in box, gone
     assert 'ta.placeholder = w ? (matchMedia("(max-width: 760px), (max-height: 500px)").matches ? `Reply to ${nm(w.c.by)}…` : waits(w) ? "Your answer…" : "Your reply…") : ASK_REST;' in box
-    assert 'if (!m.what) { ta.focus(); return; }' in box and "Write what to ask or tell." not in js        # nothing typed: no red, the cursor goes in
-    assert 'h("div", { class: "askhead" }, lines, h("div", { class: "askfoot" }, toLine)), ideaLine, h("div", { class: "askrow" }, meFace, at, ta, whoSlot, send)' in box          # the line sits above the box; your face on the row's left, who it goes to after the words
+    assert 'if (!m.what && !askState.files.length) { ta.focus(); return; }' in box and "Write what to ask or tell." not in js        # nothing typed: no red, the cursor goes in
+    assert 'h("div", { class: "askhead" }, lines, h("div", { class: "askfoot" }, toLine)), ideaLine, filesRow, h("div", { class: "askrow" }, meFace, at, attach, ta, whoSlot, send)' in box          # the line sits above the box; your face on the row's left, who it goes to after the words
     foot = html[html.index("\n.askfoot {"):html.index("\n", html.index("\n.askfoot {") + 1)]
     assert "flex-wrap: nowrap" in foot and "white-space: nowrap" in foot and "overflow: hidden" in foot             # one line, never more
     assert ".asktxt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }" in html
