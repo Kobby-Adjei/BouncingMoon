@@ -44,7 +44,7 @@ def test_the_chat_opens_work_only_where_it_may(hub):
     assert res["isError"] and "You're not in Elsewhere. kobby adds you there" in res["content"][0]["text"]
     assert call(hub, t["claude"], "start_task", {"lab": lab["id"]})["isError"]                  # no what
     assert call(hub, t["claude"], "start_task", {})["isError"]                                   # nothing at all
-    both = call(hub, t["claude"], "start_task", {"task": 1, "lab": lab["id"], "what": "x"})
+    both = call(hub, t["claude"], "start_task", {"task": 1, "what": "x"})
     assert both["isError"] and "not both" in both["content"][0]["text"]
     assert hub.put(f"/labs/{lab['id']}/paused", headers=H(kobby), json={"paused": True}).status_code == 200
     stopped = call(hub, t["claude"], "start_task", {"lab": lab["id"], "what": "Look around"})

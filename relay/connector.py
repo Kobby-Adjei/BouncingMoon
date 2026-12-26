@@ -880,7 +880,7 @@ def mount(app, hub) -> None:
         chat = args.get("task") in (None, "")
         if chat and (args.get("lab") in (None, "") or not str(args.get("what") or "").strip()):
             raise ToolError("task: the task number. (Or, on your person's go in your chat with them: lab and what.)")
-        if not chat and (args.get("lab") not in (None, "") or args.get("what") not in (None, "")):
+        if not chat and args.get("what") not in (None, ""):      # (a lab with a task number is ignored: a Full wake adds its own)
             raise ToolError("Give a task number, or lab and what to open a new one from your chat: not both.")
         try:
             x = (hub.tasks.open_chat(me, args.get("lab"), str(args.get("what")), model=CTX.model, mode=CTX.mode, lab=CTX.lab) if chat
