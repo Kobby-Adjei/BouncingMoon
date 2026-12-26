@@ -1581,7 +1581,13 @@ table.t.rtab td { padding: 5px 12px; }
 table.t.rtab .num { font-family: var(--sans); font-variant-numeric: tabular-nums; text-align: left; }
 .rcap { margin: 6px 0 0; font-size: 13.5px; color: var(--ink2); }
 .rlinks { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 8px; font-size: 13.5px; }
-.rlinks .link { font-size: 13.5px; color: var(--ink); text-decoration: underline; text-underline-offset: 2px; }
+.rlinks .link { font-size: 13.5px; color: var(--ink2); text-decoration: underline; text-underline-offset: 2px; }     /* a way in, a step below what the run found */
+.rlinks .link:hover, .rlinks .link[aria-expanded="true"] { color: var(--ink); }
+.rhead .rword { color: var(--ink2); }     /* "Ended." before the finding: the finding leads */
+.rhead.bare { font: 400 13.5px/1.45 var(--sans); color: var(--ink2); align-items: center; }     /* no finding to say: the state is a small mark with its word */
+.rhead.bare .rdot { width: 8px; height: 8px; transform: none; }
+.said:has(> .cbody > .runres > .rhead.bare) .sayline { font-size: 15px; }     /* then what the run did is the content: full ink, read first */
+.said:has(> .cbody > .runres > .rhead.bare) .sayline .intent { color: var(--ink); }
 .runopen { margin-top: 8px; }
 /* the hub's own charts of a run's numbers: side by side across the cell, each as wide as an agent's chart */
 .runcharts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); gap: 10px 24px; margin-top: 10px; }

@@ -5467,7 +5467,8 @@ function runResult(c, { out, err, code, ok, word, failed }) {
   const all = [c.kept, out].filter(Boolean).join("\n");        // kept: the result lines of a printout too long to carry whole (notebook.py)
   const lines = all.split("\n"), summ = lines.map((l) => /^\s*(?:SUMMARY|RESULT)\b[:\s-]*(.*)$/i.exec(l)).filter(Boolean).map((m) => m[1].trim()).filter(Boolean);
   const head = failed ? tidy(`Failed: ${errLine([err, out].filter(Boolean).join("\n"), c.error) || (c.exit_code != null ? `exit code ${c.exit_code}` : "it says why in the printout")}`)
-    : said || summ[0] ? [`${word}. `, ...moreText(said || summ[0], "rhead-" + c.id)] : tidy(word);     // the state word, then the whole outcome
+    : said || summ[0] ? [h("span", { class: "rword", text: `${word}. ` }), ...moreText(upper(said || summ[0]), "rhead-" + c.id)] : tidy(word);     // the state word a step back, then the whole outcome
+  const bare = !failed && !said && !summ[0];      // nothing said how it went: the line above (what it did) leads, the state is a small mark
   const ms = metricsOf(all), mt = metricTable(ms, c.id);
   const cap = [said ? summ[0] : summ[1], mt && mt.averaged ? "Where a run printed a number more than once, its mean." : null].filter(Boolean).join(" ");
   const printed = [out, err].filter((t) => String(t || "").trim()).join("\n").replace(/\n+$/, "");
@@ -5480,7 +5481,7 @@ function runResult(c, { out, err, code, ok, word, failed }) {
     fig ? h("div", { class: "rfig", "data-k": "rfig-" + c.id },
       h("p", { class: "rnum" }, h("span", { text: fig.nums[0] }), fig.nums[1] != null ? h("span", { class: "rarrow", "aria-label": " to ", text: "→" }) : null, fig.nums[1] != null ? h("span", { text: fig.nums[1] }) : null),
       h("p", { class: "rwhat" }, fig.what ? h("span", { text: fig.what }) : null, h("span", { class: "rfrom", text: (fig.what ? " · " : "") + fig.from[0].toUpperCase() + fig.from.slice(1) }))) : null,
-    h("p", { class: "rhead" }, h("span", { class: "rdot " + tone, "aria-hidden": "true" }), h("span", null, ...head)),
+    h("p", { class: "rhead" + (bare ? " bare" : "") }, h("span", { class: "rdot " + tone, "aria-hidden": "true" }), h("span", null, ...head)),
     mt ? mt.table : null,
     cap ? h("p", { class: "rcap" }, ...tidy(cap)) : null,
     ch ? ch.box : null,
