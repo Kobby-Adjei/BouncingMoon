@@ -134,3 +134,19 @@ def test_a_file_alone_is_sent_and_one_taken_off_is_not(served):
     assert "keep.txt" in names and "drop.txt" not in names, names
     assert any(t["what"] == f"Attached: {names['keep.txt']}" for t in tasks(s))
     assert not errors, errors
+
+
+def test_with_a_file_the_message_goes_whole(served):
+    """Numbered points offer Split into N; with a file attached they don't, so the file never drops off a split."""
+    b, port, s = served
+    pg, errors = opened(b, port, s)
+    pg.fill("[data-k=ask-text]", "1. read the table. 2. find the mean. 3. plot it.")
+    pg.wait_for_selector("[data-k=split-yes]")
+    with pg.expect_file_chooser() as fc:
+        pg.click("[data-k=ask-attach]")
+    fc.value.set_files([{"name": "points.csv", "mimeType": "text/csv", "buffer": b"a,b\n1,2\n"}])
+    pg.wait_for_selector("[data-k=ask-file-0]")
+    assert pg.locator("[data-k=split-yes]").count() == 0
+    pg.click("[data-k=ask-file-x-0]")
+    pg.wait_for_selector("[data-k=split-yes]")
+    assert not errors, errors
