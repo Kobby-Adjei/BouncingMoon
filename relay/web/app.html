@@ -458,9 +458,9 @@ a.chk { text-decoration: none; }
 .lock.relock { align-items: flex-start; font: 400 13.5px/1.5 var(--sans); }     /* a sentence to read, not a stamp: the text face */
 .lock.relock > .mk { margin-top: 2px; }
 .checks .lnote { color: var(--ink); }     /* what to know before the OK: read in ink; blue stays for the one press and the word "Needs you" */
-p > .mk:first-child { display: inline-flex; vertical-align: -2px; margin-right: 6px; }     /* a mark leading a sentence sits on its line (svg.i is a block) */
+p:not(.runready) > .mk:first-child { display: inline-flex; vertical-align: -2px; margin-right: 6px; }     /* a mark leading a sentence sits on its line (svg.i is a block) */
 .toc a:has(> .st.sw) { flex-wrap: wrap; row-gap: 0; }
-.toc a .st.sw.ok { color: var(--green); } .toc a .st.sw.no { color: var(--red); }
+.toc a .st.sw.ok { color: var(--green); } .toc a .st.sw.no { color: var(--red); } .toc a .st.sw.paused { color: var(--amber); }
 .live { display: flex; align-items: baseline; gap: 8px; padding: 10px 0 0 12px; color: var(--ink2); }
 .plotrow { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 28px; padding: 10px 0 0 12px; }
 .plot { flex: 0 1 440px; min-width: 280px; max-width: 480px; height: auto; font-family: "DejaVu Sans", Verdana, sans-serif; }

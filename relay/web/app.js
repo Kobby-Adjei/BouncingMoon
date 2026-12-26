@@ -2505,7 +2505,7 @@ function tocPanel() {
       put(c, anchor(c.id, "l1", c.title || r.label, live ? tmark("work", "running") : c.status === "proposed" ? (mine.has(c.id) ? tmark("need", "waits for your OK") : tmark("wait", "waits for an OK"))
         : r.state === "ok" ? tmark("ok", "ran") : r.state === "fail" ? tmark("fail") : tmark("wait"))); }      // its number is on its cell, with its word
     else if (c.kind === "task" && c.status === "done") put(c, anchor(c.id, "l1", short(bareLine(c.result) || c.what, 96), tmark("ok")));
-    else if (c.kind === "task" && c.status === "stuck") put(c, anchor(c.id, "l1", short(c.what, 96), c.on_run ? tmark("wait", "waits on its run") : c.narration && c.narration.state === "paused" ? ["‖", "paused"] : c.narration && c.narration.state === "need" ? tmark("need") : tmark("fail", "stuck")));
+    else if (c.kind === "task" && c.status === "stuck") put(c, anchor(c.id, "l1", short(c.what, 96), c.on_run ? tmark("wait", "waits on its run") : c.narration && c.narration.state === "paused" ? ["Paused", "paused"] : c.narration && c.narration.state === "need" ? tmark("need") : tmark("fail", "stuck")));
     else if (c.kind === "task" && c.status === "working") { going = going || (c.step || 0) === lab.step; put(c, anchor(c.id, "l1", short(c.what, 96), tmark("work"))); }
     else if (c.kind === "task" && c.status === "waiting") put(c, anchor(c.id, "l1", short(c.what, 96), holds(c) && c.hold !== "stopped" && isHead() ? tmark("need", "waits for your OK") : tmark("wait")));
     else if (c.kind === "night") put(c, anchor(c.id, "l1", c.status === "running" ? "Overnight, running" : `Overnight report, ${day(c.started)}`, c.status === "running" ? tmark("work", "running") : null));
