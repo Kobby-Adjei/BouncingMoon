@@ -41,8 +41,10 @@ STUCK_WORDS = ("Stuck is for a real blocker only: finish stuck with `ask`, the o
                "you, and `options`, 2 or 3 short answers they can tap, your recommendation first. A result with nothing to ask "
                "isn't stuck: finish it normally and say what's next. When something is merely unclear, pick a sensible default "
                "and propose it with an Approve button (ask_person, or show with choices) first. ")
+REPLY_EXCEPT = " (A reply to the person's own message follows its task's words instead: it talks, without this template.)"     # tasks.PERSON_SAID: a reply to the person talks
 RESULT_WORDS = ("Write `result` for the person: the answer first in one plain sentence, at most 3 short points, no IDs or "
-                "internal codes, no unexplained jargon, and end with \"Next:\" or \"Needs from you:\". " + SHOW.SHOW_RESULTS)
+                "internal codes, no unexplained jargon, and end with \"Next:\" or \"Needs from you:\"." + REPLY_EXCEPT + " "
+                + SHOW.SHOW_RESULTS)
 
 PROVIDERS = {
     "claude": {"label": "Claude", "company": "Anthropic", "host": "api.anthropic.com", "key": "ai-claude",
@@ -2451,7 +2453,7 @@ class Hosted:
                 "How to work: do your task, using the tools you have (search what the lab already knows first, read its files when "
                 f"they matter). {web_line}Cite where every claim comes from (a lab quote, a file, a run); mark guesses "
                 "as guesses. Write your result by the writing rules in your briefing: the answer first in one plain sentence, at most 3 "
-                "short points, no IDs, end with Next: or Needs from you:. " + SHOW.SHOW_RESULTS + " " + NARRATE.RULE + " " + CHAIN.RULE + " " + CHAIN.TALK_RULE + " When you're done, call finish_task once with the "
+                "short points, no IDs, end with Next: or Needs from you:." + REPLY_EXCEPT + " " + SHOW.SHOW_RESULTS + " " + NARRATE.RULE + " " + CHAIN.RULE + " " + CHAIN.TALK_RULE + " When you're done, call finish_task once with the "
                 "result; for a check, give a verdict. If you can't do it, call finish_task with stuck and say why. Hand on work only "
                 "when the step needs it.")
 
@@ -2459,7 +2461,10 @@ class Hosted:
         t = ctx["task"]
         if ctx.get("from_person"):                   # the person's own words: theirs to mean, the agent's to read (tasks.PERSON_SAID)
             from .tasks import PERSON_SAID
+            from .tasks import conversation_text
             lines = [f"Task {t['id']}. {t['giver']} wrote to you: “{t['what']}”\n{PERSON_SAID}" + (f"\n{t['brief']}" if t.get("brief") else "")]
+            if conversation_text(ctx):
+                lines.append(conversation_text(ctx))
         else:
             lines = [f"Your task (task {t['id']}, from {t['giver']}): {t['what']}" + (f"\n{t['brief']}" if t.get("brief") else "")]
         if t.get("run"):                               # a follow-up: the run's own output, so the agent reads the real numbers

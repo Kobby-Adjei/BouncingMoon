@@ -45,11 +45,17 @@ OPEN = ("waiting", "working")
 # thought or an order all arrive the same way; the agent tells them apart and answers with the tools it has (a reply,
 # ask_person, show). Before this, every message read as an order and the lab rules said to submit, so "what about Qwen?"
 # came back as two runs.
-PERSON_SAID = ("They wrote this to you themselves. Read what they mean before you act. A question or a passing thought "
-               "(\"what about…\", \"have we…\", \"could we…\") gets an answer first, in plain words, from what the lab already "
-               "knows. If work would help, offer it as one proposal with an Approve button (ask_person with options, or show "
-               "with choices) and wait for their press: don't submit runs, hand on tasks or move the step for it until they say "
-               "yes. If they asked you to do something, or said yes to something you offered, do it.")
+PERSON_SAID = ("They wrote this to you themselves, and your result is your reply to them. Be their "
+               "teammate in a conversation, the way you'd talk with them in their editor. Read what they mean first. A question, "
+               "a thought or a \"what about…\" gets a real answer from what the lab already knows, in plain sentences, as long as "
+               "the answer needs and no longer. Think with them: say what you'd do next and why. If work would help, offer it so "
+               "they can say go in one tap: end your reply with one question that starts \"Want me to…?\", or ask with "
+               "ask_person and 2 or 3 options, your pick first. Then wait for their go: don't submit runs, bring in data, hand "
+               "on tasks or move the step until they say yes. If they asked you to do something, or said go to what you offered, do just that, then tell "
+               "them what happened and what you'd do next. For this reply, the result template (one-line answer, three points, "
+               "\"Next:\") and the working rule (read 5 sources, then submit a run) don't apply: talk like a person, not a report.")
+CONVERSATION_MAX = 6          # earlier exchanges between the person and the agent in this notebook a new message carries
+CONVERSATION_CHARS = 600      # of each side of one exchange
 
 
 def said_by_person(c, r) -> bool:
@@ -193,6 +199,18 @@ def says_wait_for_run(what: str) -> bool:
         if who not in ("it", "they") or RUN_TALK.search(what[:m.start()] + " " + what[m.end():]):
             return True
     return False
+
+
+def conversation_text(ctx: dict) -> Optional[str]:
+    """For a person's message: what the two of you said before in this notebook, oldest first, so a follow-up lands."""
+    turns = ctx.get("conversation") or []
+    if not turns:
+        return None
+    lines = []
+    for x in turns:
+        lines.append(f"{x['person']}: {x['said']}")
+        lines.append(f"You: {x['reply']}" if x.get("reply") else "You: (no reply yet)")
+    return "Your conversation with them in this notebook so far, oldest first:\n" + "\n".join(lines)
 
 
 def runs_text(ctx: dict) -> Optional[str]:
@@ -1119,6 +1137,21 @@ class Tasks:
         again, and the helper wakes for it as for any."""
         return bool(woken and "chat" in r.keys() and r["chat"] and r["status"] == "working")
 
+    def conversation(self, c, r) -> list:
+        """The person's earlier messages to this agent in this notebook (tasks that are their own words: said_by_person)
+        and its replies, the last CONVERSATION_MAX before task r, oldest first. Pointers, not payloads: each side cut to
+        CONVERSATION_CHARS, a dropped or still-open one with no reply."""
+        # said_by_person's own checks in the query, so the hub's own tasks in the person's name (a locked test to run, a
+        # go-ahead, work opened from a chat) never crowd the person's messages out of the window; nor work taken back
+        rows = c.execute("SELECT * FROM lab_tasks WHERE lab=? AND owner=? AND giver=? AND id<? AND kind='work' AND checks IS NULL"
+                         " AND COALESCE(purpose,'')='' AND COALESCE(run,'')='' AND COALESCE(hypothesis,'')='' AND chat=0"
+                         " AND status NOT IN ('dropped','stopped') AND moved_to IS NULL ORDER BY id DESC LIMIT ?",
+                         (r["lab"], r["owner"], r["giver"], r["id"], CONVERSATION_MAX * 3)).fetchall()
+        cut = lambda t: (" ".join((t or "").split())[:CONVERSATION_CHARS] + ("…" if len(" ".join((t or "").split())) > CONVERSATION_CHARS else "")) if t else ""
+        out = [{"person": x["giver"], "said": cut(x["what"]), "reply": cut(x["result"]) if x["status"] in ("done", "stuck") else ""}
+               for x in rows if said_by_person(c, x)][:CONVERSATION_MAX]
+        return out[::-1]
+
     def open_chat(self, me: str, lab_ref, what: str, model: Optional[str] = None, mode: Optional[str] = None,
                   lab: Optional[str] = None) -> dict:
         """An agent's person, talking with it directly (Claude Code in their IDE, a chat app), said go on a piece of work:
@@ -1176,6 +1209,8 @@ class Tasks:
             steps = json.loads(lab["steps"])
             ctx["step"] = steps[r["step"]] if 0 <= r["step"] < len(steps) else None
             ctx["from_person"] = said_by_person(c, r)
+            if ctx["from_person"]:                        # what the two said before here: a follow-up carries the thread
+                ctx["conversation"] = self.conversation(c, r)
             about_run = ("run" in r.keys() and r["run"]) or RUN_ABOUT.search(f"{r['what']} {r['brief'] or ''}")
             if about_run:                                 # a task about a run: the lab's runs by title (5 lines), never an id from a person
                 ctx["runs"] = self.lab_runs(c, lab, r["owner"])
