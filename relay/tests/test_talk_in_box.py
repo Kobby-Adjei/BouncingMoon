@@ -61,3 +61,13 @@ def test_work_taken_back_and_the_hubs_own_tasks_are_not_turns(hub):
     n = _say(hub, kobby, lab, "claude", "Second question")
     x = hub.app.state.tasks.start("claude", n)
     assert [c["said"] for c in x["conversation"]] == ["First question"]
+
+
+def test_the_notebook_marks_a_message_and_its_reply_as_a_turn(hub):
+    kobby, t, lab = lab_with(hub, "claude", "codex")
+    mine = _say(hub, kobby, lab, "claude", "hey")
+    _reply(hub, t["claude"], mine, "Hey! Want me to read the results first?")
+    given = call(hub, t["claude"], "give_task", {"lab": lab["id"], "to": "codex", "what": "Check the results table."})["structuredContent"]["id"]
+    cells = {c.get("task"): c for c in hub.get(f"/labs/{lab['id']}/notebook", headers=H(kobby)).json()["cells"] if c["kind"] == "task"}
+    assert cells[mine].get("talk") is True                  # the app draws it as a turn: your words, its whole reply
+    assert not cells[given].get("talk")                     # an agent's request is work

@@ -42,7 +42,7 @@ from typing import Optional
 
 from fastapi import Depends, HTTPException, Request, Response
 
-from .tasks import CHORES
+from .tasks import CHORES, plain_ask
 
 WEAK_MAX = 8                 # sentences a paper's cell shows: the flagged ones first
 QUOTE_SHOWN = 600            # characters of a claim's quote a cell shows (a passage runs to 3,000; "In source" shows it all)
@@ -450,6 +450,8 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                     "signed_off": signed.get(t["step"]) if t["status"] == "done" and t["step"] in signed and t["kind"] == "work"
                     and (col(t, "advance") or SIGN_RX.search(t["result"] or "")) else None,
                     "stuck_ask": json.loads(t["stuck_ask"]) if t["status"] == "stuck" and col(t, "stuck_ask") and not public else None}
+            if t["giver"] in agents and agents[t["giver"]]["role"] == "human" and plain_ask(t):
+                base["talk"] = True                        # the person's own message: its cell is a conversation turn (app.js talkTurn)
             subs = subagents_of(col(t, "subagents"))
             if subs:                                       # what its Full Claude Code handed to subagents (hub.py set_subagents)
                 base["subagents"] = subs
