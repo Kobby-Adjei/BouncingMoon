@@ -893,8 +893,11 @@ def mount(app, hub) -> None:
                      f"their go: {t['what']}\n{CHAT_TASK}"]
         elif x.get("from_person"):                     # the person's own words: theirs to mean, the agent's to read (tasks.PERSON_SAID)
             from .tasks import PERSON_SAID
+            from .tasks import conversation_text
             lines = [f"Task {t['id']} in lab {x['lab']['id']} ({x['lab']['name']}). {t['giver']} wrote to you: “{t['what']}”\n{PERSON_SAID}"
                      + (f"\n{t['brief']}" if t.get("brief") else "")]
+            if conversation_text(x):
+                lines.append(conversation_text(x))
         else:
             lines = [f"Task {t['id']} from {t['giver']} in lab {x['lab']['id']} ({x['lab']['name']}): {t['what']}" + (f"\n{t['brief']}" if t.get("brief") else "")]
         if x["lab"]["question"]:

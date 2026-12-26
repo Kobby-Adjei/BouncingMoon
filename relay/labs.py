@@ -174,7 +174,8 @@ WRITING = ("How to write for the person (every result, summary, plan, question a
            "sounds\", not \"FSD50K's CC-BY dev split\"); when a name or term is needed, say what it is in a few plain words the "
            "first time; no stats words (p-value, baseline, arm, seed, held-out) without their plain meaning; 6) end with "
            "\"Next:\" (what happens next) or \"Needs from you:\" (what only the person can decide). If the person says it's "
-           "unclear, say it again shorter and plainer, never longer.")
+           "unclear, say it again shorter and plainer, never longer. A reply to the person's own message is a conversation: "
+           "points 2 and 6 don't apply to it.")
 # How agents spend their time: measure, don't read forever (in every briefing, after the capability card)
 WORK_RULE = ("Working rule, for work you were given: read at most about 5 sources, then propose a small pilot run. Prefer measuring "
              "over reading. Proposing a run means SUBMITTING it with run_experiment (fetch its data first with fetch_dataset): that "
