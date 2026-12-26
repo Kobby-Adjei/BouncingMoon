@@ -62,7 +62,19 @@ def scenario(c):
     report = c.post(f"/labs/{lab}/tasks", headers=H(kob), json={"to": "claudebob", "what": "summarize the run"}).json()["task"]["id"]
     mcp(c, bob, "start_task", {"task": report})
     mcp(c, bob, "finish_task", {"task": report, "result": "\n\n".join(f"Point {i}: " + "the clips were shifted and asked again. " * 6 for i in range(8))})
-    return {"kob": kob, "lab": lab, "hey": hey, "handed": handed, "asked": asked, "yes": yes, "report": report}
+    # a reply that proposes runs is a decision: whole on its turn, its buttons in Needs you only
+    gpu = c.post(f"/labs/{lab}/tasks", headers=H(kob), json={"to": "claudebob", "what": "try both seeds?"}).json()["task"]["id"]
+    mcp(c, bob, "start_task", {"task": gpu})
+    mcp(c, bob, "finish_task", {"task": gpu, "result": "Both seeds need the graphics card, about 35 minutes each. Want me to run both seeds side by side?"})
+    # another notebook, nothing waiting: the lead's update above the box, written with Markdown marks
+    quiet = c.post("/labs", headers=H(kob), json={"name": "Quiet one", "question": "Does timing fail first?",
+                                                  "members": [{"handle": "claudebob", "role": "lead"}]}).json()["id"]
+    c.post("/cloud/key", headers=H(kob), json={"token_id": "ak-1", "token_secret": "as-2"})
+    c.put(f"/labs/{quiet}", headers=H(kob), json={"runtime": "cloud", "cloud_rule": True})      # a machine: nothing waits on you
+    on = c.post(f"/labs/{quiet}/tasks", headers=H(kob), json={"to": "claudebob", "what": "keep going"}).json()["task"]["id"]
+    mcp(c, bob, "start_task", {"task": on})
+    mcp(c, bob, "narrate", {"task": on, "say": "Reading the table", "where": "Where we are: building a **diagnostic procedure** for n**2 clips\nWho did what: claudebob read the runs\nWhat happens next: a plan for your OK"})
+    return {"kob": kob, "lab": lab, "hey": hey, "handed": handed, "asked": asked, "yes": yes, "report": report, "gpu": gpu, "quiet": quiet}
 
 
 @pytest.fixture(scope="module")
@@ -147,14 +159,13 @@ def test_a_question_and_a_yes_stay_in_the_conversation(served):
     pg.evaluate("k => localStorage.setItem('relay_key', k)", s["kob"])
     pg.goto(f"http://127.0.0.1:{port}/app#n/{s['lab']}")
     pg.reload(wait_until="load")
-    # it asked with buttons: the question and its options are on the turn, not a pointer to Needs you
+    # it asked with buttons: a question waits for you in Needs you, with its buttons; the turn says it in words and points there
     asked = f"#c-t{s['asked']}"
-    pg.wait_for_selector(asked + ".turn .talk .tmsg.ask")
-    assert "Start with Qwen 3B or MiniCPM?" in pg.text_content(asked + " .talk")
-    assert pg.is_visible(asked + " .talk button:has-text('Qwen 3B')") and pg.is_visible(asked + " .talk button:has-text('MiniCPM')")
-    assert "In Needs you" not in pg.text_content(asked)
+    pg.wait_for_selector(asked + ".turn .talkheld")
+    assert pg.text_content(asked + " .talkheld").strip() == "claudebob asks you: “Start with Qwen 3B or MiniCPM?” · In Needs you"
+    assert pg.locator(asked + " button:has-text('Qwen 3B')").count() == 0
     rows = pg.eval_on_selector_all("#c-next .nrow", "els => els.map((e) => e.textContent)")
-    assert not any("Qwen 3B or MiniCPM" in r for r in rows), rows
+    assert any("Qwen 3B or MiniCPM" in r for r in rows), rows
     # you said yes and it works on it again: its first reply stays, your yes under it, then that it's working
     yes = f"#c-t{s['yes']}"
     pg.wait_for_selector(yes + ".turn .talkreply")
@@ -162,4 +173,53 @@ def test_a_question_and_a_yes_stay_in_the_conversation(served):
     assert "Approve" in pg.text_content(yes + " .talk")
     assert "claudebob is working on it" in pg.text_content(yes + " .talkwork")
     assert pg.locator(f'[data-k="close-yes-t{s["yes"]}"]').count() == 0
+    assert not errors, errors
+
+
+def opened(b, port, s, lab, w=1440, h=900):
+    pg = b.new_page(viewport={"width": w, "height": h})
+    pg.set_default_timeout(20000)
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.goto(f"http://127.0.0.1:{port}/app")
+    pg.evaluate("k => localStorage.setItem('relay_key', k)", s["kob"])
+    pg.goto(f"http://127.0.0.1:{port}/app#n/{lab}")
+    pg.reload(wait_until="load")
+    return pg, errors
+
+
+def test_a_run_proposal_stays_a_decision_in_needs_you(served):
+    b, port, s = served
+    pg, errors = opened(b, port, s, s["lab"])
+    cell = f"#c-t{s['gpu']}"
+    pg.wait_for_selector(cell + ".turn .talkreply")
+    assert "Want me to run both seeds side by side?" in pg.text_content(cell + " .talkreply")      # the reply, whole
+    assert pg.text_content(cell + " .talkheld").strip() == "In Needs you"                          # where its buttons are
+    assert pg.locator(f'{cell} [data-k="close-yes-t{s["gpu"]}"]').count() == 0                     # not here too
+    rows = pg.eval_on_selector_all("#c-next .nrow", "els => els.map((e) => e.textContent)")
+    assert any("run both seeds side by side" in r for r in rows), rows
+    assert not errors, errors
+
+
+def test_the_update_above_the_box_shows_no_markdown_marks(served):
+    b, port, s = served
+    pg, errors = opened(b, port, s, s["quiet"])
+    pg.wait_for_selector('.lv[data-line="goal"] .lvt')
+    line = pg.text_content('.lv[data-line="goal"] .lvt')
+    assert "building a diagnostic procedure for n**2 clips" in line, line      # bold marks gone, a power kept
+    assert not errors, errors
+
+
+def test_a_turn_fits_a_phone(served):
+    b, port, s = served
+    pg, errors = opened(b, port, s, s["lab"], 390, 844)
+    cell = f"#c-t{s['hey']}"
+    pg.wait_for_selector(cell + " .talkreply")
+    pg.evaluate("sel => document.querySelector(sel).scrollIntoView({ block: 'center' })", cell)
+    pg.wait_for_timeout(300)
+    assert pg.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")          # no sideways scroll
+    yes = pg.locator(f'[data-k="close-yes-t{s["hey"]}"]')
+    assert yes.is_visible()
+    bx, rx = yes.bounding_box()["x"], pg.locator(cell + " .talktext").bounding_box()["x"]
+    assert abs(bx - rx) < 4, (bx, rx)                                                             # under the reply's text
     assert not errors, errors
