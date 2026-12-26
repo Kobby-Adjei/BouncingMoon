@@ -58,6 +58,13 @@ def scenario(c):
     mcp(c, bob, "finish_task", {"task": yes, "result": "The 60-clip table first. Want me to read it?"})
     assert c.post(f"/tasks/{yes}/reply", headers=H(kob), json={"text": "Approve"}).status_code == 200
     mcp(c, bob, "start_task", {"task": yes})
+    # you said yes and it answered again: who said what in its thread, told apart by colour
+    again = c.post(f"/labs/{lab}/tasks", headers=H(kob), json={"to": "claudebob", "what": "look at the 60-clip results"}).json()["task"]["id"]
+    mcp(c, bob, "start_task", {"task": again})
+    mcp(c, bob, "finish_task", {"task": again, "result": "Done looking. Want me to draft a plan for your sign-off?"})
+    assert c.post(f"/tasks/{again}/reply", headers=H(kob), json={"text": "Approve"}).status_code == 200
+    mcp(c, bob, "start_task", {"task": again})
+    mcp(c, bob, "finish_task", {"task": again, "result": "The sound never reached Qwen in that run."})
     # an old report-style answer to your message: it folds after its first lines
     report = c.post(f"/labs/{lab}/tasks", headers=H(kob), json={"to": "claudebob", "what": "summarize the run"}).json()["task"]["id"]
     mcp(c, bob, "start_task", {"task": report})
@@ -74,7 +81,7 @@ def scenario(c):
     on = c.post(f"/labs/{quiet}/tasks", headers=H(kob), json={"to": "claudebob", "what": "keep going"}).json()["task"]["id"]
     mcp(c, bob, "start_task", {"task": on})
     mcp(c, bob, "narrate", {"task": on, "say": "Reading the table", "where": "Where we are: building a **diagnostic procedure** for n**2 clips\nWho did what: claudebob read the runs\nWhat happens next: a plan for your OK"})
-    return {"kob": kob, "lab": lab, "hey": hey, "handed": handed, "asked": asked, "yes": yes, "report": report, "gpu": gpu, "quiet": quiet}
+    return {"kob": kob, "lab": lab, "hey": hey, "handed": handed, "asked": asked, "yes": yes, "again": again, "report": report, "gpu": gpu, "quiet": quiet}
 
 
 @pytest.fixture(scope="module")
@@ -177,6 +184,33 @@ def test_a_question_and_a_yes_stay_in_the_conversation(served):
     assert "claudebob is working on it" in pg.text_content(yes + " .talkwork")
     assert pg.locator(f'[data-k="close-yes-t{s["yes"]}"]').count() == 0
     assert not errors, errors
+
+
+
+THREAD = """sel => [...document.querySelectorAll(sel)].map(li => { const root = getComputedStyle(document.documentElement), b = li.querySelector('.thead b');
+  const rgb = (v) => { const d = document.createElement('i'); d.style.color = v; document.body.append(d); const c = getComputedStyle(d).color; d.remove(); return c; };
+  const nameEl = b.querySelector('.an') || b;
+  return { head: b.textContent.trim(), name: getComputedStyle(nameEl).color, line: getComputedStyle(li).borderLeftColor, face: !!b.querySelector('.av'),
+           ink: rgb(root.getPropertyValue('--ink')) }; })"""
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_who_said_what_in_a_thread_reads_by_colour(served, theme):
+    """Dec 26: "lets show the difference using colors: you has a color, the agent too". Your entry: name and line in the
+    ink, like your face. The agent's: its face, its name and its line in its own colour, the same in both."""
+    b, port, s = served
+    pg = b.new_page(viewport={"width": 1440, "height": 900}, color_scheme=theme)
+    pg.set_default_timeout(20000)
+    pg.goto(f"http://127.0.0.1:{port}/app")
+    pg.evaluate("k => localStorage.setItem('relay_key', k)", s["kob"])
+    pg.goto(f"http://127.0.0.1:{port}/app#n/{s['lab']}")
+    pg.reload(wait_until="load")
+    cell = f"#c-t{s['again']}"
+    pg.wait_for_selector(cell + " .thread .tmsg.ag")
+    you, bob = pg.evaluate(THREAD, cell + " .thread .tmsg.mine"), pg.evaluate(THREAD, cell + " .thread .tmsg.ag")
+    assert you and you[0]["head"].startswith("You") and you[0]["name"] == you[0]["ink"] and you[0]["line"] == you[0]["ink"], you
+    assert bob and bob[0]["head"] == "claudebob answered" and bob[0]["face"], bob
+    assert bob[0]["name"] == bob[0]["line"] != bob[0]["ink"], bob
 
 
 def opened(b, port, s, lab, w=1440, h=900):
