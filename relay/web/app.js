@@ -4631,11 +4631,18 @@ function narrated(c, el, side) {
   for (const k of rest) k.remove();
   const tools = body.querySelector(":scope > .ctools"); if (tools) tools.classList.remove("byside");
   el.classList.add("said", side ? "by-other" : "by-lead", "s-" + c.narration.state);
-  if (talkTurn(c)) {                            // your own message and its reply: a turn of the conversation, read in place
+  // your own message and its reply: a turn of the conversation, read in place. One whose decision is a Needs-you row (a
+  // model to approve before it can run) keeps that row's pointer, so its buttons are in one place only
+  if (talkTurn(c) && !(ui.held && ui.held.get(c.id))) {
     const turn = { ...c, narration: { ...c.narration, outcome: "", state: "plain", next: null } };
     el.classList.add("turn");
-    body.append(sayBlock(turn, side), talkReply(c), ...answeredLines(c), ...lift); leadTools(body, rest.length ? workToggle(key, open, "w-" + c.id) : null);
-    if (open && rest.length) body.append(h("div", { class: "workbody", id: "w-" + c.id }, ...rest));
+    // what was said since its first reply (your Yes, a question with its buttons, its next answer) follows it in order
+    const thread = replies(c).length ? rest.filter((k) => k.classList.contains("talk")) : [], work = rest.filter((k) => !thread.includes(k) && !k.matches("[data-answer]"));
+    const going_ = c.status === "working" && !openAsks(c).length ? h("p", { class: "outcome s-work talkwork" }, sayMark("work"),
+      h("span", { text: `${nm(c.by)} is working on it${c.doing ? `: ${c.doing}` : ""}` }))
+      : c.status === "waiting" ? h("p", { class: "outcome talkwork dim", text: holds(c) ? "Waits for your OK to start" : `Waiting for ${nm(c.by)} to pick it up` }) : null;
+    body.append(sayBlock(turn, side), talkReply(c), ...thread, going_, ...lift); leadTools(body, work.length ? workToggle(key, open, "w-" + c.id) : null);
+    if (open && work.length) body.append(h("div", { class: "workbody", id: "w-" + c.id }, ...work));
     for (const k of keep) if (k.matches(".confirm")) body.append(k);
     return el;
   }
@@ -4658,9 +4665,12 @@ function narrated(c, el, side) {
 // reply under its face, then Yes / Not yet when it ended offering to do something. Nothing to open, nothing to chase to
 // Needs you: the offer is the end of its reply, and typing "go" in the box answers it too (notebook.py marks c.talk).
 const TALK_WHOLE = 4000;                        // a reply longer than this folds after its first lines, with "more"
-const talkTurn = (c) => !!(c && c.talk && c.kind === "task" && c.status === "done" && String(c.result || "").trim());
+// a turn once it answered (or asks you something first); a stuck, stopped or dropped one keeps its card and its way out
+const talkTurn = (c) => !!(c && c.talk && c.kind === "task" && !["stuck", "stopped", "dropped"].includes(c.status)
+  && (pastAnswers(c).length || (c.status === "done" && String(c.result || "").trim()) || (ME && openAsks(c).some((q) => q.to === ME.handle))));
 function talkReply(c) {
-  const t = String(c.result || "").trim();
+  const t = String(firstAnswer(c) || "").trim();     // its first answer; what came after it is the thread under it
+  if (!t || (!pastAnswers(c).length && c.status !== "done")) return null;
   return h("div", { class: "outcome talkreply", "data-k": "talkreply-" + c.id }, avatar(c.by, "sm"), h("span", { class: "vh", text: nm(c.by) + ": " }),
     h("div", { class: "outp talktext" }, ...(t.length > TALK_WHOLE ? foldProse(t, "talk-" + c.id) : prose(t))));
 }
@@ -4871,6 +4881,8 @@ function helpersBlock(c) {
   return h("div", { class: "helpers", "data-lift": "", "data-k": "helpers-" + c.id }, h("div", { class: "hrows" }, ...rows),
     h("p", { class: "hsum", text: `${c.helpers.length} helper${c.helpers.length === 1 ? "" : "s"} · ${finished} done${limits}. Only ${nm(c.by)} gathers and signs off.` }));
 }
+// its answer under the ask, marked so a conversation's turn, which shows it whole above, leaves it out of Show work
+const answerOut = (c) => { const o = proseOut(firstAnswer(c), c.id); if (o) o.dataset.answer = ""; return o; };
 function taskCell(c, n) {
   const x = c.idea && idea(c.idea), p = NB.people[c.by];
   const open = c.status === "waiting" || c.status === "working";
@@ -4895,7 +4907,7 @@ function taskCell(c, n) {
     c.status === "working" && c.progress && !c.asking ? h("pre", { class: "out wrap dim", text: c.progress }) : null,
     waits ? h("div", { class: "live", text: waits }) : null,
     modelLine(c), subagentsLine(c),
-    c.status === "stuck" ? h("div", { class: "outp" }, h("p", null, h("b", { class: "no", text: "Stuck. " }), ...tidy(c.result || ""))) : c.status === "stopped" ? h("p", { class: "outcome s-stopped" }, sayMark("stopped"), h("span", { text: stoppedWords(c) })) : proseOut(firstAnswer(c), c.id),
+    c.status === "stuck" ? h("div", { class: "outp" }, h("p", null, h("b", { class: "no", text: "Stuck. " }), ...tidy(c.result || ""))) : c.status === "stopped" ? h("p", { class: "outcome s-stopped" }, sayMark("stopped"), h("span", { text: stoppedWords(c) })) : answerOut(c),
     c.helpers ? helpersBlock(c) : null,
     c.results_in && !(c.shows || []).some((x) => x.open) ? [resultsIn(c), ...planFold(c)] : showBlocks(c), closingAsk(c), signedLine(c),
     taskFix(c), holds(c) ? holdActs(c) : null,
@@ -8953,7 +8965,7 @@ function liveRetry(c) {
   return [w.one, w.two].find((a) => a && a.label === "Try again" && a.run) || null;
 }
 // the lead's update is read as plain lines above the box: its Markdown marks (**bold**, `code`, # headings) never show as signs
-const unmark = (t) => String(t || "").replace(/\*\*(.+?)\*\*|__(.+?)__|`([^`]+)`/g, (m, a, b, c) => a || b || c).replace(/^\s*#{1,6}\s+/gm, "");
+const unmark = (t) => String(t || "").replace(/`([^`]+)`/g, "$1").replace(/(^|[^\w*])\*\*(?=\S)(.+?)(?<=\S)\*\*(?![\w*])/gm, "$1$2").replace(/^\s*#{1,6}\s+/gm, "");
 const liveSaid = new Map();                    // what each line said last: a line whose words change fades in
 const BRIEF_LABELS = ["Where we are", "Who did what", "What happens next"];
 function briefLines(say) {
@@ -9391,6 +9403,7 @@ function nextSteps() {
           autoOffer() ? { label: AUTO_WORDS, k: "auto", run: here(id, press(async () => { await api("POST", `/tasks/${task}/reply`, { text: "Approve", ask: qid }); await setAutopilot(id, true); return "Approved, autopilot on"; })) } : null] : null });
       continue;
     }
+    if (c && talkTurn(c)) continue;            // a question in a conversation: answered on its turn, like its reply (talkTurn)
     const words = () => { jump(cid); const cc = NB.cells.find((k) => k.id === cid); if (cc) openReply(cc, qid); };
     const opts = can && q.options.length ? q.options.map((o) => ({ label: o.label, primary: o.primary, k: `opt-${o.i}`,
       run: here(id, press(async () => { if (o.show != null) { const r = await api("POST", `/shows/${o.show}/choose`, { option: o.i }); if (r.then === "run_overnight") addDraft("night");

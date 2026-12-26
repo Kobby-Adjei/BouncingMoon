@@ -49,7 +49,16 @@ def scenario(c):
     c.post(f"/tasks/{handed}/ok", headers=H(kob), json={})
     mcp(c, cx, "start_task", {"task": handed})
     mcp(c, cx, "finish_task", {"task": handed, "result": "The table holds. Want me to rerun seed 3 on the larger model?"})
-    return {"kob": kob, "lab": lab, "hey": hey, "handed": handed}
+    # a message answered with a question to tap, and one where you said yes and it works on it again
+    asked = c.post(f"/labs/{lab}/tasks", headers=H(kob), json={"to": "claudebob", "what": "which model first?"}).json()["task"]["id"]
+    mcp(c, bob, "start_task", {"task": asked})
+    mcp(c, bob, "ask_person", {"task": asked, "question": "Start with Qwen 3B or MiniCPM?", "options": ["Qwen 3B", "MiniCPM"]})
+    yes = c.post(f"/labs/{lab}/tasks", headers=H(kob), json={"to": "claudebob", "what": "what's next?"}).json()["task"]["id"]
+    mcp(c, bob, "start_task", {"task": yes})
+    mcp(c, bob, "finish_task", {"task": yes, "result": "The 60-clip table first. Want me to read it?"})
+    assert c.post(f"/tasks/{yes}/reply", headers=H(kob), json={"text": "Approve"}).status_code == 200
+    mcp(c, bob, "start_task", {"task": yes})
+    return {"kob": kob, "lab": lab, "hey": hey, "handed": handed, "asked": asked, "yes": yes}
 
 
 @pytest.fixture(scope="module")
@@ -108,8 +117,42 @@ def test_a_reply_to_your_message_reads_in_place_with_its_yes(served):
     assert pg.is_visible(f'[data-k="close-no-t{s["hey"]}"]')
     body = pg.text_content(cell)
     assert "In Needs you" not in body and "proposes:" not in body
+    # Show work holds the work, not the reply a second time
+    tog = pg.locator(f'[data-k="work-t{s["hey"]}"]')
+    if tog.count():
+        tog.dispatch_event("click")
+        pg.wait_for_selector(f"#w-t{s['hey']}")
+    assert pg.text_content(cell).count("three places it can break") == 1
     # the Needs-you rows hold the agent-to-agent offer only
     rows = pg.eval_on_selector_all("#c-next .nrow", "els => els.map((e) => e.textContent)")
     assert not any("draft that plan" in r for r in rows), rows
     assert any("rerun seed 3" in r for r in rows), rows
+    assert not errors, errors
+
+
+def test_a_question_and_a_yes_stay_in_the_conversation(served):
+    b, port, s = served
+    pg = b.new_page(viewport={"width": 1440, "height": 900})
+    pg.set_default_timeout(20000)
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.goto(f"http://127.0.0.1:{port}/app")
+    pg.evaluate("k => localStorage.setItem('relay_key', k)", s["kob"])
+    pg.goto(f"http://127.0.0.1:{port}/app#n/{s['lab']}")
+    pg.reload(wait_until="load")
+    # it asked with buttons: the question and its options are on the turn, not a pointer to Needs you
+    asked = f"#c-t{s['asked']}"
+    pg.wait_for_selector(asked + ".turn .talk .tmsg.ask")
+    assert "Start with Qwen 3B or MiniCPM?" in pg.text_content(asked + " .talk")
+    assert pg.is_visible(asked + " .talk button:has-text('Qwen 3B')") and pg.is_visible(asked + " .talk button:has-text('MiniCPM')")
+    assert "In Needs you" not in pg.text_content(asked)
+    rows = pg.eval_on_selector_all("#c-next .nrow", "els => els.map((e) => e.textContent)")
+    assert not any("Qwen 3B or MiniCPM" in r for r in rows), rows
+    # you said yes and it works on it again: its first reply stays, your yes under it, then that it's working
+    yes = f"#c-t{s['yes']}"
+    pg.wait_for_selector(yes + ".turn .talkreply")
+    assert "The 60-clip table first." in pg.text_content(yes + " .talkreply")
+    assert "Approve" in pg.text_content(yes + " .talk")
+    assert "claudebob is working on it" in pg.text_content(yes + " .talkwork")
+    assert pg.locator(f'[data-k="close-yes-t{s["yes"]}"]').count() == 0
     assert not errors, errors
