@@ -58,6 +58,8 @@ def said_by_person(c, r) -> bool:
     k = r.keys()
     if r["kind"] != "work" or r["checks"] or ("purpose" in k and r["purpose"]) or ("run" in k and r["run"]) or ("hypothesis" in k and r["hypothesis"]):
         return False
+    if "chat" in k and r["chat"]:                    # opened from its chat with the person, on their go: already a yes (open_chat)
+        return False
     from .talk import SUBMIT
     if (r["what"] or "").startswith(SUBMIT[:60]):    # a go-ahead the hub turned into its order (talk._reroute): already a yes
         return False
@@ -407,6 +409,8 @@ class Tasks:
             if "turn" not in cols:                                               # counts up each time a task becomes its owner's turn
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN turn INTEGER NOT NULL DEFAULT 0")
                 c.execute("UPDATE lab_tasks SET turn=id WHERE status IN ('waiting','working')")   # what was open stays in its order
+            if "chat" not in cols:                                               # opened by its agent from a chat with its person (open_chat)
+                c.execute("ALTER TABLE lab_tasks ADD COLUMN chat INTEGER NOT NULL DEFAULT 0")
             if "woke_again" not in cols:                                         # when it was last given back to its quiet agent (wake_quiet)
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN woke_again REAL")
             if "wakes_again" not in cols:                                        # how many times, in all
@@ -905,6 +909,8 @@ class Tasks:
         k = r.keys()
         if r["status"] != "working" or now - (r["touched"] or r["started"] or r["created"] or now) <= QUIET_AFTER:
             return False
+        if "chat" in k and r["chat"]:                # its person's chat holds it: no helper wakes another copy of the app for it
+            return False
         if ("wakes_again" in k and (r["wakes_again"] or 0) >= WAKES_AGAIN_MAX) or ("woke_again" in k and r["woke_again"]
                                                                                   and now - r["woke_again"] <= QUIET_AFTER):
             return False
@@ -1105,9 +1111,56 @@ class Tasks:
                     "It starts by itself when the run ends.")
         return None
 
+    @staticmethod
+    def chat_holds(r, woken: bool) -> bool:
+        """A task its agent is doing in a chat with its person (open_chat), still working, seen by a helper or the app it
+        woke (woken: /tasks/mine with after, or a request carrying X-Relay-Model or X-Relay-Mode): not that copy's to list,
+        start or wake for, or two copies would do it. Once it waits (on a run, on the person's answer), it is plain work
+        again, and the helper wakes for it as for any."""
+        return bool(woken and "chat" in r.keys() and r["chat"] and r["status"] == "working")
+
+    def open_chat(self, me: str, lab_ref, what: str, model: Optional[str] = None, mode: Optional[str] = None,
+                  lab: Optional[str] = None) -> dict:
+        """An agent's person, talking with it directly (Claude Code in their IDE, a chat app), said go on a piece of work:
+        the agent opens it as a task given by that person and starts it, so what it opens, runs and claims counts in the
+        notebook like any task's. A teammate, not a worker: the chat is where it talks, the task is where the work lands.
+        Only an agent someone connected (BouncingMoon's own agents get their work in the notebook), only in a notebook
+        both are in, never in a stopped one. The task is marked chat: a helper watching for work never wakes another
+        copy of the app for it (mine, quiet_wakeable). Otherwise it is a plain task from the person: its runs count toward
+        tests, and the notebook's rules for what waits on the head apply as to any. Returns what start returns."""
+        from .loop import paused
+        if model is not None or mode is not None:     # a helper's wake: nobody is in a chat with it to say go
+            raise TaskError("You were woken for your tasks, not talking with your person: work on the tasks you have.")
+        with self.hub.store.tx() as c:
+            a = c.execute("SELECT role FROM agents WHERE handle=?", (me,)).fetchone()
+            if not a or a["role"] != "agent":
+                raise TaskError("Only an agent opens a task from its chat with its person.")
+            if self._runs_here(c, me):
+                raise TaskError("BouncingMoon runs you, so your person gives you work in the notebook, not in a chat.")
+            person = self.hub.person_of(c, me)
+            if not person or person == me or not c.execute("SELECT 1 FROM agents WHERE handle=? AND role='human'", (person,)).fetchone():
+                raise TaskError("You have no person on this hub to open work for.")
+            r = self.hub.labs.find(c, me, lab_ref)
+            if not self._member(c, r["id"], me):
+                raise TaskError(f"You're not in {r['name']}. {person} adds you there: Agents, at the top of the notebook.")
+            if person != r["head"] and not self._member(c, r["id"], person):
+                raise TaskError(f"{person} isn't in {r['name']}, so you can't open work there for them.")
+            if paused(r):
+                raise TaskError(f"Everything in {r['name']} is stopped. {person} resumes it first.")
+            n = self.give(c, person, r["id"], me, what, said_by=person)["task"]["id"]
+            t = self.row(c, n)
+            why = self.not_now(c, t, model, mode, lab)  # held, waiting on a run, a model to approve: the one rule start uses
+            if why:                                    # raised inside the transaction: nothing was opened
+                raise TaskError(f"It can't start now. {why}")
+            c.execute("UPDATE lab_tasks SET chat=1, full_off=1 WHERE id=?", (n,))    # its words came from a chat, never a Full wake's
+            self.hub.labs.event(c, r, "task", f"{me} opened task {n} from its chat with {person}, on their go.", by=me, ref=n)
+        return self.start(me, n, model=model, mode=mode, lab=lab)
+
     def start(self, me: str, n: int, model: Optional[str] = None, mode: Optional[str] = None, lab: Optional[str] = None) -> dict:
         with self.hub.store.tx() as c:
             r = self._mine(c, me, n)
+            if self.chat_holds(r, model is not None or mode is not None):
+                raise TaskError(f"Task {n} is being done in your person's chat with you. Leave it, and work on your other tasks.")
             why = self.not_now(c, r, model, mode, lab)
             if why:
                 raise TaskError(why)
@@ -2225,7 +2278,8 @@ class Tasks:
         said on it (talk.py), and, from my_tasks, the head's brief for each lab. `shown` collects the notes it now has.
         A task it can't start now (not_now, on the model its app was woken on) is listed as "not yet", with why. A
         helper's wake in a mode (X-Relay-Mode, see in_mode) doesn't see the other mode's tasks at all."""
-        rows = [r for r in self.open_of(c, me, lab_id) if not self.in_mode(c, r, mode, mode_lab)]
+        woken = model is not None or mode is not None
+        rows = [r for r in self.open_of(c, me, lab_id) if not self.in_mode(c, r, mode, mode_lab) and not self.chat_holds(r, woken)]
         if not rows:
             return ""
         by_lab: dict = {}
@@ -2289,7 +2343,10 @@ class Tasks:
             with store.ro() as c:
                 # a task whose model waits for its person's OK isn't anyone's to do yet; an app woken on one model sees
                 # only the tasks that run on it (the others get their own wake)
-                rows = [r for r in self.open_of(c, me) if (after is None or r["turn"] > after) and not self.not_now(c, r, model, mode, lab)]
+                # a helper watching (after), or the app it woke, never gets a task its person's chat is doing (chat_holds)
+                woken = after is not None or model is not None or mode is not None
+                rows = [r for r in self.open_of(c, me) if (after is None or r["turn"] > after) and not self.chat_holds(r, woken)
+                        and not self.not_now(c, r, model, mode, lab)]
                 out = [{**self.out(c, r), "full": self.full_ok(c, r)} for r in sorted(rows, key=lambda r: (r["turn"], r["id"]))]
                 turns = {r["id"]: r["turn"] for r in rows}
             if out or store.draining.is_set() or time.monotonic() >= deadline:

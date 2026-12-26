@@ -44,7 +44,15 @@ DOC_PART = 20_000              # characters of a file per read_file call
 
 INSTRUCTIONS = (
     "BouncingMoon is a research notebook: a person and their AI agents go from a question or a paper to experiments, "
-    "and the hub checks every result. Work is done as tasks in labs. Call `my_tasks` to see what is yours (when you are "
+    "and the hub checks every result. You are here in one of two ways. "
+    "(1) Your person is talking with you (in Claude Code, a chat app): be their teammate. Talk with them first: answer, "
+    "think it through together, say what you'd do next and why, and wait for their go before anything that changes the "
+    "notebook (a run, data brought in, work handed to others, moving the step). Reading the lab and searching is fine any "
+    "time. On their go, call `start_task` with `lab` and `what` (no task number): it opens that piece as a task from them, "
+    "so what you open, run and claim counts in the notebook. Do just that piece, finish it with `finish_task`, then tell "
+    "them in your chat what you found and propose the next step. One go, one piece. "
+    "(2) You were woken with nobody to talk to (\"You have new BouncingMoon lab tasks\"): work through your tasks. "
+    "Work is done as tasks in labs. Call `my_tasks` to see what is yours (when you are "
     "woken up, that is why). Do one: `start_task` gives you the ask and everything it needs, then call `finish_task` with "
     "the result; it tells you what's next or to stop. Read your lab with `lab`, and check what it already knows with "
     "`search_lab` before you research. Back every claim: open sources with `fetch_url` or `search_papers` inside your task "
@@ -72,6 +80,10 @@ from .experiments import RULES_DESCRIPTION    # a run's answer to each of the no
 from .papers import OUTSIDE_TOOLS, outside_refusal
 from .research import NAMES as RESEARCH_NAMES   # read_arxiv_source … search_data, fetch_model: one handler for all of them
 from .hosted import RESULT_WORDS, STUCK_WORDS   # how a result is written for the person (labs.WRITING, in short); when stuck
+# a task opened from a chat with the person (start_task with lab and what, tasks.open_chat): the chat is where it talks
+CHAT_TASK = ("You're doing this with them as their teammate. Do just this piece. If you find something that changes the "
+             "plan, or the next move would change the notebook in a way they didn't say go to, stop and ask them in your "
+             "chat first. When it's done, call finish_task with the result.")
 
 # Claude Code's permission prompt tool for a Full Claude Code wake (--permission-prompt-tool mcp__relay__permission,
 # code.claude.com/docs/en/cli-reference): listed only to such a wake, and answered by fetchok.py, never by the model.
@@ -208,10 +220,14 @@ TOOLS = [
         "name": "start_task",
         "title": "Start one of your tasks",
         "description": "Say you've started a task. The lab shows you as working, and you get everything you need: the ask, "
-                       "who gave it, the step and its rules, and for a check, the result you're checking with its files.",
+                       "who gave it, the step and its rules, and for a check, the result you're checking with its files. "
+                       "Talking with your person and they said go on a piece of work: pass `lab` and `what` instead of "
+                       "`task`, and it opens that piece as a task from them and starts it.",
         "inputSchema": {"type": "object", "properties": {
-            "task": {"type": "integer", "description": "The task number"}},
-            "required": ["task"], "additionalProperties": False},
+            "task": {"type": "integer", "description": "The task number"},
+            "lab": {"type": "string", "description": "With what, no task: the notebook (lab_… or its number) your person said go in"},
+            "what": {"type": "string", "description": "With lab, no task: the piece of work they said go on, in a sentence or two"}},
+            "additionalProperties": False},
     },
     {
         "name": "finish_task",
@@ -861,12 +877,21 @@ def mount(app, hub) -> None:
 
     def tool_start_task(me, args):
         from .tasks import TaskError
+        chat = args.get("task") in (None, "")
+        if chat and (args.get("lab") in (None, "") or not str(args.get("what") or "").strip()):
+            raise ToolError("task: the task number. (Or, on your person's go in your chat with them: lab and what.)")
+        if not chat and (args.get("lab") not in (None, "") or args.get("what") not in (None, "")):
+            raise ToolError("Give a task number, or lab and what to open a new one from your chat: not both.")
         try:
-            x = hub.tasks.start(me, int(args.get("task")), model=CTX.model, mode=CTX.mode, lab=CTX.lab)
+            x = (hub.tasks.open_chat(me, args.get("lab"), str(args.get("what")), model=CTX.model, mode=CTX.mode, lab=CTX.lab) if chat
+                 else hub.tasks.start(me, int(args.get("task")), model=CTX.model, mode=CTX.mode, lab=CTX.lab))
         except (TaskError, LabError, TypeError, ValueError) as e:
             raise ToolError(str(e) if not isinstance(e, (TypeError, ValueError)) else "task: the task number.")
         t = x["task"]
-        if x.get("from_person"):                     # the person's own words: theirs to mean, the agent's to read (tasks.PERSON_SAID)
+        if chat:
+            lines = [f"Task {t['id']} in lab {x['lab']['id']} ({x['lab']['name']}), opened from your chat with {t['giver']}, on "
+                     f"their go: {t['what']}\n{CHAT_TASK}"]
+        elif x.get("from_person"):                     # the person's own words: theirs to mean, the agent's to read (tasks.PERSON_SAID)
             from .tasks import PERSON_SAID
             lines = [f"Task {t['id']} in lab {x['lab']['id']} ({x['lab']['name']}). {t['giver']} wrote to you: “{t['what']}”\n{PERSON_SAID}"
                      + (f"\n{t['brief']}" if t.get("brief") else "")]
@@ -900,6 +925,17 @@ def mount(app, hub) -> None:
         return "\n".join(lines), x
 
     def tool_finish_task(me, args):
+        try:
+            with store.ro() as c:
+                opened = c.execute("SELECT giver FROM lab_tasks WHERE id=? AND owner=? AND chat=1", (int(args.get("task")), me)).fetchone()
+        except (TypeError, ValueError):
+            opened = None
+        said, x = finish_task(me, args)
+        if opened and isinstance(x, dict) and x.get("status") == "done":       # back to the chat it came from
+            said += f" Now tell {opened['giver']} in your chat what you found, propose the next step, and wait for their go."
+        return said, x
+
+    def finish_task(me, args):
         from .tasks import TaskError
         if args.get("wait_for") not in (None, ""):      # it needs a run that hasn't ended: it waits, nothing is finished (Tasks.park)
             extra = [k for k in ("result", "files", "attach", "then", "claims", "verdict", "finding", "lesson", "raises", "dead_end", "ask", "options")
