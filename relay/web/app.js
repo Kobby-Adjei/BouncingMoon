@@ -4646,7 +4646,7 @@ function narrated(c, el, side) {
     const going_ = c.status === "working" && !openAsks(c).length ? h("p", { class: "outcome s-work talkwork" }, sayMark("work"),
       h("span", { text: `${nm(c.by)} is working on it${c.doing ? `: ${c.doing}` : ""}` }))
       : c.status === "waiting" ? h("p", { class: "outcome talkwork dim", text: holds(c) ? "Waits for your OK to start" : `Waiting for ${nm(c.by)} to pick it up` }) : null;
-    body.append(sayBlock(turn, side), talkReply(c), ...thread, going_, ...lift); leadTools(body, reply, work.length ? workToggle(key, open, "w-" + c.id) : null);
+    body.append(...[sayBlock(turn, side), talkReply(c), ...thread, going_, ...lift].filter(Boolean)); leadTools(body, reply, work.length ? workToggle(key, open, "w-" + c.id) : null);
     if (open && work.length) body.append(h("div", { class: "workbody", id: "w-" + c.id }, ...work));
     for (const k of keep) if (k.matches(".confirm")) body.append(k);
     return el;

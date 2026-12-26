@@ -128,6 +128,9 @@ def test_a_reply_to_your_message_reads_in_place_with_its_yes(served):
         assert part in text, part
     assert pg.locator(cell + " .talkreply .talktext > p").count() == 4
     assert pg.locator(cell + " .talkreply button.more").count() == 0
+    # no stray words: a line a turn doesn't have (working, its reply before one came) is left out, never written "null"
+    words = pg.eval_on_selector_all(".cell.turn", "els => els.map((e) => e.innerText)")
+    assert words and not any("null" in w for w in words), words
     # its offer is answered here, in one tap: Yes / Not yet, not a pointer to Needs you
     assert pg.text_content(f'[data-k="close-yes-t{s["hey"]}"]') == "Yes"
     assert pg.is_visible(f'[data-k="close-no-t{s["hey"]}"]')
