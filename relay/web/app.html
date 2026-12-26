@@ -1338,6 +1338,9 @@ p.bbody.dim { border-left-color: var(--line); font-size: 15px; }
 .tmsg.mine { border-left: 3px solid var(--ink); }
 :root[data-theme="dark"] .spectro { filter: invert(1) hue-rotate(180deg); background: #FFFFFF; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .spectro { filter: invert(1) hue-rotate(180deg); } }
+.tmsg.ag:not(.open) { border-left: 3px solid var(--al); }     /* an agent's entry: its line in its own colour; yours stays the ink */
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .tmsg.ag:not(.open) { border-left-color: var(--ad); } }
+:root[data-theme="dark"] .tmsg.ag:not(.open) { border-left-color: var(--ad); }
 .tmsg.ask.open { border-left-color: var(--blue); }
 .thead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
 .thead b { font-weight: 600; }
