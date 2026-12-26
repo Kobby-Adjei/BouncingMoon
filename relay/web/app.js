@@ -7554,13 +7554,14 @@ function replyPlan(c, to, text) {
   return ["Send back", `It goes back to ${w} with your note, and its result opens again.`];
 }
 // who wrote a thread entry, told apart at a glance: an agent's name and line in its own colour with its face, yours in the ink
-const tby = (hd, name, rest) => h("b", null, isAgent(hd) ? agentRef(hd, name, true) : name, rest || "");
-const tline = (hd) => { if (!isAgent(hd)) return {}; const k = colorOf(hd); return { style: `--al:${inkFor(k, "light")};--ad:${inkFor(k, "dark")}` }; };
+const tagent = (hd) => !!hd && hd !== "relay" && !!((NB && NB.people[hd]) || AGENTS[hd]) && !who(hd).person;     // members and agents that have left
+const tby = (hd, name, rest) => h("b", null, tagent(hd) ? agentRef(hd, name, true) : name, rest || "");
+const tline = (hd) => { if (!tagent(hd)) return {}; const k = colorOf(hd); return { style: `--al:${inkFor(k, "light")};--ad:${inkFor(k, "dark")}` }; };
 function threadItem(c, x, can) {
   const t = h("span", { class: "dim", text: `${hhmm(x.at)}${new Date(x.at * 1000).toDateString() === new Date().toDateString() ? "" : ", " + day(x.at)}` });
   if (x.kind === "ask") {
     const mine = can && x.open && asksLive(c);
-    return h("li", { class: "tmsg ask" + (x.open ? " open" : "") + (isAgent(x.by) ? " ag" : ""), ...tline(x.by) },
+    return h("li", { class: "tmsg ask" + (x.open ? " open" : "") + (tagent(x.by) ? " ag" : ""), ...tline(x.by) },
       h("div", { class: "thead" }, tby(x.by, nm(x.by), ` asks ${x.to === ME.handle ? "you" : nm(x.to)}`), t,
         x.open && x.settled ? h("span", { class: "dim", text: "nothing to press now" })
           : x.open ? h("span", { class: x.to === ME.handle ? "need" : "dim", text: x.went_ahead ? "went ahead without the answer" : "waits for the answer" })
@@ -7573,12 +7574,12 @@ function threadItem(c, x, can) {
           onclick: press(async () => { const lab = LAB; await api("POST", `/tasks/${c.task}/reply`, { text: "Approve", ask: x.id }); await setAutopilot(lab, true); return "Approved, autopilot on"; }) }, AUTO_WORDS) : null,
         x.proposal ? null : h("span", { class: "dim", text: "or answer in your own words below" })) : null);
   }
-  if (x.kind === "result") return h("li", { class: "tmsg" + (isAgent(x.by) ? " ag" : who(x.by).you ? " mine" : ""), "data-k": "answer-" + x.id, ...tline(x.by) },
+  if (x.kind === "result") return h("li", { class: "tmsg" + (tagent(x.by) ? " ag" : who(x.by).you ? " mine" : ""), "data-k": "answer-" + x.id, ...tline(x.by) },
     h("div", { class: "thead" }, tby(x.by, nmYou(x.by), " answered"), t), h("div", { class: "ttext" }, ...foldProse(x.text, "ans-" + x.id)));
   const auto = x.by === "relay" && /autopilot/i.test(`${x.effect || ""} ${x.text || ""}`);
   const head = auto ? h("b", { text: "Autopilot answered" }) : x.by === "relay" ? h("b", { text: x.kind === "answer" ? "The hub answered" : "The hub" })
     : tby(x.by, nmYou(x.by), x.kind === "answer" ? " answered" : "");
-  return h("li", { class: "tmsg" + (who(x.by).you ? " mine" : isAgent(x.by) ? " ag" : ""), ...tline(x.by) },
+  return h("li", { class: "tmsg" + (who(x.by).you ? " mine" : tagent(x.by) ? " ag" : ""), ...tline(x.by) },
     h("div", { class: "thead" }, head, t,
       h("span", { class: "tmeta", text: x.kind === "quick" ? "" : [fileEffect(x.effect) ? null : x.effect, x.seen ? `read ${hhmm(x.seen)}` : ["waiting", "working"].includes(c.status) ? "not read yet" : null].filter(Boolean).join(" · ") })),     // quick: the agent's own line (relay/quick.py), nothing for it to read
     h("p", { class: "ttext" }, ...tidy(fileEffect(x.effect) ? fileNoteWords(x.text) : x.text)));
