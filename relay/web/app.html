@@ -1237,6 +1237,7 @@ time.since { font-size: 13.5px; color: var(--ink3); white-space: nowrap; font-va
 .say.handed > .outcome > .av { margin: 1px 2px 0 0; }
 .outcome.talkreply { display: flex; align-items: flex-start; gap: 8px; padding-left: 12px; max-width: none; }     /* a reply in a conversation: its face, then all of it */
 .outcome.talkreply > .av { margin-top: 3px; flex: none; }
+.outcome.talkreply > .av:not(.me) { color: var(--ink2); }     /* a done face, as on every other line: the letter a step back, the --ink2 ring */
 .cell.said.turn > .cbody > .topts.askclose { margin-left: 40px; padding: 0; border-left: 0; }     /* its Yes sits under the question it answers */
 .cell.said.turn > .cbody > .topts.askclose .tbtns { margin-left: 0; }
 .cell.said.turn > .cbody > .talk { margin-left: 40px; }

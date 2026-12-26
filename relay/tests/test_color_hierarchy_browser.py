@@ -113,7 +113,7 @@ def test_faces_and_the_one_blue_press_keep_their_colours(served, theme):
     busy = probe(working + " > .outcome > .av.busy")
     assert busy["shadow"] == "none", busy
     # a done face: the letter a step back, the ring the --ink2 line (a graphic at 3:1 or more)
-    face = probe(done + " > .outcome > .av:not(.me)")
+    face = probe(f"#c-t{s['done']} .talkreply > .av:not(.me)")          # your message's answer: its reply leads with the face
     assert face["color"] == face["ink2"] and face["ink2"] in face["shadow"] and "1.5px" in face["shadow"], face
     # the Waits on you line shows its blue press (the Needs you row out of sight), so Send is quiet while the box is empty
     pg.evaluate("scrollTo(0, document.documentElement.scrollHeight)")
