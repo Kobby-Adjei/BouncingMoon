@@ -2505,7 +2505,7 @@ function tocPanel() {
       put(c, anchor(c.id, "l1", c.title || r.label, live ? tmark("work", "running") : c.status === "proposed" ? (mine.has(c.id) ? tmark("need", "waits for your OK") : tmark("wait", "waits for an OK"))
         : r.state === "ok" ? tmark("ok", "ran") : r.state === "fail" ? tmark("fail") : tmark("wait"))); }      // its number is on its cell, with its word
     else if (c.kind === "task" && c.status === "done") put(c, anchor(c.id, "l1", short(bareLine(c.result) || c.what, 96), tmark("ok")));
-    else if (c.kind === "task" && c.status === "stuck") put(c, anchor(c.id, "l1", short(c.what, 96), c.on_run ? tmark("wait", "waits on its run") : c.narration && c.narration.state === "paused" ? ["‖", "paused"] : c.narration && c.narration.state === "need" ? tmark("need") : tmark("fail", "stuck")));
+    else if (c.kind === "task" && c.status === "stuck") put(c, anchor(c.id, "l1", short(c.what, 96), c.on_run ? tmark("wait", "waits on its run") : c.narration && c.narration.state === "paused" ? ["Paused", "paused"] : c.narration && c.narration.state === "need" ? tmark("need") : tmark("fail", "stuck")));
     else if (c.kind === "task" && c.status === "working") { going = going || (c.step || 0) === lab.step; put(c, anchor(c.id, "l1", short(c.what, 96), tmark("work"))); }
     else if (c.kind === "task" && c.status === "waiting") put(c, anchor(c.id, "l1", short(c.what, 96), holds(c) && c.hold !== "stopped" && isHead() ? tmark("need", "waits for your OK") : tmark("wait")));
     else if (c.kind === "night") put(c, anchor(c.id, "l1", c.status === "running" ? "Overnight, running" : `Overnight report, ${day(c.started)}`, c.status === "running" ? tmark("work", "running") : null));
@@ -5627,13 +5627,13 @@ function experimentCell(c, n) {
       : h("span", { class: c.network || hfRun(c) ? "warn" : "", text: c.network ? "needs the internet" : c.models ? "reaches only the hub" : hfRun(c) ? hfRun(c) : "no internet" }), lamRun(c) ? lamAsk(c) : c.gpu ? h("span", { text: "needs a GPU" }) : null,
     mine && c.off_goal ? h("button", { class: "btn small primary", type: "button", "data-k": "approve-" + c.id, onclick: review }, "Review") : null,
     mine && !c.off_goal ? h("button", { class: "btn small primary", type: "button", "data-k": "approve-" + c.id, onclick: press(async () => { const x = await api("POST", `/experiments/${enc(c.id)}/approve`, {}); return x.said || "Approved"; }) }, approveWords(c, "Approve and run")) : null,
-    mine && isHead() && taken().length && !c.off_goal ? h("button", { class: "link", type: "button", "data-k": "approve-on-" + c.id, "aria-haspopup": "menu", "aria-expanded": "false",
+    mine && isHead() && taken().length && !c.off_goal ? h("button", { class: "link quiet", type: "button", "data-k": "approve-on-" + c.id, "aria-haspopup": "menu", "aria-expanded": "false",
       title: "Approve it, and run it on compute someone in this notebook offered (their account pays)",
       onclick: (e) => menu(e.currentTarget, [{ head: "Approve and run on" }, ...taken().map((o) => ({ label: o.name, about: `${nm(o.by)}'s account`,
         run: press(async () => { await api("POST", `/experiments/${enc(c.id)}/approve`, { runner: o.machine }); return `Approved: it runs on ${o.name}`; }) }))]) }, "Run it elsewhere") : null,
-    mine && autoOffer() && !c.off_goal ? h("button", { class: "link", type: "button", "data-k": "approve-auto-" + c.id, title: "Approve this run, and let agents start the runs they propose from now on, inside the caps",
+    mine && autoOffer() && !c.off_goal ? h("button", { class: "link quiet", type: "button", "data-k": "approve-auto-" + c.id, title: "Approve this run, and let agents start the runs they propose from now on, inside the caps",
       onclick: approveAuto(LAB, c.id) }, AUTO_WORDS) : null,
-    mine ? h("button", { class: "link", type: "button", "data-k": "decline-" + c.id, onclick: press(() => api("POST", `/experiments/${enc(c.id)}/decline`)) }, "Decline") : null) : null;
+    mine ? h("button", { class: "link quiet", type: "button", "data-k": "decline-" + c.id, onclick: press(() => api("POST", `/experiments/${enc(c.id)}/decline`)) }, "Decline") : null) : null;
   // a run that calls AI models: before the OK, whose keys and how much; after, what its calls cost
   const ids = c.model_ids && c.model_ids.length ? c.model_ids : null;
   const keys = c.models && c.models.length ? h("div", { class: "checks", "data-lift": waiting ? "" : null }, h("span", { class: waiting ? "warn" : "", "data-k": "run-models-" + c.id,
@@ -5642,8 +5642,8 @@ function experimentCell(c, n) {
 ) : null;
   const o = splitRun(c.log), ended = !waiting && !going, first = ended && o.res.length, lam = waiting ? null : lamLines(c, going);
   const draftFor = NB.cells.find((d) => d.kind === "draft" && d.run && d.run.id === c.id);
-  const lockNote = draftFor && waiting ? h("div", { class: "checks", "data-lift": "" }, h("span", { class: "need", text: "It tests no idea yet: lock the drafted test and it runs with it, so its numbers count." }),
-    h("button", { class: "link", type: "button", "data-k": "goto-draft-" + c.id, onclick: () => jump(draftFor.id) }, "See the drafted test")) : null;
+  const lockNote = draftFor && waiting ? h("div", { class: "checks", "data-lift": "" }, h("span", { class: "lnote", text: "It tests no idea yet: lock the drafted test and it runs with it, so its numbers count." }),
+    h("button", { class: "link quiet", type: "button", "data-k": "goto-draft-" + c.id, onclick: () => jump(draftFor.id) }, "See the drafted test")) : null;
   const offMark = narrates(c) ? null : offGoalMark(c);     // a narrated cell says it on its first line (sayBlock)
   if (["done", "failed", "timed_out", "stopped"].includes(c.status)) {      // ended: its result, the code and printout a press away
     const failed = c.status === "failed" || (c.status === "done" && c.exit_code != null && c.exit_code !== 0);
