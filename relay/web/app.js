@@ -4631,6 +4631,26 @@ function narrated(c, el, side) {
   for (const k of rest) k.remove();
   const tools = body.querySelector(":scope > .ctools"); if (tools) tools.classList.remove("byside");
   el.classList.add("said", side ? "by-other" : "by-lead", "s-" + c.narration.state);
+  // your own message and its reply: a turn of the talk, read in place. One whose decision is a Needs-you row (runs to
+  // start, work to hand on, options to pick, a model to approve) shows its reply whole and points to that row, so its
+  // buttons are in one place only
+  if (talkTurn(c)) {
+    const turn = { ...c, narration: { ...c.narration, outcome: "", state: "plain", next: null } }, held = ui.held && ui.held.get(c.id);
+    el.classList.add("turn");
+    // what was said since its first reply (your Yes, a question with its buttons, its next answer) follows it in order
+    const thread = replies(c).length && !held ? rest.filter((k) => k.classList.contains("talk")) : [], work = rest.filter((k) => !thread.includes(k) && !k.matches("[data-answer]"));
+    const q = held && openAsks(c).filter((x) => x.to === ME.handle).slice(-1)[0];     // its question, in words; its buttons are up there
+    if (held) lift.splice(0, lift.length, h("p", { class: "talkheld" }, sayMark("need"),
+      h("span", null, q ? `${nm(c.by)} asks you: “${q.text}” · ` : "", h("button", { class: "link", type: "button", "data-k": "held-" + c.id, onclick: () => toBar(c.id) }, held))));
+    const reply = mayReply(c) && !replyingTo(c) ? h("button", { class: "ct", type: "button", "data-k": "reply-" + c.id, title: "Reply", "aria-label": "Reply", onclick: () => openReply(c, null) }, IC.reply()) : null;
+    const going_ = c.status === "working" && !openAsks(c).length ? h("p", { class: "outcome s-work talkwork" }, sayMark("work"),
+      h("span", { text: `${nm(c.by)} is working on it${c.doing ? `: ${c.doing}` : ""}` }))
+      : c.status === "waiting" ? h("p", { class: "outcome talkwork dim", text: holds(c) ? "Waits for your OK to start" : `Waiting for ${nm(c.by)} to pick it up` }) : null;
+    body.append(sayBlock(turn, side), talkReply(c), ...thread, going_, ...lift); leadTools(body, reply, work.length ? workToggle(key, open, "w-" + c.id) : null);
+    if (open && work.length) body.append(h("div", { class: "workbody", id: "w-" + c.id }, ...work));
+    for (const k of keep) if (k.matches(".confirm")) body.append(k);
+    return el;
+  }
   const held = ui.held && ui.held.get(c.id);
   if (held) {                                   // its controls are in the Needs you bar: here, one line that points up to them
     body.append(sayBlock(c, side, held), ...answeredLines(c)); leadTools(body, rest.length ? workToggle(key, open, "w-" + c.id) : null);
@@ -4645,6 +4665,22 @@ function narrated(c, el, side) {
   if (open && rest.length) body.append(h("div", { class: "workbody", id: "w-" + c.id }, ...rest));
   for (const k of keep) if (k.matches(".confirm")) body.append(k);
   return el;
+}
+// What you wrote in the box and the agent's answer read like talk in an editor: your words, then its whole
+// reply under its face, then Yes / Not yet when it ended offering to do something. Nothing to open, nothing to chase to
+// Needs you: the offer is the end of its reply, and typing "go" in the box answers it too (notebook.py marks c.talk).
+const TALK_WHOLE = 1500;                        // longer folds after its first lines, with "more": a talking reply fits whole, an old report doesn't take the page
+// an offer at the end of a talking reply that only asks to go on ("Want me to read the results?"): Yes on the turn answers
+// it. One that would start runs, hand work on or pick between options is a decision, and stays a Needs-you row
+const plainOffer = (c) => { const a = c && c.closing_ask; return !!(a && talkTurn(c) && !a.run && !(a.handoffs || []).length && !(a.choices || []).length); };
+// a turn once it answered (or asks you something first: its question is a Needs-you row, worded on the turn); a stuck, stopped or dropped one keeps its card and its way out
+const talkTurn = (c) => !!(c && c.talk && c.kind === "task" && !["stuck", "stopped", "dropped"].includes(c.status)
+  && (pastAnswers(c).length || (c.status === "done" && String(c.result || "").trim()) || (ME && openAsks(c).some((q) => q.to === ME.handle))));
+function talkReply(c) {
+  const t = String(firstAnswer(c) || "").trim();     // its first answer; what came after it is the thread under it
+  if (!t || (!pastAnswers(c).length && c.status !== "done")) return null;
+  return h("div", { class: "outcome talkreply", "data-k": "talkreply-" + c.id }, avatar(c.by, "sm"), h("span", { class: "vh", text: nm(c.by) + ": " }),
+    h("div", { class: "outp talktext" }, ...(t.length > TALK_WHOLE ? foldProse(t, "talk-" + c.id) : prose(t))));
 }
 // a batch of files checked in one go (inspect_data on forty clips) is one step: one line, the checks under Show work
 function dcGroups() {
@@ -4853,6 +4889,8 @@ function helpersBlock(c) {
   return h("div", { class: "helpers", "data-lift": "", "data-k": "helpers-" + c.id }, h("div", { class: "hrows" }, ...rows),
     h("p", { class: "hsum", text: `${c.helpers.length} helper${c.helpers.length === 1 ? "" : "s"} · ${finished} done${limits}. Only ${nm(c.by)} gathers and signs off.` }));
 }
+// its answer under the ask, marked so a talk turn, which shows it whole above, leaves it out of Show work
+const answerOut = (c) => { const o = proseOut(firstAnswer(c), c.id); if (o) o.dataset.answer = ""; return o; };
 function taskCell(c, n) {
   const x = c.idea && idea(c.idea), p = NB.people[c.by];
   const open = c.status === "waiting" || c.status === "working";
@@ -4877,7 +4915,7 @@ function taskCell(c, n) {
     c.status === "working" && c.progress && !c.asking ? h("pre", { class: "out wrap dim", text: c.progress }) : null,
     waits ? h("div", { class: "live", text: waits }) : null,
     modelLine(c), subagentsLine(c),
-    c.status === "stuck" ? h("div", { class: "outp" }, h("p", null, h("b", { class: "no", text: "Stuck. " }), ...tidy(c.result || ""))) : c.status === "stopped" ? h("p", { class: "outcome s-stopped" }, sayMark("stopped"), h("span", { text: stoppedWords(c) })) : proseOut(firstAnswer(c), c.id),
+    c.status === "stuck" ? h("div", { class: "outp" }, h("p", null, h("b", { class: "no", text: "Stuck. " }), ...tidy(c.result || ""))) : c.status === "stopped" ? h("p", { class: "outcome s-stopped" }, sayMark("stopped"), h("span", { text: stoppedWords(c) })) : answerOut(c),
     c.helpers ? helpersBlock(c) : null,
     c.results_in && !(c.shows || []).some((x) => x.open) ? [resultsIn(c), ...planFold(c)] : showBlocks(c), closingAsk(c), signedLine(c),
     taskFix(c), holds(c) ? holdActs(c) : null,
@@ -4949,7 +4987,7 @@ function closingAsk(c) {
   }
   return h("div", { class: "topts askclose", "aria-label": short(a.text, 160), "data-lift": "" },
     h("span", { class: "tbtns" },
-      h("button", { class: "btn small primary", type: "button", "data-k": "close-yes-" + c.id, onclick: here(lab, press(async () => { const x = await api("POST", `/tasks/${task}/reply`, approveBody(a)); return { text: x.said || "Approved", whole: true }; })) }, "Approve"),
+      h("button", { class: "btn small primary", type: "button", "data-k": "close-yes-" + c.id, onclick: here(lab, press(async () => { const x = await api("POST", `/tasks/${task}/reply`, approveBody(a)); return { text: x.said || "Approved", whole: true }; })) }, talkTurn(c) ? "Yes" : "Approve"),
       h("button", { class: "btn small", type: "button", "data-k": "close-no-" + c.id, onclick: () => markNotYet(lab, task) }, "Not yet")));
 }
 // a task given to you: say what you found, here (the same finish an agent's tools use)
@@ -8934,6 +8972,8 @@ function liveRetry(c) {
   const w = stuckWays(c, card, keyProbOf(c));
   return [w.one, w.two].find((a) => a && a.label === "Try again" && a.run) || null;
 }
+// the lead's update is read as plain lines above the box: its Markdown marks (**bold**, `code`, # headings) never show as signs
+const unmark = (t) => String(t || "").replace(/`([^`]+)`/g, "$1").replace(/(^|[^\w*])\*\*(?=\S)(.+?)(?<=\S)\*\*(?![\w*])/gm, "$1$2").replace(/^\s*#{1,6}\s+/gm, "");
 const liveSaid = new Map();                    // what each line said last: a line whose words change fades in
 const BRIEF_LABELS = ["Where we are", "Who did what", "What happens next"];
 function briefLines(say) {
@@ -8951,7 +8991,7 @@ function liveLines(box) {
   if ([...box.querySelectorAll("[data-dock-need]")].some((b) => ui.sending.has(b.dataset.k))) return;   // its answer is on its way: the button you pressed stays, pressed
   const pick = ui.pick, x = pick && pick.needs[0], c0 = x && x.at ? NB.cells.find((k) => k.id === x.at) : null;
   const rows = [], goal = goalSay(x);
-  const w = NB.where && NB.where.say ? NB.where : null;
+  const w = NB.where && NB.where.say ? { ...NB.where, say: unmark(NB.where.say) } : null;
   // the whole of what you're asked: two lines, then "more" (Dec 19: "claudebob asks yo…" was all you could read before Approve)
   const words = !x ? null : x.k === "approve" && c0 && x.asks ? `${short(plainRefs(x.full), 900)}` : x.k === "approve" && c0 ? `Waiting for ${x.main ? "your" : "an"} OK on “${short(c0.title, 160)}”` : x.k === "stuck" && c0 ? plainRefs(stuckSay(c0)) : short(plainRefs(x.full || x.why), 900);
   // no update from the lead: the line says what you're deciding ("… asks you to choose: A or b."), not only "waiting on you"
@@ -9393,7 +9433,7 @@ function nextSteps() {
   // stopped everything: nothing to Go yet, the header's Resume comes first (each task then waits here for its Go)
   if (!NB.lab.paused) for (const c of NB.cells.filter(holds)) out.push(holdItem(c, id, can));
   // an agent's result that ends asking to go ahead: its one obvious action, Approve, here as on its cell
-  for (const c of NB.cells) if (c.kind === "task" && liveClose(c) && closingAsk(c) && !notYet().has(`${LAB}:${c.task}`)) {
+  for (const c of NB.cells) if (c.kind === "task" && !plainOffer(c) && liveClose(c) && closingAsk(c) && !notYet().has(`${LAB}:${c.task}`)) {
     const task = c.task, cid = c.id, picks = c.closing_ask.choices || [];
     if (picks.length) {                                  // a choice: the agent's first option leads, the others beside it
       const pick = (o) => here(id, press(async () => { const x = await api("POST", `/tasks/${task}/reply`, choiceBody(o)); return x.said || `Sent: ${o.label}`; }));

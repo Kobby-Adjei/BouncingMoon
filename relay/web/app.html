@@ -1235,6 +1235,16 @@ time.since { font-size: 13.5px; color: var(--ink3); white-space: nowrap; font-va
 /* a task someone gave: their face leads their words, and the agent's face leads its answer, in the space the words were indented by */
 .say.handed > .outcome { display: flex; align-items: flex-start; gap: 6px; padding-left: 0; }
 .say.handed > .outcome > .av { margin: 1px 2px 0 0; }
+.outcome.talkreply { display: flex; align-items: flex-start; gap: 8px; padding-left: 12px; max-width: none; }     /* a reply in a conversation: its face, then all of it */
+.outcome.talkreply > .av { margin-top: 3px; flex: none; }
+.outcome.talkreply > .av:not(.me) { color: var(--ink2); }     /* a done face, as on every other line: the letter a step back, the --ink2 ring */
+.cell.said.turn > .cbody > .topts.askclose { margin-left: 40px; padding: 0; border-left: 0; }     /* its Yes sits under the question it answers */
+.cell.said.turn > .cbody > .topts.askclose .tbtns { margin-left: 0; }
+.cell.said.turn > .cbody > .talk { margin-left: 40px; }
+.outcome.talkwork { display: flex; align-items: center; gap: 6px; padding-left: 40px; font: 400 15px/1.5 var(--sans); }     /* working or waiting: one look */
+.outcome.talkwork.dim { color: var(--ink2); }
+.cell.said.turn > .cbody > .talkheld { display: flex; align-items: flex-start; gap: 6px; margin: 4px 0 0 40px; font-size: 15px; }
+.talktext { padding: 0; font: 400 16px/1.6 var(--sans); color: var(--ink); min-width: 0; max-width: 110ch; overflow-wrap: anywhere; }     /* a long link wraps: the page never scrolls sideways */
 .say.handed > .outcome > .sayby { font: 500 13.5px/1.45 var(--sans); color: var(--ink2); margin-top: 2px; }
 .outcome .sword { font-weight: 600; white-space: nowrap; }
 .outcome.s-need .sword { color: var(--blue); } .outcome.s-fail .sword { color: var(--red); } .outcome.s-paused .sword { color: var(--amber); }

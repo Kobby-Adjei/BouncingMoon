@@ -846,7 +846,7 @@ def test_rigor_shows_data_checks_files_and_a_closing_ask_as_buttons():
     assert 'dir(g, data.filter((f) => !reportIds.has(f.id) && group(f) === g).map(fileItem));' in files
     assert 'open ? "Close" : audio ? "Play" : "Preview"' in js and "f.friendly || f.name" in js
     assert 'text: "tests no idea yet · Lock one to count it"' in js and "resultsBox(o.res, c.id)" in js and "headLine(o.head, c.id)" in js
-    assert '}, "Approve"),' in js and '"Not yet")' in js and "closingAsk(c)" in js
+    assert '}, talkTurn(c) ? "Yes" : "Approve"),' in js and '"Not yet")' in js and "closingAsk(c)" in js
     assert '["rerouted", "go", "approved", "kept"].includes(r.did)' in js and 'done(send, whole ? r.said : `Sent to ${nm(w.c.by)}`, whole)' in js
     assert '"Lock the idea and run" : "Lock the idea for this run"' in js and '"Check the data"' in js and '"How to restart it"' in js
     assert '"up to date" : "update waiting"' in js and "On its plan's default model" not in js

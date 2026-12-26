@@ -61,16 +61,23 @@ CONVERSATION_CHARS = 600      # of each side of one exchange
 def said_by_person(c, r) -> bool:
     """A task that is a person's own words to the agent: a plain ask from a person, not a step's coordination, a check, a
     run's follow-up or the test of an idea (those are work by their nature)."""
+    if not plain_ask(r):
+        return False
+    g = c.execute("SELECT role FROM agents WHERE handle=?", (r["giver"],)).fetchone()
+    return bool(g and g["role"] == "human")
+
+
+def plain_ask(r) -> bool:
+    """said_by_person without its giver: a plain ask, not a step's coordination, a check, a run's follow-up, the test of
+    an idea, a task opened from a chat, or a go-ahead the hub turned into its order. The notebook read pairs it with the
+    giver it already knows to be a person, so its cells need no query each."""
     k = r.keys()
     if r["kind"] != "work" or r["checks"] or ("purpose" in k and r["purpose"]) or ("run" in k and r["run"]) or ("hypothesis" in k and r["hypothesis"]):
         return False
     if "chat" in k and r["chat"]:                    # opened from its chat with the person, on their go: already a yes (open_chat)
         return False
     from .talk import SUBMIT
-    if (r["what"] or "").startswith(SUBMIT[:60]):    # a go-ahead the hub turned into its order (talk._reroute): already a yes
-        return False
-    g = c.execute("SELECT role FROM agents WHERE handle=?", (r["giver"],)).fetchone()
-    return bool(g and g["role"] == "human")
+    return not (r["what"] or "").startswith(SUBMIT[:60])    # a go-ahead the hub turned into its order (talk._reroute): already a yes
 OPEN_MAX = 40                 # open tasks in one lab
 QUIET_AFTER = 1200            # seconds a task can say "working" without a sign of life before it "went quiet"
 FIX_ROUNDS = 2                # a failed check's fix, then its check failing again: this many rounds, then the person decides
