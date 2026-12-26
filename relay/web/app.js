@@ -4664,7 +4664,7 @@ function narrated(c, el, side) {
 // What you wrote in the box and the agent's answer read like a conversation in an editor: your words, then its whole
 // reply under its face, then Yes / Not yet when it ended offering to do something. Nothing to open, nothing to chase to
 // Needs you: the offer is the end of its reply, and typing "go" in the box answers it too (notebook.py marks c.talk).
-const TALK_WHOLE = 4000;                        // a reply longer than this folds after its first lines, with "more"
+const TALK_WHOLE = 1500;                        // longer folds after its first lines, with "more": a talking reply fits whole, an old report doesn't take the page
 // a turn once it answered (or asks you something first); a stuck, stopped or dropped one keeps its card and its way out
 const talkTurn = (c) => !!(c && c.talk && c.kind === "task" && !["stuck", "stopped", "dropped"].includes(c.status)
   && (pastAnswers(c).length || (c.status === "done" && String(c.result || "").trim()) || (ME && openAsks(c).some((q) => q.to === ME.handle))));

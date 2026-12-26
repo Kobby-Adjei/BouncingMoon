@@ -58,7 +58,11 @@ def scenario(c):
     mcp(c, bob, "finish_task", {"task": yes, "result": "The 60-clip table first. Want me to read it?"})
     assert c.post(f"/tasks/{yes}/reply", headers=H(kob), json={"text": "Approve"}).status_code == 200
     mcp(c, bob, "start_task", {"task": yes})
-    return {"kob": kob, "lab": lab, "hey": hey, "handed": handed, "asked": asked, "yes": yes}
+    # an old report-style answer to your message: it folds after its first lines
+    report = c.post(f"/labs/{lab}/tasks", headers=H(kob), json={"to": "claudebob", "what": "summarize the run"}).json()["task"]["id"]
+    mcp(c, bob, "start_task", {"task": report})
+    mcp(c, bob, "finish_task", {"task": report, "result": "\n\n".join(f"Point {i}: " + "the clips were shifted and asked again. " * 6 for i in range(8))})
+    return {"kob": kob, "lab": lab, "hey": hey, "handed": handed, "asked": asked, "yes": yes, "report": report}
 
 
 @pytest.fixture(scope="module")
@@ -111,12 +115,15 @@ def test_a_reply_to_your_message_reads_in_place_with_its_yes(served):
                  "Want me to go through the 60-clip results and draft that plan for your sign-off?"):
         assert part in text, part
     assert pg.locator(cell + " .talkreply .talktext > p").count() == 4
-    assert pg.locator(cell + " .talkreply .rmore").count() == 0
+    assert pg.locator(cell + " .talkreply button.more").count() == 0
     # its offer is answered here, in one tap: Yes / Not yet, not a pointer to Needs you
     assert pg.text_content(f'[data-k="close-yes-t{s["hey"]}"]') == "Yes"
     assert pg.is_visible(f'[data-k="close-no-t{s["hey"]}"]')
     body = pg.text_content(cell)
     assert "In Needs you" not in body and "proposes:" not in body
+    # a long report folds after its first lines, with "more"
+    rep = f"#c-t{s['report']} .talkreply"
+    assert pg.locator(rep + " button.more").count() == 1 and "Point 7" not in pg.text_content(rep)
     # Show work holds the work, not the reply a second time
     tog = pg.locator(f'[data-k="work-t{s["hey"]}"]')
     if tog.count():
