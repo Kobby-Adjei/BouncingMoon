@@ -1693,6 +1693,20 @@ button.lvgo:hover { background: var(--hover); color: var(--ink); }
 .lv.lvagent { padding-left: 32px; }
 @media (max-width: 760px) { .asklive > .lv:not([hidden]) ~ .lv:not([hidden]) ~ .lv { display: none; } .asklive { padding: 0 2px; } .asklive .btn { white-space: normal; text-align: left; } }
 .askrow { display: flex; align-items: center; gap: 8px; }
+/* files going with the message: a plain line over the box, each its type, name and size with a press to take it off */
+.askclip { flex: none; display: inline-grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--ink2); cursor: pointer; }
+.askclip:hover { background: var(--hover); color: var(--ink); }
+.askclip svg.i { width: 16px; height: 16px; }
+@media (pointer: coarse) { .askclip, .askfilex { width: 44px; height: 44px; } }
+.askfiles { display: flex; flex-wrap: wrap; gap: 4px 18px; padding: 2px 0 6px 50px; font-size: 13.5px; }
+.askfiles[hidden] { display: none; }
+.askfile .fico { flex: none; display: inline-flex; color: var(--ink2); }
+.askfile { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; color: var(--ink); }
+.askfile .fname-s { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 36ch; }
+.askfilex { display: inline-grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--ink2); cursor: pointer; }
+.askfilex:hover { background: var(--hover); color: var(--ink); }
+.askfilex svg.i { width: 12px; height: 12px; }
+.askbar.dropping .askform { outline: 2px dashed var(--line); outline-offset: 4px; }
 .askwho-wrap { display: inline-flex; flex: none; }
 .askwho-wrap:empty { display: none; }
 .askwho { display: inline-flex; align-items: center; justify-content: center; flex: none; padding: 4px; border: 0; border-radius: 4px; background: var(--hover); color: var(--ink); font-size: 13.5px; cursor: pointer; }

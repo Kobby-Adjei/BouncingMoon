@@ -67,6 +67,7 @@ const IC = {
   stop: () => i16(s("rect", { x: "3.8", y: "3.8", width: "8.4", height: "8.4", rx: "1.2" })),
   down: p16("M8 2.5v8.2M4.4 7.3L8 10.9l3.6-3.6M3 13.5h10"),                       // into a tray: a download
   reply: p16("M6.5 3.8L2.8 7.5l3.7 3.7", "M2.8 7.5h6.7a3.7 3.7 0 0 1 3.7 3.7v1.3"),
+  clip: p16("M12.6 7.4l-5 5a3 3 0 0 1-4.3-4.3l5.4-5.4a2 2 0 0 1 2.9 2.9L6.3 10.9a1 1 0 0 1-1.4-1.4l4.6-4.6"),     // a paperclip: attach a file
   share: p16("M8 2.2v8M5 5.1l3-2.9 3 2.9", "M4.2 7.6H3v6.2h10V7.6h-1.2"),
   more: () => i16(...["3", "8", "13"].map((cx) => s("circle", { cx, cy: "8", r: ".9" }))),
   search: () => i16(s("circle", { cx: "7", cy: "7", r: "4.5" }), s("path", { d: "M10.4 10.4l3.3 3.3" })),
@@ -8513,6 +8514,7 @@ const askState = { idea: null, open: false, items: [], active: 0, asNew: null, p
 // claudebob") and never taken by itself, so the box at rest is empty and quiet, after a reload or a live update too. A question about where things stand always goes to the
 // lead as a new ask (the hub adds the Next step and what's open); anything else too, unless an @ names someone.
 const RECENT_ASK = 2 * 3600;                 // seconds: an older question is answered from its own cell
+const ASK_FILES = 5;                         // files with one message
 // After the person sends something, the box stays with that agent: another agent's question coming on screen doesn't take
 // the next message over (it's offered as "answer … instead"). An @, Reply or Answer, or half an hour without a send ends it.
 const THREAD_FOR = 30 * 60;
@@ -8645,6 +8647,35 @@ function askBar() {
   const send = h("button", { class: "btn small primary", type: "submit", "data-k": "ask-send" }, "Send");
   let sendLabel = "Send";
   const err = h("p", { class: "err", role: "alert" });
+  // files sent with the message (Dec 26: "i cant pass any file to models via the chat window"): on Send each is added to
+  // the notebook's files and the message names it (m_…, shown as its name, a link), so the agent reads it with read_file:
+  // a pointer, never the file in its prompt. Kept on the file once added, so a retry after a failed send adds none twice.
+  askState.files = [];
+  const filesRow = h("div", { class: "askfiles", "data-k": "ask-files", hidden: true });
+  const paintFiles = () => { filesRow.hidden = !askState.files.length;
+    fill(filesRow, askState.files.map((f, i) => h("span", { class: "askfile", "data-k": "ask-file-" + i, title: f.name },
+      h("span", { class: "fico", "aria-hidden": "true" }, fileTypeIcon(f.name)), h("span", { class: "fname-s", text: f.name }), h("span", { class: "dim", text: sizeWord(f.size) }),
+      h("button", { class: "askfilex", type: "button", "data-k": "ask-file-x-" + i, "aria-label": `Remove ${f.name}`, title: "Remove", onclick: () => { if (send.disabled) return; askState.files.splice(i, 1); paintFiles(); ta.focus(); } }, IC.x())))); paint(); };
+  const addFiles = (list) => { const fs = Array.from(list || []).filter((f) => f && typeof f.size === "number"); if (!fs.length || send.disabled) return;     // not while it sends: it would miss them
+    const room = ASK_FILES - askState.files.length; askState.files.push(...fs.slice(0, Math.max(0, room)));
+    err.textContent = fs.length > room ? `Up to ${ASK_FILES} files with one message.` : ""; paintFiles(); ta.focus(); };
+  // the files into the notebook, then the words with them named; null (and why, under the box) if one didn't go
+  async function withFiles(said, max) {
+    const fs = askState.files.slice(); if (!fs.length) return said;
+    const lab = LAB; sending(true);
+    try { for (const f of fs) if (!f.bmId) { const x = await putFile(f, lab, (pc) => { send.textContent = `${pc}%`; }); f.bmId = x.id; } }
+    catch (x) { err.textContent = x.message || "Couldn't add the file."; return null; }
+    finally { sending(false); }
+    if (LAB !== lab) return null;
+    loadFiles(lab);
+    said = (said || "").trim(); const list = `Attached: ${fs.map((f) => f.bmId).join(", ")}`;      // the hub keeps a message on one line
+    const out = said ? `${said}${/[.!?:]$/.test(said) ? "" : "."} ${list}` : list;
+    if (out.length > max) { err.textContent = `Shorten the message by ${out.length - max} characters to send it with the file.`; return null; }
+    return out;
+  }
+  const attach = h("button", { class: "askclip", type: "button", "data-k": "ask-attach", "aria-label": "Attach a file", title: "Attach a file (or drop or paste it here)",
+    onpointerdown: (e) => e.preventDefault(), onclick: () => { const pick = h("input", { type: "file", multiple: true, style: "display:none" });
+      pick.addEventListener("change", () => { addFiles(pick.files); pick.remove(); }); document.body.append(pick); pick.click(); } }, IC.clip());
   const fit = () => { ta.style.height = "auto"; ta.style.height = Math.min(180, ta.scrollHeight + 2) + "px"; };
   const query = () => { const m = /^\s*@([\w.-]*)$/.exec(ta.value.slice(0, ta.selectionStart)); return m ? m[1] : null; };     // only the message's first word says who
   function close() { askState.open = false; list.hidden = true; ta.setAttribute("aria-expanded", "false"); ta.removeAttribute("aria-activedescendant"); placeNow(); }
@@ -8748,7 +8779,7 @@ function askBar() {
       fill(whoSlot, toBtn);
       // numbered points, as they're typed: "4 points · Split into 4" waits on the right of this line. Send still sends the
       // message as one, as a chat app does; a suggestion never stands between Send and the agent
-      const pts = splitOffer(m.what, to, r, strayAt(ta.value, m));
+      const pts = askState.files.length ? 0 : splitOffer(m.what, to, r, strayAt(ta.value, m));     // files go with the whole message
       const extras = [
         pts ? h("span", { class: "dim askor", "data-k": "split-ask" }, `${pts} points · `,
           h("button", { class: "link", type: "button", "data-k": "split-yes", title: `Each point goes to ${nm(to)} as its own item. Send keeps it as one message.`, onclick: () => splitIt() }, `Split into ${pts}`)) : null,
@@ -8784,13 +8815,13 @@ function askBar() {
     measureAsk();
   }
   // typed: what was sent. Anything typed since, while it went, stays as it is, with where it goes
-  const sent = (typed) => { if (typed !== undefined && ta.value !== typed) { keepAsk(); return; } ta.value = ""; fit(); askState.asNew = null; askState.pin = null; askState.lock = null; askState.closedOk = null; keepAsk(); };
+  const sent = (typed) => { askState.files = []; paintFiles(); if (typed !== undefined && ta.value !== typed) { keepAsk(); return; } ta.value = ""; fit(); askState.asNew = null; askState.pin = null; askState.lock = null; askState.closedOk = null; keepAsk(); };
   // Split into N: each point goes to the agent as its own (ideas.py split): a claim becomes an idea with its own test, an
   // instruction a task. One task per point; the points are read here and by the hub, never by a model
   async function splitIt() {
     if (send.disabled) return;
     const r = route(), m = mentioned(ta.value), to = m.to || r.thread || leadOf();
-    if (handTo(m.to) || !splitOffer(m.what, to, r, strayAt(ta.value, m))) { paint(); return; }          // changed since the line was drawn: nothing to split now
+    if (askState.files.length || handTo(m.to) || !splitOffer(m.what, to, r, strayAt(ta.value, m))) { paint(); return; }          // changed since the line was drawn: nothing to split now
     const lab = LAB, typed = ta.value; sending(true); err.textContent = "";
     try {
       const x = await api("POST", `/labs/${enc(lab)}/split`, { text: m.what, to });
@@ -8808,10 +8839,11 @@ function askBar() {
     if (askState.report) {
       const rp = askState.report, text = ta.value.trim(), lab = LAB;
       err.textContent = "";
-      if (!text && !notesOf(rp.file).length) { err.textContent = "Write what should change."; ta.focus(); return; }
+      if (!text && !notesOf(rp.file).length && !askState.files.length) { err.textContent = "Write what should change."; ta.focus(); return; }
+      const said = await withFiles(text, 2000); if (said == null) return;          // the files go with the changes too
       sending(true);
       try {
-        const words = text || (notesOf(rp.file)[0] || {}).text, x = await sendChanges(rp.file, text);
+        const words = said || (notesOf(rp.file)[0] || {}).text, x = await sendChanges(rp.file, said);
         if (LAB === lab) await flyTo(send, toLine.querySelector(".av"), words);          // the words go to the face they went to
         if (LAB === lab) { sent(); askState.report = null; paint(); await refresh(true); showSent(`t${x.task}`); done(send, x.said, true); }
       } catch (x) { err.textContent = x.message || "That didn't work."; }
@@ -8820,14 +8852,15 @@ function askBar() {
     }
     const r0 = route(), m = mentioned(ta.value), hand = handTo(m.to), w = hand ? null : r0.answer, to = m.to || r0.thread || leadOf();
     err.textContent = "";
-    if (!m.what) { ta.focus(); return; }          // nothing typed: the cursor goes in the box, and nothing turns red
+    if (!m.what && !askState.files.length) { ta.focus(); return; }          // nothing typed: the cursor goes in the box, and nothing turns red
     const stray = strayAt(ta.value, m);          // @someone who left: say so, never send it to the lead instead
     if (stray) { err.textContent = `${stray} isn't in this notebook any more.`; ta.focus(); return; }
     if (closedHold(w, askState.closedOk)) { paint(); err.textContent = `${nm(w.c.by)}'s question closed. Press Send as a note to send the task back, or Cancel.`; return; }
+    const what = await withFiles(m.what, 1000); if (what == null) return;
     if (hand) {                                // given to another agent with this note: the hub moves the task (talk.py)
       const lab = LAB, task = hand.task, typed = ta.value; sending(true);
       try {
-        const x = await api("POST", `/tasks/${task}/reply`, { text: m.what, to: m.to });
+        const x = await api("POST", `/tasks/${task}/reply`, { text: what, to: m.to });
         if (LAB === lab) { sent(typed); await refresh(true); paint(); showSent(hand.id); done(send, x && ["rerouted", "go", "approved"].includes(x.did) ? x.said : `Given to ${nm(m.to)}`, x && ["rerouted", "go", "approved"].includes(x.did)); }
       } catch (x) { err.textContent = x.message || "That didn't work."; }
       finally { sending(false); }
@@ -8836,7 +8869,7 @@ function askBar() {
     if (w) {                                   // the answer to the agent waiting on this person: on its task, not a new one
       const lab = LAB, typed = ta.value; sending(true);
       try {
-        const r = await api("POST", `/tasks/${w.c.task}/reply`, { text: m.what, ...(w.q ? { ask: w.q.id } : {}) });
+        const r = await api("POST", `/tasks/${w.c.task}/reply`, { text: what, ...(w.q ? { ask: w.q.id } : {}) });
         if (LAB === lab) { sent(typed); askState.thread = { to: w.c.by, at: Date.now() / 1000 }; if (ui.reply && ui.reply.id === w.c.id) ui.reply = null; await refresh(true); paint();
           const whole = r && ["rerouted", "go", "approved", "kept"].includes(r.did), cid = r && r.did === "rerouted" && r.task ? `t${r.task}` : w.c.id;
           showSent(cid); done(send, whole ? r.said : `Sent to ${nm(w.c.by)}`, whole); }
@@ -8850,11 +8883,11 @@ function askBar() {
       // a short message, or one that reads like an answer: what is open in the notebook goes with it (the hub adds it);
       // a question about where things stand gets the Next step and what's open
       if (NB.people[to] && NB.people[to].person) {      // @a person: a note for them, in their Needs you, not a task
-        const n = await api("POST", `/labs/${enc(lab)}/notes`, { text: m.what, to });
+        const n = await api("POST", `/labs/${enc(lab)}/notes`, { text: what, to });
         if (LAB === lab) { sent(typed); paint(); await refresh(true); showSent(n.id); done(send, `Left for ${nm(to)}`); }
         return;
       }
-      const x = await api("POST", `/labs/${enc(lab)}/tasks`, { to, what: m.what, ...(askState.idea ? { hypothesis: askState.idea } : {}) });
+      const x = await api("POST", `/labs/${enc(lab)}/tasks`, { to, what, ...(askState.idea ? { hypothesis: askState.idea } : {}) });
       if (LAB === lab) { sent(typed); askState.idea = null; askState.thread = r0.status ? null : { to, at: Date.now() / 1000 }; paint(); await refresh(true);
         if (x && x.did) { const cid = `t${x.task}`; showSent(cid); done(send, x.said, true); return; }   // "go ahead": the answer to what it asked
         const cid = x && x.task ? `t${x.task.id}` : null; showSent(cid); done(send, `Asked ${nm(to)}`); }
@@ -8864,6 +8897,8 @@ function askBar() {
   function sending(on) { send.disabled = on; send.textContent = on ? "Sending…" : sendLabel; send.setAttribute("aria-busy", String(on)); }
   ta.addEventListener("input", () => { askState.active = 0; err.textContent = ""; fit(); show(); paint(); keepAsk(); });
   ta.addEventListener("click", show);
+  ta.addEventListener("paste", (e) => { const d = e.clipboardData, fs = d && d.files;      // copied cells come as text and a picture of them: the text wins
+    if (fs && fs.length && !Array.from(d.types || []).includes("text/plain")) { e.preventDefault(); addFiles(fs); } });
   ta.addEventListener("blur", () => setTimeout(() => { if (!askState.touching) close(); }, 250));
   ta.addEventListener("keydown", (e) => {
     if (askState.open) {
@@ -8883,8 +8918,12 @@ function askBar() {
   // faces), under a hairline the place you type
   const lines = h("div", { class: "asklive", "data-k": "ask-live", role: "status", "aria-live": "polite", "aria-label": "Where things stand" });
   // one line over the box: where things stand on the left, where this goes and its other ways on the right
-  const form = h("form", { class: "askform", onsubmit: (e) => { e.preventDefault(); go(); } }, h("div", { class: "askhead" }, lines, h("div", { class: "askfoot" }, toLine)), ideaLine, h("div", { class: "askrow" }, meFace, at, ta, whoSlot, send), err);
-  askNode = h("section", { class: "askbar", id: "c-ask", "aria-label": "Ask or tell an agent" }, h("div", { class: "gut" }), h("div", { class: "cbody" }, list, form));
+  const form = h("form", { class: "askform", onsubmit: (e) => { e.preventDefault(); go(); } }, h("div", { class: "askhead" }, lines, h("div", { class: "askfoot" }, toLine)), ideaLine, filesRow, h("div", { class: "askrow" }, meFace, at, attach, ta, whoSlot, send), err);
+  askNode = h("section", { class: "askbar", id: "c-ask", "aria-label": "Ask or tell an agent",
+    ondragover: (e) => { if (carriesFiles(e)) { e.preventDefault(); e.currentTarget.classList.add("dropping"); } },
+    ondragleave: (e) => { if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.classList.remove("dropping"); },
+    ondrop: (e) => { e.currentTarget.classList.remove("dropping"); if (!carriesFiles(e)) return; e.preventDefault(); addFiles(e.dataTransfer.files); } },
+    h("div", { class: "gut" }), h("div", { class: "cbody" }, list, form));
   // typing: the lines fold to one, by a class only, so the box, its height and the caret never move
   const typing = () => askNode.classList.toggle("typing", document.activeElement === ta && !!ta.value.trim());
   ta.addEventListener("input", typing); ta.addEventListener("focus", typing); ta.addEventListener("blur", typing);
