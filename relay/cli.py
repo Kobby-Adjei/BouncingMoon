@@ -177,7 +177,7 @@ def connect_app(app: str, url: str, handle: str, token: str) -> str:
 # still cannot put code on anyone's computer. Each release has a number that only goes up, so an old
 # signed version with a known bug cannot be pushed back either. Bump HELPER_RELEASE whenever this
 # file changes, then sign it (`release sign`) and commit cli.sig.json next to it.
-HELPER_RELEASE = 19
+HELPER_RELEASE = 20
 RELEASE_KEYS: tuple = (     # Ed25519 public keys (hex) whose signature a new helper must carry
     "bfe767af03a2b83e89160bccebbea800ae836d55c62dac42e1c571eedc5c9708",   # the owner's release key (Nov 2026)
 )
@@ -540,7 +540,7 @@ def listen(hub: "Hub", run: Optional[str] = None, once: bool = False, log=print,
                     log("some of these tasks may run as Full Claude Code, but this computer hasn't allowed it "
                         "(helper full on); they run locked down")
                 batches = [x for b in by_model(new) for x in by_mode(b, full_here)] if app else [(None, new)]
-                code = 0
+                code, codes = 0, []
                 for i, (lab, batch) in enumerate(batches):
                     env = {**os.environ, "RELAY_AGENT": me, "RELAY_NEW_TASKS": ",".join(str(t["id"]) for t in batch)}
                     env.pop("RELAY_MODE", None)                # only this loop says a wake's mode, never what it inherited
@@ -557,15 +557,28 @@ def listen(hub: "Hub", run: Optional[str] = None, once: bool = False, log=print,
                     wakes.append(time.time())
                     if app:
                         _report(hub, app, time.time())
-                    # the cursor moves on only once the last batch's app has started: a helper stopped before that
-                    # wakes for these again (finished tasks aren't open any more, so only what's left)
+                    # the cursor moves on only once the last batch's app has started, and only when every wake before it
+                    # went well: a helper stopped before that wakes for these again (finished tasks aren't open any
+                    # more, so only what's left), a task that ran out of time included
                     start = os.path.getsize(logfile) if logfile and os.path.exists(logfile) else 0
                     began = time.time()
-                    code = _wake(run, app, hub, me, env, out, timeout, log, batch, keep if i == len(batches) - 1 else (lambda: None))
+                    code = _wake(run, app, hub, me, env, out, timeout, log, batch, keep if i == len(batches) - 1 and not any(codes) else (lambda: None))
                     if full_here and lab:
                         send_subagents(hub, me, lab, batch, began, env, log)
-                    if code != 0:
-                        break
+                    codes.append(code)
+                    if code == 0:
+                        for t in batch:                # its wake went well: a timeout before it isn't "in a row" any more
+                            TIMEOUTS.pop(t.get("id"), None)
+                    if code == 124 and app:
+                        _timed_out(hub, batch, max(timeout, FULL_TIMEOUT) if full_here and lab else timeout, log)
+                    elif code != 0 and app:
+                        for t in batch:                # another failure between two timeouts: they aren't in a row
+                            TIMEOUTS.pop(t.get("id"), None)
+                    if code != 0 and code != 124:
+                        break                          # a crash, a switch or a used-up plan: the wakes after it would fare the same
+                    # a wake stopped at its time limit is about its own tasks (they were long): the next batch still gets
+                    # its wake, so a locked-down task that runs out of time never holds up a notebook's full ones
+                code = (SWITCHED if SWITCHED in codes else next((x for x in codes if x not in (0, 124)), 124 if 124 in codes else 0))
                 if code == SWITCHED:
                     seen = before                      # every task still open is woken again, the switched one on its new model
                     keep(before)
@@ -575,11 +588,6 @@ def listen(hub: "Hub", run: Optional[str] = None, once: bool = False, log=print,
                     keep()
                     LIMITED.pop(app, None)
                     for t in new:
-                        TIMEOUTS.pop(t.get("id"), None)
-                if code == 124 and app:
-                    _timed_out(hub, batch, max(timeout, FULL_TIMEOUT) if full_here and lab else timeout, log)
-                elif code != 0 and app:
-                    for t in batch:                    # another failure between two timeouts: they aren't in a row
                         TIMEOUTS.pop(t.get("id"), None)
                 until = limit_until(_wake_output(logfile, start)) if app and code not in (0, SWITCHED, 124) else None
                 if until:
