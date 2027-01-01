@@ -7407,6 +7407,10 @@ function chooseChecker(c, instruction, tool) {
     run: async () => { if (LAB !== lab) throw new Error("That was for another notebook. Nothing was sent.");
       const x = await api("POST", `/tasks/${c.task}/reply`, { text: instruction, to: to.value }); return x.said; } });
 }
+// the "Do it in smaller steps" tap: one part per go, and the task stays open between parts (finished stuck, with the next
+// part as the question), so what's left is never lost to a finish after the first part
+const SPLIT_ASK = "You ran out of time on this. Do it in smaller steps: do only the next part now. Then finish stuck, with what you did, "
+  + "what's left, and ask “Go on with the next part?” with options, so the task stays open until it's all done.";
 // a stopped task, the same way every time: what happened and what to do are its two lines (relay/narrate.py stuck_card);
 // here, one primary button with the action in its label, a second where it applies, and Drop it
 function stuckWays(c, card, keyProb) {
@@ -7425,6 +7429,10 @@ function stuckWays(c, card, keyProb) {
     carry: () => ({ label: "Carry on", run: here(lab, press(async () => { const x = await api("POST", `/tasks/${task}/reply`,
       { text: "Carry on: take the next step you think is right. If only I can decide something, finish stuck with ask and options so I can tap an answer." });
       return x && x.said ? x.said : `${nm(c.by)} is carrying on`; })) }),
+    // it ran out of time again and again (relay/narrate.py stuck_card, cli._timed_out): the same agent, one step at a time
+    split: () => ({ label: "Do it in smaller steps", run: here(lab, press(async () => { const x = await api("POST", `/tasks/${task}/reply`,
+      { text: SPLIT_ASK });
+      return x && x.said ? x.said : `${nm(c.by)} is doing it in smaller steps`; })) }),
     assign: () => ({ label: "Choose a checker", run: () => chooseChecker(c, card.prompt, card.tool) }),
     // asked and stuck again, or its app lacks a tool (relay/narrate.py stuck_card): another agent, never the same question
     give: () => ({ label: "Give it to another agent", run: () => chooseChecker(c, card.prompt) }),
