@@ -177,7 +177,7 @@ def connect_app(app: str, url: str, handle: str, token: str) -> str:
 # still cannot put code on anyone's computer. Each release has a number that only goes up, so an old
 # signed version with a known bug cannot be pushed back either. Bump HELPER_RELEASE whenever this
 # file changes, then sign it (`release sign`) and commit cli.sig.json next to it.
-HELPER_RELEASE = 18
+HELPER_RELEASE = 19
 RELEASE_KEYS: tuple = (     # Ed25519 public keys (hex) whose signature a new helper must carry
     "bfe767af03a2b83e89160bccebbea800ae836d55c62dac42e1c571eedc5c9708",   # the owner's release key (Nov 2026)
 )
@@ -574,6 +574,10 @@ def listen(hub: "Hub", run: Optional[str] = None, once: bool = False, log=print,
                 if code == 0:
                     keep()
                     LIMITED.pop(app, None)
+                    for t in new:
+                        TIMEOUTS.pop(t.get("id"), None)
+                if code == 124 and app:
+                    _timed_out(hub, batch, max(timeout, FULL_TIMEOUT) if full_here and lab else timeout, log)
                 until = limit_until(_wake_output(logfile, start)) if app and code not in (0, SWITCHED, 124) else None
                 if until:
                     LIMITED[app] = until
@@ -613,6 +617,48 @@ def listen(hub: "Hub", run: Optional[str] = None, once: bool = False, log=print,
         if lock is not None:
             _LOCKS.remove(lock)
             lock.close()
+
+
+# ---- a wake stopped at its time limit (exit 124) starts over from nothing the next time: a task too big for the limit was
+# woken, and stopped, over and over (one night: 18 tries in 4.5 hours, no result). After TIMEOUTS_MAX in a row the helper
+# hands the task back stuck, saying why, so its person can have it done in smaller steps or give it to another agent
+TIMEOUTS_MAX = 2
+TIMEOUTS: dict = {}          # task id -> wakes in a row that ended at the time limit with it still open
+
+
+def _timed_out(hub, batch, limit: float, log) -> list:
+    """After a wake stopped at its time limit: count it against the batch's tasks still open (the ones the agent started;
+    when it started none, all of them), and hand back stuck each that reached TIMEOUTS_MAX. Returns their ids."""
+    still = []
+    for t in batch or []:
+        n = t.get("id") if isinstance(t, dict) else None
+        if not isinstance(n, int):
+            continue
+        try:
+            status = (hub.get(f"/tasks/{n}") or {}).get("status")
+        except BouncingMoonError:
+            continue                             # can't tell: nothing counts for it this time
+        if status in ("waiting", "working"):
+            still.append((n, status))
+        else:
+            TIMEOUTS.pop(n, None)
+    counted = [n for n, s in still if s == "working"] or [n for n, _ in still]
+    back = []
+    for n in counted:
+        TIMEOUTS[n] = TIMEOUTS.get(n, 0) + 1
+        if TIMEOUTS[n] < TIMEOUTS_MAX:
+            continue
+        why = (f"Stopped: it ran past its {max(1, round(limit / 60))}-minute time limit {TIMEOUTS[n]} times in a row "
+               "without finishing, and each try started again from the beginning.")
+        try:
+            hub.post(f"/tasks/{n}/finish", {"result": why, "stuck": True})
+        except BouncingMoonError as e:
+            log(f"couldn't hand back task {n}: {e}")
+            continue
+        TIMEOUTS.pop(n, None)
+        back.append(n)
+        log(f"task {n} ran past the time limit {TIMEOUTS_MAX} times in a row; handed it back stuck")
+    return back
 
 
 # ---- a wake that failed because the app's plan ran out (Codex "You've hit your usage limit ... try again at 3:15 PM", Claude
@@ -981,13 +1027,14 @@ def app_health(app: str, run=subprocess.run) -> dict:
 
 def _check_health(me: str, app: str, log, exit_code: Optional[int] = None) -> dict:
     """Check the app and remember the result for the next report. After a wake, a non-zero exit (not a model
-    switch) marks last_failed when the app itself looks fine: it shows until the next good wake or check."""
+    switch, not a wake stopped at its time limit) marks last_failed when the app itself looks fine: it shows until the next
+    good wake or check."""
     try:
         h = app_health(app)
     except Exception as e:                       # a check must never stop the helper
         h = {"ok": False, "reason": "not_answering"}
         log(f"couldn't check {app}: {e}")
-    if h["ok"] and exit_code not in (None, 0, SWITCHED):
+    if h["ok"] and exit_code not in (None, 0, SWITCHED, 124):    # stopped at its time limit: the app works, the task was long
         h = {"ok": False, "reason": "last_failed"}
     if h["ok"] or h["reason"] == "last_failed":
         if LIMITED.get(app, 0) > time.time():    # its plan ran out: it waits for the reset (listen)

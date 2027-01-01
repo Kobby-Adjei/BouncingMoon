@@ -133,7 +133,8 @@ def test_a_failed_wake_shows_until_a_good_check(home_dir, monkeypatch):
     monkeypatch.setattr(cli, "app_health", lambda app: {"ok": True, "reason": None})
     assert cli._check_health("codex", "codex", lambda m: None, 1) == {"ok": False, "reason": "last_failed"}
     assert cli._check_health("codex", "codex", lambda m: None, cli.SWITCHED)["ok"]       # a model switch isn't a failure
-    cli._check_health("codex", "codex", lambda m: None, 124)
+    assert cli._check_health("codex", "codex", lambda m: None, 124)["ok"]               # nor a task too long for the limit
+    cli._check_health("codex", "codex", lambda m: None, 1)
     assert cli.HEALTH["codex"]["reason"] == "last_failed"
     assert cli._check_health("codex", "codex", lambda m: None)["ok"]                     # the half-hourly check clears it
     monkeypatch.setattr(cli, "app_health", lambda app: {"ok": False, "reason": "signed_out"})
@@ -170,7 +171,7 @@ def test_the_helper_says_its_health_with_its_check_ins_and_checks_again_on_time(
     with pytest.raises(KeyboardInterrupt):
         cli.listen(Hub(), app="codex", log=lambda m: None)
     assert len(checks) >= 2                                      # at start, then again when due
-    assert puts[0]["health"] == {"ok": False, "reason": "signed_out"} and puts[0]["release"] == cli.HELPER_RELEASE == 18
+    assert puts[0]["health"] == {"ok": False, "reason": "signed_out"} and puts[0]["release"] == cli.HELPER_RELEASE == 19
 
 
 # ------------------------------------------------------------------ the app's words

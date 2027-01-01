@@ -207,7 +207,7 @@ def stuck_card(x: dict, lab: Optional[dict] = None) -> Optional[dict]:
     action for the one primary button (and a second where it applies). State paused (amber) when it stopped at a limit,
     else fail (red). Actions, drawn by the app: retry (Try again), raise (raise the budget, then try again), budget
     (Change budget), keys (Fix it in Keys), reply (Reply), assign (reply with instructions), cloud (raise the cloud time,
-    then try again), net (Let it download: one run of the task may use the internet)."""
+    then try again), split (do it in smaller steps), net (Let it download: one run of the task may use the internet)."""
     if x.get("kind") not in ("task", "check") or x.get("status") != "stuck":
         return None
     need = x.get("stuck_ask")
@@ -286,6 +286,12 @@ def stuck_card(x: dict, lab: Optional[dict] = None) -> Optional[dict]:
     if m:
         return {"state": "fail", "what": f"Stopped: it made the same call {m.group(1)} times in a row.", "todo": "Try again with a hint, or give it to another agent.",
                 "action": "reply", "alt": "retry"}
+    m = re.search(r"ran past its (\d+)-minute time limit (\d+) times", res)
+    if m:                                     # the helper's wake ran out of time again and again (cli._timed_out)
+        return {"state": "fail", "what": f"Stopped: it ran out of time {m.group(2)} times in a row ({m.group(1)} minutes each).",
+                "todo": "The task is too big for one go. Have it done in smaller steps, or give it to another agent.",
+                "action": "split", "alt": "give",
+                "prompt": "The last agent kept running out of time on this. Pick up from its notes and finish it in smaller steps."}
     m = re.search(r"Stopped after (\d+) steps", res)
     if m:
         return {"state": "fail", "what": f"Stopped: {m.group(1)} steps without finishing.", "todo": "Try again with a hint, or split the task.", "action": "reply", "alt": "retry"}
