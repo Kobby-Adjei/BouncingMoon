@@ -140,3 +140,24 @@ def test_a_timeout_isnt_called_a_broken_app_but_a_crash_still_is(home, fake_bin,
     monkeypatch.setattr(cli, "_helper_state", lambda *a, **k: None)
     assert cli._check_health("cc", "claude-code", lambda m: None, 124) == {"ok": True, "reason": None}
     assert cli._check_health("cc", "claude-code", lambda m: None, 1) == {"ok": False, "reason": "last_failed"}
+
+
+def test_a_locked_down_task_that_runs_out_of_time_doesnt_hold_up_the_full_ones(home, fake_bin, monkeypatch):
+    """Jan 1: a hub-given task (locked down, 15 minutes) kept timing out, and the helper stopped after it each time, so the
+    person's own message in the same notebook (full, 60 minutes) never got its wake."""
+    from relay.tests.test_full_claude_code import URL, CcHub
+    cli._write_json(cli.helper_files("cc")["config"], {"app": "claude-code", "exe": str(fake_bin / "claude")})
+    cli.helper_full("cc", True, URL)
+    tasks = [{"id": 4, "turn": 5, "giver": "relay", "lab": "lab_aaaa1111", "full": False, "what": "your run failed"},
+             {"id": 3, "turn": 6, "giver": "kobby", "lab": "lab_aaaa1111", "full": True, "what": "any new updates"}]
+    monkeypatch.setattr(cli, "HEALTH", {})
+    monkeypatch.setattr(cli, "TIMEOUTS", {})
+    for first, woken in ((124, ["locked", "full"]), (1, ["locked"])):
+        woke, said = [], []
+        monkeypatch.setattr(cli, "_wake", lambda run, app, hub, me, env, *a, first=first:
+                            woke.append(env.get("RELAY_MODE")) or (first if env.get("RELAY_MODE") == "locked" else 0))
+        cli.listen(CcHub(tasks), app="claude-code", once=True, log=said.append)
+        assert woke == woken, first                          # a timeout is about its own tasks; a crash stops there
+        assert open(os.path.join(cli.relay_dir(), "cc.tasks")).read().strip() != "6"   # the one that didn't finish comes back
+        assert any(f"exit {first}" in m for m in said)
+    cli.helper_full("cc", False)
