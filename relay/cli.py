@@ -578,6 +578,9 @@ def listen(hub: "Hub", run: Optional[str] = None, once: bool = False, log=print,
                         TIMEOUTS.pop(t.get("id"), None)
                 if code == 124 and app:
                     _timed_out(hub, batch, max(timeout, FULL_TIMEOUT) if full_here and lab else timeout, log)
+                elif code != 0 and app:
+                    for t in batch:                    # another failure between two timeouts: they aren't in a row
+                        TIMEOUTS.pop(t.get("id"), None)
                 until = limit_until(_wake_output(logfile, start)) if app and code not in (0, SWITCHED, 124) else None
                 if until:
                     LIMITED[app] = until
@@ -623,12 +626,13 @@ def listen(hub: "Hub", run: Optional[str] = None, once: bool = False, log=print,
 # woken, and stopped, over and over (one night: 18 tries in 4.5 hours, no result). After TIMEOUTS_MAX in a row the helper
 # hands the task back stuck, saying why, so its person can have it done in smaller steps or give it to another agent
 TIMEOUTS_MAX = 2
-TIMEOUTS: dict = {}          # task id -> wakes in a row that ended at the time limit with it still open
+TIMEOUTS: dict = {}          # task id -> (its turn, wakes in a row that ended at the time limit with it still open)
 
 
 def _timed_out(hub, batch, limit: float, log) -> list:
-    """After a wake stopped at its time limit: count it against the batch's tasks still open (the ones the agent started;
-    when it started none, all of them), and hand back stuck each that reached TIMEOUTS_MAX. Returns their ids."""
+    """After a wake stopped at its time limit: count it against the tasks it was working on (the batch's started ones
+    still open; when it started none, only the first open one: it works in order, and the others weren't tried), and
+    hand back stuck each that reached TIMEOUTS_MAX in a row on the same turn. Returns their ids."""
     still = []
     for t in batch or []:
         n = t.get("id") if isinstance(t, dict) else None
@@ -639,16 +643,21 @@ def _timed_out(hub, batch, limit: float, log) -> list:
         except BouncingMoonError:
             continue                             # can't tell: nothing counts for it this time
         if status in ("waiting", "working"):
-            still.append((n, status))
+            still.append((n, status, t.get("turn")))
         else:
             TIMEOUTS.pop(n, None)
-    counted = [n for n, s in still if s == "working"] or [n for n, _ in still]
+    counted = [x for x in still if x[1] == "working"] or still[:1]
+    for n, _, _ in still:
+        if n not in {x[0] for x in counted}:
+            TIMEOUTS.pop(n, None)                # not the one it was on: its count isn't "in a row" any more
     back = []
-    for n in counted:
-        TIMEOUTS[n] = TIMEOUTS.get(n, 0) + 1
-        if TIMEOUTS[n] < TIMEOUTS_MAX:
+    for n, _, turn in counted:
+        was_turn, k = TIMEOUTS.get(n, (turn, 0))
+        k = (k if was_turn == turn else 0) + 1   # a new turn (the person replied, sent it back) starts the count over
+        TIMEOUTS[n] = (turn, k)
+        if k < TIMEOUTS_MAX:
             continue
-        why = (f"Stopped: it ran past its {max(1, round(limit / 60))}-minute time limit {TIMEOUTS[n]} times in a row "
+        why = (f"Stopped: it ran past its {max(1, round(limit / 60))}-minute time limit {k} times in a row "
                "without finishing, and each try started again from the beginning.")
         try:
             hub.post(f"/tasks/{n}/finish", {"result": why, "stuck": True})

@@ -2,6 +2,9 @@
 over and over (one night: 18 tries in 4.5 hours, no result, and a message given after it never started). Now the
 helper hands it back stuck after two timeouts in a row, the person sees why with one tap to have it done in smaller
 steps, the app itself isn't called broken, and the next task gets its turn."""
+import os
+import re
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -53,6 +56,10 @@ def lab(tmp_path, monkeypatch):
     return c, kobby, cc, n, later
 
 
+SPLIT_ASK = re.search(r'const SPLIT_ASK = "(.+?)"\n  \+ "(.+?)";', open(os.path.join(os.path.dirname(cli.__file__), "web", "app.js")).read())
+SPLIT_ASK = SPLIT_ASK.group(1) + SPLIT_ASK.group(2)
+
+
 def status(c, kobby, n):
     return c.get(f"/tasks/{n}", headers=H(kobby)).json()
 
@@ -69,7 +76,7 @@ def test_a_task_that_keeps_running_out_of_time_is_handed_back_stuck(home, fake_b
     monkeypatch.setattr(cli, "_wake", wake)
     said = []
     cli.listen(hub, app="claude-code", once=True, log=said.append)
-    assert status(c, kobby, n)["status"] == "working" and cli.TIMEOUTS == {n: 1}     # once: it gets another go
+    assert status(c, kobby, n)["status"] == "working" and cli.TIMEOUTS[n][1] == 1    # once: it gets another go
     assert status(c, kobby, later)["status"] == "waiting" and cli.TIMEOUTS.get(later) is None   # it never started that one
     assert cli.HEALTH["claude-code"]["ok"]                  # the app works: the task was long, it isn't "not working"
     cli.listen(hub, app="claude-code", once=True, log=said.append)
@@ -81,34 +88,50 @@ def test_a_task_that_keeps_running_out_of_time_is_handed_back_stuck(home, fake_b
     assert status(c, kobby, later)["status"] == "waiting"  # the message after it is still there for the next wake
     assert [x["id"] for x in c.get("/tasks/mine", params={"after": 0}, headers=H(cc)).json()["tasks"]] == [later]
     assert woke == [[n, later], [n, later]]
+    monkeypatch.setattr(cli, "_wake", lambda run, app, hub_, me, env, out, timeout, log, batch, started: woke.append([t["id"] for t in batch]) or 0)
+    cli.listen(hub, app="claude-code", once=True, log=said.append)
+    assert woke[-1] == [later]                             # the next wake is for the message it was holding up
 
 
 def test_the_one_tap_sends_it_back_to_do_in_smaller_steps_with_fresh_tries(home, fake_bin, lab, monkeypatch):
     c, kobby, cc, n, later = lab
     hub = TCHub(c, cc)
     hub.post(f"/tasks/{n}/start")
-    cli._timed_out(hub, [{"id": n}], 3600, lambda m: None)
-    assert cli._timed_out(hub, [{"id": n}], 3600, lambda m: None) == [n]
+    cli._timed_out(hub, [{"id": n, "turn": 1}], 3600, lambda m: None)
+    assert cli._timed_out(hub, [{"id": n, "turn": 1}], 3600, lambda m: None) == [n]
     assert "60-minute" in status(c, kobby, n)["result"]
-    r = c.post(f"/tasks/{n}/reply", headers=H(kobby), json={"text": "You ran out of time on this. Do it in smaller steps: do only the "
-                                                                      "first part now, finish with what you have and say what's left, then carry on in the next part."})
+    r = c.post(f"/tasks/{n}/reply", headers=H(kobby), json={"text": SPLIT_ASK})
     assert r.status_code == 200, r.text
     assert status(c, kobby, n)["status"] in ("waiting", "working") and cli.TIMEOUTS == {}   # back with it, two fresh tries
+    assert "finish stuck" in SPLIT_ASK and "stays open" in SPLIT_ASK     # one part per go, and the rest never lost to a finish
 
 
-def test_a_wake_that_finishes_clears_the_count_and_only_started_tasks_count(home, fake_bin, lab, monkeypatch):
+def test_only_the_task_it_was_on_counts_and_the_count_is_in_a_row(home, fake_bin, lab, monkeypatch):
     c, kobby, cc, n, later = lab
     hub = TCHub(c, cc)
-    assert cli._timed_out(hub, [{"id": n}, {"id": later}], 900, lambda m: None) == []    # none started: both count
-    assert cli.TIMEOUTS == {n: 1, later: 1}
+    quiet = lambda m: None
+    both = lambda: [x for x in c.get("/tasks/mine", params={"after": 0}, headers=H(cc)).json()["tasks"]]
+    for _ in range(3):                                     # it never started either: only the first (it works in order) counts
+        cli._timed_out(hub, both(), 900, quiet)
+        if status(c, kobby, n)["status"] == "stuck":
+            break
+    assert status(c, kobby, n)["status"] == "stuck" and status(c, kobby, later)["status"] == "waiting"
+    cli.TIMEOUTS.clear()
+    hub.post(f"/tasks/{later}/start")
+    cli._timed_out(hub, both(), 900, quiet)
+    assert set(cli.TIMEOUTS) == {later}                    # it worked on one: only that one counts
+    monkeypatch.setattr(cli, "_wake", lambda *a: 1)        # a crash in between: the timeouts aren't in a row
+    cli.listen(hub, app="claude-code", once=True, log=quiet)
+    assert later not in cli.TIMEOUTS
+    cli._timed_out(hub, both(), 900, quiet)
+    anew = [{**x, "turn": x["turn"] + 5} for x in both()]          # woken on a new turn (a run it waited for ended, it was sent back)
+    assert cli._timed_out(hub, anew, 900, quiet) == [] and cli.TIMEOUTS[later][1] == 1   # starts the count over
     monkeypatch.setattr(cli, "_wake", lambda *a: 0)
-    cli.listen(hub, app="claude-code", once=True, log=lambda m: None)
-    assert cli.TIMEOUTS == {}                                                              # a good wake starts the count over
-    hub.post(f"/tasks/{n}/start")
-    cli._timed_out(hub, [{"id": n}, {"id": later}], 900, lambda m: None)
-    assert cli.TIMEOUTS == {n: 1}                                                          # it worked on one: only that one counts
-    c.post(f"/tasks/{n}/drop", headers=H(kobby))
-    assert cli._timed_out(hub, [{"id": n}], 900, lambda m: None) == [] and n not in cli.TIMEOUTS   # closed meanwhile: forgotten
+    cli.listen(hub, app="claude-code", once=True, log=quiet)
+    assert cli.TIMEOUTS == {}                              # a good wake starts the count over
+    cli._timed_out(hub, both(), 900, quiet)
+    c.post(f"/tasks/{later}/drop", headers=H(kobby))
+    assert cli._timed_out(hub, [{"id": later}], 900, quiet) == [] and later not in cli.TIMEOUTS   # closed meanwhile: forgotten
 
 
 def test_a_timeout_isnt_called_a_broken_app_but_a_crash_still_is(home, fake_bin, monkeypatch):
