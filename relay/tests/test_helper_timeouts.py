@@ -160,4 +160,16 @@ def test_a_locked_down_task_that_runs_out_of_time_doesnt_hold_up_the_full_ones(h
         assert woke == woken, first                          # a timeout is about its own tasks; a crash stops there
         assert open(os.path.join(cli.relay_dir(), "cc.tasks")).read().strip() != "6"   # the one that didn't finish comes back
         assert any(f"exit {first}" in m for m in said)
+    started = []                                             # stopped while the full one runs, after the locked one timed out:
+    cursor = os.path.join(cli.relay_dir(), "cc.tasks")
+    monkeypatch.setattr(cli, "_wake", lambda run, app, hub, me, env, out, timeout, log, batch, began:
+                        (began(), started.append((env.get("RELAY_MODE"), os.path.exists(cursor))),
+                         124 if env.get("RELAY_MODE") == "locked" else 0)[2])
+    os.remove(os.path.join(cli.relay_dir(), "cc.tasks"))
+    cli.listen(CcHub(tasks), app="claude-code", once=True, log=lambda m: None)
+    assert started == [("locked", False), ("full", False)]  # a restart while the full one runs would still find the timed-out one
+    cli.TIMEOUTS.clear()
+    cli.TIMEOUTS[3] = (6, 1)                                 # 3 timed out before; now its wake goes well while 4's times out
+    cli.listen(CcHub(tasks), app="claude-code", once=True, log=lambda m: None)
+    assert 3 not in cli.TIMEOUTS
     cli.helper_full("cc", False)

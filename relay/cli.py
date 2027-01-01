@@ -557,14 +557,18 @@ def listen(hub: "Hub", run: Optional[str] = None, once: bool = False, log=print,
                     wakes.append(time.time())
                     if app:
                         _report(hub, app, time.time())
-                    # the cursor moves on only once the last batch's app has started: a helper stopped before that
-                    # wakes for these again (finished tasks aren't open any more, so only what's left)
+                    # the cursor moves on only once the last batch's app has started, and only when every wake before it
+                    # went well: a helper stopped before that wakes for these again (finished tasks aren't open any
+                    # more, so only what's left), a task that ran out of time included
                     start = os.path.getsize(logfile) if logfile and os.path.exists(logfile) else 0
                     began = time.time()
-                    code = _wake(run, app, hub, me, env, out, timeout, log, batch, keep if i == len(batches) - 1 else (lambda: None))
+                    code = _wake(run, app, hub, me, env, out, timeout, log, batch, keep if i == len(batches) - 1 and not any(codes) else (lambda: None))
                     if full_here and lab:
                         send_subagents(hub, me, lab, batch, began, env, log)
                     codes.append(code)
+                    if code == 0:
+                        for t in batch:                # its wake went well: a timeout before it isn't "in a row" any more
+                            TIMEOUTS.pop(t.get("id"), None)
                     if code == 124 and app:
                         _timed_out(hub, batch, max(timeout, FULL_TIMEOUT) if full_here and lab else timeout, log)
                     elif code != 0 and app:
